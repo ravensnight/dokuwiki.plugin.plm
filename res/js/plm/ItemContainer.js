@@ -19,7 +19,7 @@ class ItemContainer extends PageFragment {
                     'callback' : (item) => this.doEdit(item)
                 }, 
                 'delete' : {
-                    'icon': 'fa fa-remove',
+                    'icon': 'fa fa-trash-o',
                     'callback': (item) => this.doDelete(item)
                 }
             };

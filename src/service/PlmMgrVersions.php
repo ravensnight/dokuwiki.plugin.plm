@@ -136,10 +136,10 @@ class PlmMgrVersions extends PlmMgrBase {
             throw new Exception("Status ID not found: " . $inputData['statusId']);
         }
 
-        if ($inputData['revision'] === null) {
+        if ($inputData['revisionTag'] === null) {
             throw new Exception("Revision tag is not set.");
         }
-        $revisionTag = $inputData['revision'];
+        $revisionTag = $inputData['revisionTag'];
 
         $createdVersion = Revision::createNew($part, $stat, $revisionTag, $inputData['reference']);
         $createdVersion->save($db);

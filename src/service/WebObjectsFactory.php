@@ -67,7 +67,7 @@ class WebObjectsFactory {
      * @param ?int $parentKey
      * @return array
      */
-    public static function buildBOMNodeData(Revision $childVersion, ?int $parentKey): array
+    public static function buildBOMNodeData(Revision $childVersion, ?PartItemRef $itemRef = null, ?int $variantId = null): ?array
     {
         $db = PlmDB::get();
 
@@ -76,12 +76,6 @@ class WebObjectsFactory {
 
         /** @var Category */
         $category = $part->fetchCategory($db);
-
-        /** @var ?PartItemRef */
-        $itemRef = null;
-        if ($parentKey !== null) {
-            $itemRef = PartItemRef::entry($db, $parentKey, $childVersion->pk);
-        }
 
         $res = WebObjectsFactory::buildRevisionData($childVersion);
         $variantIDs = [];
@@ -96,12 +90,16 @@ class WebObjectsFactory {
             /** @var Variant[] */
             $variants = $itemRef->fetchVariants($db);
             foreach ($variants as $var) {
+                if (($variantId !== null) && ($var->pk !== $variantId)) {
+                    return null;
+                }
+
                 $variantIDs[] = $var->pk;
             }
 
+            $res["parentId"] = $itemRef->parentVersionId;
         }
-
-        $res["parentId"] = $parentKey;
+        
         $res["quantity"] = $quantity;
         $res["designators"] = $designators;
         $res["variantIDs"] = $variantIDs;

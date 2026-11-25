@@ -1,15 +1,26 @@
 <div class="node">
     <div class="name">
         <template x-if="isComposite == true" >
-            <a class="toggle" href="#" @click.prevent="openClose()" >
-                <i x-show="open" class='fa fa-minus-square-o' ></i>
-                <i x-show="!open" class='fa fa-plus-square-o' ></i>
-            </a>
+            <div class="icons" >
+                <a class="toggle" href="#" @click.prevent="openClose()" >
+                    <i x-show="open" class='fa fa-angle-down' ></i>
+                    <i x-show="!open" class='fa fa-angle-right' ></i>
+                </a>
+                <i class='fa fa-gears' />
+            </div>
         </template>
         <template x-if="isComposite == false" >
-            <i class='fa fa-file-o' />
+            <div class="icons" >        
+                <span class="spacer" ></span>
+                <i class='fa fa-gear' />
+            </div>
         </template>
-        <a class="anchor" href="#" @click.prevent="$dispatch('node-details', revision)" x-text="`[${revision.id}] ${revision.part_description}`"></a>
+        <template x-if="revision.quantity != null" >
+            <a class="anchor" href="#" @click.prevent="$dispatch('node-details', revision)" x-text="`${revision.part_description} (${revision.quantity}x)`"></a>
+        </template>
+        <template x-if="revision.quantity == null" >
+            <a class="anchor" href="#" @click.prevent="$dispatch('node-details', revision)" x-text="revision.part_description" ></a>
+        </template>
     </div>
     <div class="attribute-list">
     </div>

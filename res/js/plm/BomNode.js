@@ -16,7 +16,9 @@ class BomNode extends PageFragment {
         }
 
         var bomApi = new Api('content/bom');
-        var children = await bomApi.get(this.revision.id);
+        var children = await bomApi.get(this.revision.id, {
+            'variantId': this.control.getVariantId()
+        });
         
         var nodes = null;
         if (children != null) {

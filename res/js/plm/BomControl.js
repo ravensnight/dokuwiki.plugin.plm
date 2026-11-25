@@ -6,12 +6,12 @@ class BomControl extends Application {
         this.config = config;
         this.loading = false;
         this.error = null;
-        this.title = null;
         this.variant = null;
         this.partNode = null;
         this.nodeDetails = null;
         this.nodeApi = new Api('content/versions');
         this.categories = null;
+        this.statusList = null;
     }
 
     /** initialize */
@@ -23,10 +23,14 @@ class BomControl extends Application {
             this.categories = await cat.all();
         }
 
-        var name = this.config['variant'];
-        this.title = name != null ? name : "No variant found";
+        if (this.statusList == null) {
+            var stat = new Api('content/status');
+            this.statusList = await stat.all();
+        }
 
+        var name = this.config['variant'];
         var api = new Api('content/variants');
+        
         this.variant = await api.all({'variantName' : name});
 
         if (this.variant != null) {
@@ -38,16 +42,34 @@ class BomControl extends Application {
         this.loading = false;
     }
 
+    getVariantId() {
+        return this.variant == null ? null : this.variant.id;
+    }
+
     async setNodeDetails(node) {
         // this.nodeDetails = await this.nodeApi.get(nodeId);
         this.nodeDetails = node;
     }
 
-    isComposite(categoryId) {
+    async isComposite(categoryId) {
         if (this.categories == null) return false;
 
         const found = this.categories.find(entry => entry.id == categoryId);
-        // console.log("hasChildten: " + found.composite);
         return found.composite;
     }
+
+    async getCategoryName(categoryId) {
+        if (this.categories == null) return categoryId;
+
+        const found = this.categories.find(entry => entry.id == categoryId);
+        return found.name;
+    }
+
+    async getStatusName(statusId) {
+        if (this.statusList == null) return statusId;
+
+        const found = this.statusList.find(entry => entry.id == statusId);
+        return found.name;
+    }
+
 }

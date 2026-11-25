@@ -8,9 +8,10 @@ class PlmMgrBOM extends PlmMgrBase {
         $db = PlmDB::get();
         $key = $params['parentId'];
         $pid = $this->id($params);
+        $variantId = $params['variantId'];
 
         if ($pid !== null) {
-            return $this->getChildren($db, $pid);
+            return $this->getChildren($db, $pid, $variantId);
         }
         elseif ($key !== null) {
             return $this->getAssignableRevisions($db, $key);
@@ -26,7 +27,7 @@ class PlmMgrBOM extends PlmMgrBase {
 
         $result = [];
         foreach ($versions as $rev) {
-            $result[] = WebObjectsFactory::buildBOMNodeData($rev, null);
+            $result[] = WebObjectsFactory::buildBOMNodeData($rev);
         }
 
         return $result;
@@ -35,7 +36,7 @@ class PlmMgrBOM extends PlmMgrBase {
     /**
      * Find all revisions that can be assigned to the given $parentKey
      */
-    protected function getChildren(PlmDB $db, int $parentId) : ?array {
+    protected function getChildren(PlmDB $db, int $parentId, ?int $variantId = null) : ?array {
 
         $db = PlmDB::get();
 
@@ -52,10 +53,19 @@ class PlmMgrBOM extends PlmMgrBase {
             $res = [];
             foreach ($childrenRef as $child) {
 
-                $rev = $child->fetchChild($db);
-                if ($rev === null) continue;
+                try {
 
-                $res[] = WebObjectsFactory::buildBOMNodeData($rev, $parentId);
+                    $rev = $child->fetchChild($db);
+                    if ($rev === null) continue;
+
+                    $node = WebObjectsFactory::buildBOMNodeData($rev, $child, $variantId);
+                    if ($node === null) continue;
+
+                    $res[] = $node;
+
+                } catch (Throwable $e) {
+                    throw new Exception("Failed to build bom node data for " . $child->childVersionId, 0,$e);
+                }
             }
 
             return $res;
@@ -90,7 +100,8 @@ class PlmMgrBOM extends PlmMgrBase {
         if ($children !== null) {
             $res = [];
             foreach ($children as $child) {
-                $res[] = WebObjectsFactory::buildBOMNodeData($child, $parentVersion->pk);
+                $itemRef = PartItemRef::entry($db, $parentVersion->pk, $child->pk);
+                $res[] = WebObjectsFactory::buildBOMNodeData($child, $itemRef);
             }
 
             return $res;
