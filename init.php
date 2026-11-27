@@ -53,10 +53,7 @@ require_once(__DIR__ . '/src/api/PagesApi.php');
 // 5. Macro System (Depends on almost everything above)
 require_once(__DIR__ . '/src/macro/RenderContext.php');
 require_once(__DIR__ . '/src/macro/PlmMacro.php');
-require_once(__DIR__ . '/src/macro/PlmBuilderMacro.php');
-require_once(__DIR__ . '/src/macro/PlmBomMacro.php');
 require_once(__DIR__ . '/src/macro/PlmBom2.php');
-require_once(__DIR__ . '/src/macro/PlmManager.php');
-
+require_once(__DIR__ . '/src/macro/PlmAdmin.php');
 
 define('PLM_HTML_DIR', __DIR__ . '/res/html');

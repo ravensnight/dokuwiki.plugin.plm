@@ -1,9 +1,11 @@
 class BomControl extends Application {
 
-    constructor(config) {
+    constructor(context) {
         super();
 
-        this.config = config;
+        this.config = context['config'];
+        this.params = context['params'];
+        
         this.loading = false;
         this.error = null;
         this.variant = null;
@@ -12,6 +14,8 @@ class BomControl extends Application {
         this.nodeApi = new Api('content/versions');
         this.categories = null;
         this.statusList = null;
+        this.adminPage = null;
+
     }
 
     /** initialize */
@@ -39,6 +43,8 @@ class BomControl extends Application {
             await this.partNode.load(this.variant.revisionId);
         }
 
+
+        this.adminPage = this.config['admin-page'];
         this.loading = false;
     }
 

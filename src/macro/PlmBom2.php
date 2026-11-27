@@ -8,7 +8,7 @@
  */
 
 class PlmBom2 extends PlmMacro {
-    private $config = [];
+    private $context = [];
 
     public function __construct() {
         parent::__construct();
@@ -19,8 +19,11 @@ class PlmBom2 extends PlmMacro {
      * @param mixed $config
      * @throws Exception
      */
-    public function init(mixed $config): void {
-        $this->config = is_array($config) ? $config : [];
+    public function init(mixed $config, array $queryParams): void {
+        $this->context = [
+            "config" => is_array($config) ? $config : [],
+            "params" => $queryParams ?? []
+        ];
     }
 
     /**
@@ -32,15 +35,14 @@ class PlmBom2 extends PlmMacro {
         // Load app main page.
         $file = PLM_HTML_DIR . '/bommain.html';
 
-        $content = file_get_contents($file);
-        if ($content === null) {
+        $htmlContent = file_get_contents($file);
+        if ($htmlContent === null) {
             throw new Exception("Failed to load page content from file: " . $file);
         }
 
-        // inject the context
-        $context = json_encode($this->config);
-        $content = str_replace('${context}', $context, $content);
+        $contextString = json_encode($this->context);
+        $htmlContent = str_replace('${context}', $contextString, $htmlContent);
 
-        $out->write($content);
+        $out->write($htmlContent);
     }
 }

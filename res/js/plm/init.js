@@ -1,4 +1,4 @@
 document.addEventListener('alpine:init', () => {
-    Alpine.data('plmManager', () => new PlmManager());
-    Alpine.data('plmCreateBom', (initialConfig) => new BomControl(initialConfig));        
+    Alpine.data('plmCreateAdmin', (context) => new PlmManager(context));
+    Alpine.data('plmCreateBom', (context) => new BomControl(context));        
 });

@@ -1,14 +1,14 @@
 <?php
 
 /**
- * PLM Manager Macro
+ * PLM Admin Macro
  * Provides a Single Page Application (SPA) interface for managing all PLM entities.
  *
  * Usage: {{plm:manager}}
  */
 
-class PlmManager extends PlmMacro {
-    private $config = [];
+class PlmAdmin extends PlmMacro {
+    private $context = [];
 
     public function __construct() {
         parent::__construct();
@@ -19,8 +19,11 @@ class PlmManager extends PlmMacro {
      * @param mixed $config
      * @throws Exception
      */
-    public function init(mixed $config): void {
-        $this->config = is_array($config) ? $config : [];
+    public function init(mixed $config, array $queryParams): void {
+        $this->context = [
+            "config" => is_array($config) ? $config : [],
+            "params" => $queryParams ?? []
+        ];
     }
 
     /**
@@ -30,13 +33,16 @@ class PlmManager extends PlmMacro {
     public function render(Writer $out): void {
 
         // Load app main page.
-        $file = PLM_HTML_DIR . '/appmain.html';
+        $file = PLM_HTML_DIR . '/plmadmin.html';
 
-        $content = file_get_contents($file);
-        if ($content === null) {
+        $htmlContent = file_get_contents($file);
+        if ($htmlContent === null) {
             throw new Exception("Failed to load page content from file: " . $file);
         }
 
-        $out->write($content);
+        $contextString = json_encode($this->context);
+        $htmlContent = str_replace('${context}', $contextString, $htmlContent);
+
+        $out->write($htmlContent);
     }
 }

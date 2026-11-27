@@ -105,19 +105,14 @@ class syntax_plugin_plm extends DokuWiki_Syntax_Plugin
 
             switch ($context->type) {
 
-                case 'bom':
-                    // plm:bom2 > MC1210F-BLACK                    
-                    $macro = new PlmBomMacro(PlmDB::get());
-                    break;
-
                 case 'bom2':
                     // plm:bom > MC1210F-BLACK                    
-                    $macro = new PlmBom2(PlmDB::get());
+                    $macro = new PlmBom2();
                     break;
 
                 case 'manager':
                     // Entry point for the Single Page Application
-                    $macro = new PlmManager();
+                    $macro = new PlmAdmin();
                     break;
 
                 default:
@@ -129,7 +124,10 @@ class syntax_plugin_plm extends DokuWiki_Syntax_Plugin
                 $this->error($writer, "PLM Internal Error: Macro instance not created.");
             } else {
                 try {
-                    $macro->init($context->config ?? []);
+                    // init query parameters and drop DokuWiki params
+                    $queryParams = array_diff_key($_GET, array_flip(['id', 'do', 'rev', 'sectok']));
+
+                    $macro->init($context->config ?? [], $queryParams);
                     $macro->render($writer);
                 } catch (Exception $e) {
                     $this->error($writer, "PLM Macro Initialization failed. " . $e->getMessage());

@@ -18,7 +18,7 @@ abstract class PlmMacro {
      * Initialize the from given config.
      * @throws Exception
      */
-    public abstract function init(mixed $config): void;
+    public abstract function init(mixed $config, array $queryParams): void;
 
     /**
      * Override function for rendering the content.

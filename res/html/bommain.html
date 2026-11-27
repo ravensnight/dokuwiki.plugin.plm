@@ -22,7 +22,7 @@
         <template x-if="nodeDetails != null">
             <div class="bom-details">
                 <h3 x-text="nodeDetails.part_description"></h3>
-                <div class="section" >
+                <div class="section details" >
                     <h4>Node Details</h4>
                     <table>
                         <tbody>
@@ -71,7 +71,7 @@
                         </tbody>
                     </table>
                 </div>
-                <div class="section">
+                <div class="section documents">
                     <h4>Documents</h4>
                     <!-- Links to additional documents will be inserted here -->
                     <ul>
@@ -85,8 +85,13 @@
                         </template>
                     </ul>
                 </div>
-                <div class="section">
+                <div class="section links">
                     <h4>Links</h4>
+                    <ul>
+                    <template x-if="adminPage" >
+                        <li><a :href="`doku.php?id=${adminPage}&view=revision&revisionId=${nodeDetails.id}`"><i class="fa fa-edit" ></i>Open Revision Editor</a></li>
+                    </template>
+                    </ul>
                 </div>
             </div>
         </template>

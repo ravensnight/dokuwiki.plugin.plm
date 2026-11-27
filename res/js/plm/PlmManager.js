@@ -1,7 +1,10 @@
 class PlmManager extends Application {
 
-    constructor() {
+    constructor(context) {
         super()
+
+        this.config = context['config'];
+        this.params = context['params'];
 
         this.html = '';
         this.view = null;
@@ -13,8 +16,21 @@ class PlmManager extends Application {
 
     /** Load the default view */
     async init() {
-        // console.log("AppControl::init()");
-        this.loadView('products');
+
+        var context = {};        
+        var view = this.params['view'];
+        if (view == null) {
+            view = 'products';
+        }
+
+        if (view == 'bom') {
+            var rid = this.params['revisionId'];
+            if (rid != null) {
+                context['revisionId'] = rid;
+            }
+        }
+
+        this.loadView(view, context);
     }
 
     /** Load  */
@@ -22,7 +38,7 @@ class PlmManager extends Application {
 
         this.loading = true;
         try {
-            this.error = '';
+            this.error = '';            
             this.view = view;
 
             // create the controller
@@ -76,4 +92,6 @@ class PlmManager extends Application {
 
         return res;
     }
+
+
 }
