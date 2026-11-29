@@ -25,7 +25,8 @@ class ItemContainer extends PageFragment {
             };
         }
 
-        this.filter = null;
+        this.softFilter = null;
+        this.hardFilter = null;
         this.current = null;
         this.editing = false;
         this.items = null;
@@ -38,9 +39,9 @@ class ItemContainer extends PageFragment {
     }
 
     async loadFiltered(filter) {
-        if (filter == this.filter) return;
+        if (filter == this.hardFilter) return;
 
-        this.filter = filter;
+        this.hardFilter = filter;
         this.current = null;
         this.editing = null;
 
@@ -49,7 +50,7 @@ class ItemContainer extends PageFragment {
 
     async loadItems(force = false) {
         if ((this.items == null) || force) {
-            this.items = await this.api.all(this.filter);
+            this.items = await this.api.all(this.hardFilter);
         }
     }
 

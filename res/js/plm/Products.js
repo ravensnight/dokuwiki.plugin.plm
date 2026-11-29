@@ -133,7 +133,7 @@ class Products {
                 {
                     "title": null, // title is in html
                     'select': (partVersion, field) => this.selectRevision(partVersion, field),
-                    'filter' : (partVersion) => { return this.childFilter(partVersion); },
+                    'softFilter' : (partVersion) => { return this.childFilter(partVersion); },
                     'actions': {
                     },
                     "fields": [
@@ -174,7 +174,7 @@ class Products {
 
     childFilter(revision) {
         if (this.selectedCategory == -1) return true;
-        return (this.selectedCategory == revision.partCategoryId);
+        return (this.selectedCategory == revision.part_categoryId);
     }
 
     async selectRevision(revision, field) {

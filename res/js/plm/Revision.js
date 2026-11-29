@@ -69,7 +69,7 @@ class Revision  {
             {
                 "title": null, // title is set in html
                 'select': (item, field) => this.childSelect(item, field),
-                'filter': (item) => { return this.childFilter(item) },
+                'softFilter': (item) => { return this.childFilter(item) },
                 'actions': {
                     "edit" : {
                         'icon': 'fa fa-pencil-square-o',
@@ -212,7 +212,7 @@ class Revision  {
 
     childFilter(childItem) {
         if (this.selectedCategory == -1) return true;
-        return (childItem.partCategoryId == this.selectedCategory);
+        return (childItem.part_categoryId == this.selectedCategory);
     }
 
     async childSelect(childItem, field) {
