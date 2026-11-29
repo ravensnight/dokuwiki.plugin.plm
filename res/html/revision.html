@@ -1,7 +1,11 @@
 <div class="plm-module">
-    <template x-if="revision">
+    <template x-if="revision == null">
+        <p class="warning" >No Part Version Selected</p>
+    </template>
+
+    <template x-if="revision != null">
         <section class="details">
-            <h2 x-text="revision.revisionTag" ></h2>
+            <h2 x-text="`Revision: ${revision.revisionTag}`" ></h2>
 
             <ul class="breadcrumbs" x-show="breadcrumbs">
                 <template x-for="b in breadcrumbs" >
@@ -39,34 +43,133 @@
                     </tr>
                 </tbody>
             </table>
+
+            <nav class="navigation">
+                <button :class="{ 'selected' : tab == 'structure' }" @click="setTab('structure')">Children</button>
+                <button :class="{ 'selected' : tab == 'documents' }" @click="setTab('documents')">Documents</button>
+            </nav>
+
         </section>
     </template>
-    <template x-if="!revision">
-        <p class="warning">No Part Version Selected</p>
-    </template>
 
-    <template x-if="childList" >
-        <section >
-            <h3>Part Version Children</h3>
-            <ul class="radio-choice" >
-                <li>
-                    <input type="radio" value="-1" id="_all" x-model="selectedCategory" />
-                    <label for="_all" >All</label>
-                </li>
+    <section x-show="tab == 'structure'" >
+        <template x-if="childList == null" >
+            <p class="info" >Part / Revision cannot contain children.</p>
+        </template>
 
-                <template x-for="cat in categories" >
+        <template x-if="childList != null" >
+            <div class="childList" >
+                <h3>Part Version Children</h3>
+                <ul class="radio-choice" >
                     <li>
-                        <input type="radio" :value="cat.id" :id="cat.id" x-model="selectedCategory" />
-                        <label :for="cat.id" x-text="`${cat.name}`" ></label>
+                        <input type="radio" value="-1" id="_all" x-model="selectedCategory" />
+                        <label for="_all" >All</label>
+                    </li>
+
+                    <template x-for="cat in categories" >
+                        <li>
+                            <input type="radio" :value="cat.id" :id="cat.id" x-model="selectedCategory" />
+                            <label :for="cat.id" x-text="`${cat.name}`" ></label>
+                        </li>
+                    </template>
+                </ul>
+                <div x-data ="childList" class="content" x-html="html()"></div>
+            </div>
+        </template>
+
+        <template x-if="(childList != null) && (selectedChild != null)" >
+            <div x-data="variantList" x-html="html()"></div>
+        </template>
+    
+    </section>
+
+    <section class="document-container" x-show="tab == 'documents'">
+        <h3><i class="fa fa-paperclip"></i> Linked Documents</h3>
+        
+        <!-- Upload Area -->
+        <div class="document-upload-area">
+            <div class="document-dropzone" @dragover.prevent @drop.prevent="handleDrop" x-data="{open: false}">
+                <template x-if="uploadInProgress">
+                    <p class="upload-progress"><i class="fa fa-spinner fa-spin"></i> Uploading...</p>
+                </template>
+                
+                <template x-if="!uploadInProgress">
+                    <div class="dropzone-content" @click="open = !open">
+                        <i class="fa fa-cloud-upload fa-3x" :class="{ 'disabled': !canUpload }"></i>
+                        <p><strong>Drag & drop files here</strong> or click to select</p>
+                        <p class="hint">Supported: PDF, DOCX, PNG, JPG, SVG (max 50MB)</p>
+                    </div>
+                </template>
+            </div>
+            
+            <!-- File input for manual upload -->
+            <input type="file" multiple @change="handleFiles($event)" style="display:none" x-ref="fileInput"/>
+            <button @click="fileInput.click()" :disabled="!canUpload">Choose Files</button>
+            
+            <!-- Uploaded files list -->
+            <ul class="uploaded-files" x-show="uploadedFiles && uploadedFiles.length > 0">
+                <template x-for="(file, idx) in uploadedFiles" :key="idx">
+                    <li class="file-item">
+                        <i :class="'fa fa-file ' + getFileIcon(file.type)" :title="file.type"></i>
+                        <span x-text="file.name"></span>
+                        <span class="file-size" x-text="formatFileSize(file.size)"></span>
+                        <button @click.prevent="removeFile(idx)" class="remove-btn">
+                            <i class="fa fa-times"></i>
+                        </button>
                     </li>
                 </template>
             </ul>
-            <div x-data ="childList" class="content" x-html="html()"></div>
-        </section>        
-    </template>
-
-    <template x-if="selectedChild" >
-        <section x-data="variantList" x-html="html()"></section>
-    </template>
+            
+            <!-- Save/Cancel buttons -->
+            <div class="upload-controls" x-show="uploadedFiles && uploadedFiles.length > 0">
+                <button @click="saveDocuments()" :disabled="!canUpload" class="btn-primary">
+                    <i class="fa fa-save"></i> Save Changes
+                </button>
+                <button @click="clearUploads()" class="btn-secondary">
+                    <i class="fa fa-trash"></i> Clear
+                </button>
+            </div>
+        </div>
+        
+        <!-- Existing linked documents from database -->
+        <div class="linked-documents" x-show="linkedDocuments && linkedDocuments.length > 0">
+            <h4>Existing Documents:</h4>
+            <table class="documents-table">
+                <thead>
+                    <tr>
+                        <th>Name</th>
+                        <th>Type</th>
+                        <th>Size</th>
+                        <th>Date</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <template x-for="doc in linkedDocuments" :key="doc.id">
+                        <tr>
+                            <td class="doc-name">
+                                <i :class="'fa fa-file ' + getDocIcon(doc.type)" title="doc.type"></i>
+                                <span x-text="doc.name"></span>
+                            </td>
+                            <td><span x-text="doc.type"></span></td>
+                            <td><span x-text="formatFileSize(doc.size)"></span></td>
+                            <td><span x-text="doc.date"></span></td>
+                            <td class="doc-actions">
+                                <a :href="doc.url" target="_blank" title="View"><i class="fa fa-eye"></i></a>
+                                <button @click.prevent="downloadDoc(doc)" title="Download"><i class="fa fa-download"></i></button>
+                                <button @click.prevent="deleteDoc(doc.id)" title="Delete"><i class="fa fa-trash"></i></button>
+                            </td>
+                        </tr>
+                    </template>
+                </tbody>
+            </table>
+        </div>
+        
+        <p x-show="(!linkedDocuments || linkedDocuments.length == 0) && (!uploadedFiles || uploadedFiles.length == 0)" class="empty-state">
+            <i class="fa fa-folder-open"></i>
+            <strong>No documents attached to this revision.</strong><br>
+            Use the upload area above to add new documents.
+        </p>
+    </section>
 
 </div>

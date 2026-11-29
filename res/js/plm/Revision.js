@@ -16,6 +16,7 @@ class Revision  {
         this.variantList = null;
         this.selectedChild = null;
         this.selectedCategory = null;
+        this.tab = 'structure'
     }
 
     async setup() {
@@ -212,9 +213,19 @@ class Revision  {
 
     childFilter(childItem) {
         if (this.selectedCategory == -1) return true;
-        return (childItem.part_categoryId == this.selectedCategory);
+
+        var res = (childItem.part_categoryId == this.selectedCategory);
+        if ((res == false) && (this.childList.current != null) && (this.childList.current.id == childItem.id)) {
+            this.childList.doSelect(null, null);
+        }
+
+        return res;
     }
 
+    async setTab(tab) {
+        this.tab = tab;
+    }
+        
     async childSelect(childItem, field) {
         if (childItem != null) {
             switch (field) {

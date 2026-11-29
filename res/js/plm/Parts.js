@@ -13,6 +13,7 @@ class Parts {
         this.partId = partId;
         this.partSelected = null;
         this.tab = 'revisions';
+        this.selectedCategory = -1;
     }
 
     async setup() {
@@ -34,8 +35,9 @@ class Parts {
         this.parts = new ItemContainer(
             'content/parts',
             {
-                "title": "Part Overview",
+                "title": null,
                 'select': (part, field) => this.selectPart(part, field),
+                'softFilter' : (part) => { return this.doFilter(part); },
                 'actions': null,
                 "fields" : [
                     {
@@ -75,6 +77,18 @@ class Parts {
         } else {
             await this.parts.loadItems(true);
         }
+    }
+
+    doFilter(part) {        
+        if (this.selectedCategory == -1) return true;
+
+        var res = (this.selectedCategory == part.categoryId);
+
+        if ((res == false) && (this.parts.current != null) && (part.id == this.parts.current.id)) {
+            this.parts.doSelect(null, null);
+        }
+
+        return res;
     }
 
     async setTab(tab) {
@@ -199,7 +213,7 @@ class Parts {
 
     async revisionSelect(item, field) {
         if ((item !== null) && (field == 'revisionTag')) {
-            this.appControl.loadView('revision', item.id);
+            this.appControl.loadView('revision', { "revisionId" : item.id });
         }
     } 
 

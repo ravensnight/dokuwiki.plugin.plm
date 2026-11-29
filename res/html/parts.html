@@ -3,9 +3,26 @@
 
     <template x-if="parts">
         <div x-data="parts" class="part-wrapper" >
+
+            <h3>Part Overview</h3>
+
+            <ul class="radio-choice" >
+                <li>
+                    <input type="radio" value="-1" id="_all" x-model="selectedCategory" />
+                    <label for="_all" >All</label>
+                </li>
+
+                <template x-for="cat in categories" >
+                    <li>
+                        <input type="radio" :value="cat.id" :id="cat.id" x-model="selectedCategory" />
+                        <label :for="cat.id" x-text="`${cat.name}`" ></label>
+                    </li>
+                </template>
+            </ul>
+
             <section x-html="html()"></section>
 
-            <template x-if="parts.current && !parts.editing" >
+            <template x-if="partSelected" >
                 <section id="part-details" >
                     <nav class="navigation">
                         <button :class="{ 'selected' : tab == 'revisions' }" @click="setTab('revisions')">Revisions</button>

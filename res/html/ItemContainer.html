@@ -60,7 +60,7 @@
 <!-- Editor for current table entries -->
 <template x-if="current && editing">
     <div>
-        <h3 x-text="`${metadata.title} Editor`"></h3>
+        <h3>Edit selected item</h3>
         <div class="editor-area">
             <form @submit.prevent="doSubmit(event.submitter.value)">
                 <template x-for="f in metadata.fields">
