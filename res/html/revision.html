@@ -83,93 +83,130 @@
     
     </section>
 
-    <section class="document-container" x-show="tab == 'documents'">
+    <section class="document-container" x-show="tab == 'documents'" x-data="uploadArea()">
         <h3><i class="fa fa-paperclip"></i> Linked Documents</h3>
         
         <!-- Upload Area -->
-        <div class="document-upload-area">
-            <div class="document-dropzone" @dragover.prevent @drop.prevent="handleDrop" x-data="{open: false}">
-                <template x-if="uploadInProgress">
-                    <p class="upload-progress"><i class="fa fa-spinner fa-spin"></i> Uploading...</p>
-                </template>
-                
-                <template x-if="!uploadInProgress">
-                    <div class="dropzone-content" @click="open = !open">
-                        <i class="fa fa-cloud-upload fa-3x" :class="{ 'disabled': !canUpload }"></i>
-                        <p><strong>Drag & drop files here</strong> or click to select</p>
-                        <p class="hint">Supported: PDF, DOCX, PNG, JPG, SVG (max 50MB)</p>
-                    </div>
-                </template>
-            </div>
+        <div class="upload-section">
+            <p class="explanation">
+                <strong>How to upload a document:</strong><br>
+                1. Click the "Choose File" button below to select files from your computer.<br>
+                2. Alternatively, drag and drop files directly into the upload area.<br>
+                3. After selection, click "Upload" to submit the file to the server.<br>
+                4. The file will appear in the document list once uploaded successfully.
+            </p>
             
-            <!-- File input for manual upload -->
-            <input type="file" multiple @change="handleFiles($event)" style="display:none" x-ref="fileInput"/>
-            <button @click="fileInput.click()" :disabled="!canUpload">Choose Files</button>
-            
-            <!-- Uploaded files list -->
-            <ul class="uploaded-files" x-show="uploadedFiles && uploadedFiles.length > 0">
-                <template x-for="(file, idx) in uploadedFiles" :key="idx">
-                    <li class="file-item">
-                        <i :class="'fa fa-file ' + getFileIcon(file.type)" :title="file.type"></i>
-                        <span x-text="file.name"></span>
-                        <span class="file-size" x-text="formatFileSize(file.size)"></span>
-                        <button @click.prevent="removeFile(idx)" class="remove-btn">
-                            <i class="fa fa-times"></i>
+            <!-- File Input Form -->
+            <form x-data="documentUpload()" enctype="multipart/form-data" class="upload-form">
+                <div class="file-drop-zone">
+                    <input 
+                        type="file" 
+                        id="fileInput"
+                        ref="fileInput"
+                        x-ref="fileInput"
+                        accept=".pdf,.doc,.docx,.xls,.xlsx,.txt,.png,.jpg,.jpeg,.gif,.zip,.rar"
+                        multiple
+                        class="file-input-hidden"
+                    >
+                    
+                    <div class="file-drop-content">
+                        <button type="button" @click="$refs.fileInput.click()" class="btn-file-choose">
+                            <i class="fa fa-folder-open"></i> Choose File...
                         </button>
+                        
+                        <!-- File Preview Table -->
+                        <div x-show="$refs.fileInput.files.length > 0" class="file-preview-area">
+                            <table class="upload-table">
+                                <thead>
+                                    <tr>
+                                        <th width="180">Name</th>
+                                        <th>Type</th>
+                                        <th>Size</th>
+                                        <th>Status</th>
+                                        <th style="width: 40px"></th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <template x-for="(file, index) in $refs.fileInput.files" :key="index">
+                                        <tr class="upload-row">
+                                            <td x-text="file.name"></td>
+                                            <td x-text="getFileTypeName(file.type)"></td>
+                                            <td x-text="formatFileSize(file.size)"></td>
+                                            <td>
+                                                <span x-show="file.status === 'queued'" class="status-badge status-queued">Queued</span>
+                                                <span x-show="file.status === 'uploading'" class="status-badge status-upload"><i class="fa fa-spinner fa-spin"></i> Uploading...</span>
+                                                <span x-show="file.status === 'success'" class="status-badge status-success">Done</span>
+                                                <span x-show="file.status === 'error'" class="status-badge status-error" x-text="(file.error || 'Unknown')"></span>
+                                            </td>
+                                            <td>
+                                                <button type="button" @click="removeFile(index, $refs.fileInput.files)" class="btn-remove">
+                                                    <i class="fa fa-times"></i>
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    </template>
+                                </tbody>
+                            </table>
+                        </div>
+                        
+                        <!-- Upload Progress Display -->
+                        <div x-show="activeUpload && activeUpload.progress > 0" class="progress-area">
+                            <div class="progress-bar-container">
+                                <div 
+                                    :class="{ 'complete': activeUpload.progress === 100 }" 
+                                    :style="{ width: activeUpload.progress + '%' }"
+                                    class="progress-fill"
+                                ></div>
+                            </div>
+                            <p x-text="`Uploading ${activeUpload.fileName}: ${(activeUpload.progress || 0)}%`"></p>
+                        </div>
+                    </div>
+                </div>
+                
+                <!-- Upload Submit Button -->
+                <div class="upload-actions">
+                    <button type="submit" :disabled="$refs.fileInput.files.length === 0" x-ref="uploadBtn" class="btn-primary btn-upload">
+                        <i class="fa fa-cloud-upload"></i> Upload File(s)
+                    </button>
+                </div>
+            </form>
+        </div>
+        
+        <!-- Existing Documents List -->
+        <div x-show="$wireModel.documents && $wireModel.documents.length > 0" class="documents-list">
+            <h4>Attached Documents</h4>
+            <ul class="doc-list">
+                <template x-for="doc in $wireModel.documents" :key="doc.id">
+                    <li class="doc-item">
+                        <div class="doc-icon doc-icon-pdf" x-show="isDocumentPdf(doc)"><i class="fa fa-file-pdf"></i></div>
+                        <div class="doc-icon doc-icon-doc" x-show="!isDocumentPdf(doc) && isDocumentDoc(doc)"><i class="fa fa-file-word"></i></div>
+                        <div class="doc-icon doc-icon-xls" x-show="!isDocumentDoc(doc) && isDocumentXls(doc)"><i class="fa fa-file-excel"></i></div>
+                        <div class="doc-icon doc-icon-generic" x-show="!isDocumentPdf(doc) && !isDocumentDoc(doc) && !isDocumentXls(doc)"><i class="fa fa-file"></i></div>
+                        <a :href="$wireModel.getDocumentUrl(doc)" target="_blank" class="doc-link">
+                            <span x-text="doc.fileName"></span>
+                            <small x-text="`(v${doc.fileVersion || ''})`"></small>
+                        </a>
                     </li>
                 </template>
             </ul>
-            
-            <!-- Save/Cancel buttons -->
-            <div class="upload-controls" x-show="uploadedFiles && uploadedFiles.length > 0">
-                <button @click="saveDocuments()" :disabled="!canUpload" class="btn-primary">
-                    <i class="fa fa-save"></i> Save Changes
-                </button>
-                <button @click="clearUploads()" class="btn-secondary">
-                    <i class="fa fa-trash"></i> Clear
-                </button>
-            </div>
         </div>
         
-        <!-- Existing linked documents from database -->
-        <div class="linked-documents" x-show="linkedDocuments && linkedDocuments.length > 0">
-            <h4>Existing Documents:</h4>
-            <table class="documents-table">
-                <thead>
-                    <tr>
-                        <th>Name</th>
-                        <th>Type</th>
-                        <th>Size</th>
-                        <th>Date</th>
-                        <th>Actions</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <template x-for="doc in linkedDocuments" :key="doc.id">
-                        <tr>
-                            <td class="doc-name">
-                                <i :class="'fa fa-file ' + getDocIcon(doc.type)" title="doc.type"></i>
-                                <span x-text="doc.name"></span>
-                            </td>
-                            <td><span x-text="doc.type"></span></td>
-                            <td><span x-text="formatFileSize(doc.size)"></span></td>
-                            <td><span x-text="doc.date"></span></td>
-                            <td class="doc-actions">
-                                <a :href="doc.url" target="_blank" title="View"><i class="fa fa-eye"></i></a>
-                                <button @click.prevent="downloadDoc(doc)" title="Download"><i class="fa fa-download"></i></button>
-                                <button @click.prevent="deleteDoc(doc.id)" title="Delete"><i class="fa fa-trash"></i></button>
-                            </td>
-                        </tr>
-                    </template>
-                </tbody>
-            </table>
+        <!-- Empty State - No documents attached -->
+        <div x-show="$wireModel.documents && $wireModel.documents.length === 0" class="empty-state">
+            <p>No documents attached yet. Use the upload form above to attach files.</p>
         </div>
-        
-        <p x-show="(!linkedDocuments || linkedDocuments.length == 0) && (!uploadedFiles || uploadedFiles.length == 0)" class="empty-state">
-            <i class="fa fa-folder-open"></i>
-            <strong>No documents attached to this revision.</strong><br>
-            Use the upload area above to add new documents.
-        </p>
     </section>
 
 </div>
+
+
+<!-- Alpine.js Component Definitions (placed in a comment for documentation - these are registered globally) -->
+<!-- 
+Alpine.js Components used:
+- uploadArea() - Manages the overall upload area state and document list
+- documentUpload() - Handles individual file selection, preview, and submission
+
+The form submits via POST to a backend endpoint that handles the multipart upload.
+Backend should accept: application/x-www-form-urlencoded or multipart/form-data with file field named 'file'.
+Expected response: JSON with { success: true, documentId: xxx, fileName: 'xxx' } or error message.
+-->

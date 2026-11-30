@@ -124,6 +124,50 @@ Rules:
 - Keep database changes compatible with SQLite and the existing SQList integration.
 - Never assume that SQLite supports syntax or functionality from other database engines.
 
+### 3.6 SPA rendering flow (verified)
+
+- `syntax.php` renders the SPA shell from `res/html/plmadmin.html` via the `PlmAdmin` macro (`PlmBom2` uses `bommain.html`).
+- `PlmManager.loadView(view, context)` instantiates the per-view controller, then fetches the fragment with `GET pages/<view>` (served by `src/api/PagesApi.php` from `PLM_HTML_DIR/<view>.html`) and injects it via `x-html="html"`.
+- Alpine.js (bundled at `res/js/alpine.min.js`, **Alpine v3.17.4**) initializes the fragment's directives **at injection time**. Anything a fragment references (`x-data` providers, magics, helper functions) must therefore be **globally available** before the fragment is rendered.
+- Alpine providers are registered in `res/js/plm/init.js` via `Alpine.data(name, factory)`. New providers must be added there, and the JS file that defines them must be registered in `script.js`.
+- Only Alpine v3 directives are valid in fragments. Plain `ref="..."` is **not** an Alpine directive (use `x-ref`); `$wireModel`-style magics are only usable if explicitly registered with `Alpine.magic(...)`.
+- Fragments must not rely on classes that are not styled: the site-wide stylesheet only styles the classes present in the SCSS (see 3.7).
+
+### 3.7 Styles and CSS build (verified)
+
+- The PLM UI has **no CSS of its own in the plugin**. It is styled by the wiki-level stylesheet at the repository root.
+- Source of truth: `../scss/userall/07-plugin-plm.scss` (PLM rules) plus `../scss/_colors.scss` (color variables such as `$logo_color_blue`).
+- **The compile script is `scss-compile.py` in the sibling `synthhead-tools` repo** (`<wiki>/../synthhead-tools/web/scss-compile.py`). The VS Code on-save task linked in the developer's setup runs this script; it is not committed to the wiki repo.
+- What the script does (read it before relying on the build):
+  - **Regenerates the manifest `scss/userall.scss`** from the filesystem — it imports every `_*.scss` base partial and every `userall/*.scss` component partial, both sorted. So `userall.scss` is itself a **generated file**; never edit its import list by hand.
+  - Reads `scss-compile.source` / `scss-compile.target` from `pipeline.yaml` at the wiki root (`scss` / `conf`).
+  - Compiles each component (sub-directory of `scss/`, currently `userall`) to `conf/<component>.css` using **python-sass (libsass), `output_style='expanded'`** — not Dart Sass, and not the npm `sass` package. A direct Dart Sass compile produces subtly different output (e.g. string quoting); prefer the official script.
+  - Invocation: `python3 <synthhead-tools>/web/scss-compile.py <wiki-root> userall` (arguments: workspace dir, component name).
+- Rules:
+  - `conf/userall.css` and `scss/userall.scss` are **generated** — never edit them by hand; change the partials (e.g. `07-plugin-plm.scss`) instead.
+  - New PLM UI markup must use classes that exist in `07-plugin-plm.scss`, or the SCSS must be updated in the same change.
+  - Building from a **dirty working tree** compiles uncommitted SCSS edits into the CSS as well (the on-save build behaves the same). Expect the CSS diff to contain other people's/in-progress SCSS changes; review it before committing.
+  - The committed CSS can **lag behind** the working-tree SCSS if the on-save build has not run since the last edit. Verify with a rebuild, not by eye.
+  - Never style PLM UI in DokuWiki core CSS or theme files.
+  - A hidden-but-clickable file input pattern (for file pickers) needs explicit CSS; without it the native control stays visible and duplicates a custom button.
+
+### 3.8 REST API routing (verified)
+
+- All API requests go through `PlmMgrService::getSubService(name)`; the registered sub-service names are: `parts`, `versions`, `products`, `variants`, `companies`, `status`, `companytypes`, `categories`, `bom` (plus `pages`, served by `PagesApi`, for fragments).
+- There is **no** `upload`/`documents` sub-service yet. Adding one means a new `src/service/PlmMgr*` class, a `case` in `PlmMgrService`, persistence in `src/persist`, and a schema script in `db/update*.sql`.
+
+### 3.9 Known gap: revision.html "Documents" tab (status: incomplete feature)
+
+The upload section in `res/html/revision.html` is **markup only** and currently non-functional:
+
+- Alpine providers `uploadArea()` and `documentUpload()` are referenced but **defined nowhere**.
+- `$wireModel` and the helpers `getFileTypeName`, `formatFileSize`, `removeFile`, `isDocumentPdf`, `isDocumentDoc`, `isDocumentXls`, `getDocumentUrl` are **defined nowhere**.
+- **CSS: done** (2026-11-30) — all upload-related classes (`file-input-hidden`, `file-drop-zone`, `upload-*`, `status-badge`, `progress-*`, `doc-*`, `empty-state`, `explanation`) are now styled in `07-plugin-plm.scss` under `.plm-app .plm-module`. This fixes the visible symptoms (hidden native file input, visible drop zone).
+- **JS + backend: still missing** — the tab remains non-functional until the providers/magics (above) and an upload endpoint exist.
+- There is no backend upload endpoint and no document storage.
+
+See `revision-upload-plan.md` for the full analysis and the remaining work (Option B).
+
 ---
 
 ## 4. JavaScript Class Architecture
@@ -160,6 +204,20 @@ Important rules:
 - Avoid unnecessary global variables and shared mutable state.
 - Keep business logic separate from presentation where the existing architecture allows it.
 - Check whether existing classes already provide the required functionality before adding new methods or classes.
+
+### 4.4 JS class names — current state (verified)
+
+The class table in section 4.2 is **out of date**. The controller/provider files that actually exist in `./res/js/plm` are:
+
+- `PlmManager` — the SPA controller (loads views, injects fragments).
+- `Application` — base class for controllers (`loadHtml`, `init`).
+- `Parts`, `Products`, `Companies`, `Masterdata`, `Revision` — per-view controllers.
+- `BomControl`, `BomNode` — BOM tree.
+- `ItemContainer`, `PageFragment` — reusable building blocks.
+- `Api` — thin REST client.
+- `init.js` — registers Alpine providers via `Alpine.data(...)`.
+
+Update the 4.2 table to match before relying on it.
 
 ---
 

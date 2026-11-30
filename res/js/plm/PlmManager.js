@@ -11,7 +11,13 @@ class PlmManager extends Application {
         this.control = null;
         this.data = null;
         this.loading = false;
-        this.error = '';        
+        this.error = '';
+
+        // URL parameters to forward to the view controller, keyed by view name.
+        // Extend this map to forward additional parameters for a view.
+        this.viewParams = {
+            'revision': ['revisionId']
+        };
     }
 
     /** Load the default view */
@@ -23,12 +29,13 @@ class PlmManager extends Application {
             view = 'products';
         }
 
-        if (view == 'bom') {
-            var rid = this.params['revisionId'];
-            if (rid != null) {
-                context['revisionId'] = rid;
+        // forward the URL parameters configured for this view
+        var forwardParams = this.viewParams[view] ?? [];
+        forwardParams.forEach(param => {
+            if (this.params[param] != null) {
+                context[param] = this.params[param];
             }
-        }
+        });
 
         this.loadView(view, context);
     }
