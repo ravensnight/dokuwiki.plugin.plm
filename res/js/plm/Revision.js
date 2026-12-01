@@ -17,6 +17,13 @@ class Revision  {
         this.selectedChild = null;
         this.selectedCategory = null;
         this.tab = 'structure'
+
+        // Document / upload state
+        this.selectedFiles = [];   // [{ file, name, type, size, status, progress, error }]
+        this.documents = [];       // server-backed list
+        this.uploading = false;
+        this.activeUpload = null;  // { fileName, progress } for the progress bar
+        this.uploadError = null;
     }
 
     async setup() {
@@ -43,6 +50,9 @@ class Revision  {
         }
 
         if (this.revision) {            
+
+            // load attached documents
+            this.documents = await this.loadDocuments();
 
             // build breadcrumbs
             if (this.context['parentPath'] != null) {
@@ -224,6 +234,143 @@ class Revision  {
 
     async setTab(tab) {
         this.tab = tab;
+    }
+
+    // ------------------------------------------------------------------
+    // Documents
+    // ------------------------------------------------------------------
+
+    async loadDocuments() {
+        if (this.revision == null) return [];
+        var api = new Api(`documents/${this.revision.id}`);
+        return (await api.all()) || [];
+    }
+
+    onFileChosen($event) {
+        const input = $event.target;
+        const files = Array.from(input.files);
+
+        for (const file of files) {
+            this.selectedFiles.push({
+                file: file,
+                name: file.name,
+                type: file.type,
+                size: file.size,
+                status: 'queued',
+                progress: 0,
+                error: null
+            });
+        }
+
+        // Reset so re-picking the same file re-fires change.
+        input.value = '';
+    }
+
+    removeFile(index) {
+        this.selectedFiles.splice(index, 1);
+    }
+
+    async uploadFiles($event) {
+        $event.preventDefault();
+
+        if ((this.revision == null) || this.uploading || (this.selectedFiles.length === 0)) return;
+
+        this.uploading = true;
+        this.uploadError = null;
+
+        const api = new Api(`documents/${this.revision.id}`);
+
+        for (const entry of this.selectedFiles) {
+            entry.status = 'uploading';
+            entry.progress = 0;
+            this.activeUpload = { fileName: entry.name, progress: 0 };
+
+            try {
+                const doc = await api.upload(entry.file, (p) => {
+                    entry.progress = p;
+                    if (this.activeUpload) this.activeUpload.progress = p;
+                });
+                entry.status = 'success';
+                this.documents.push(doc);
+            } catch (e) {
+                entry.status = 'error';
+                entry.error = e.message;
+                this.uploadError = e.message;
+            }
+        }
+
+        this.activeUpload = null;
+        this.uploading = false;
+    }
+
+    async removeDocument(doc) {
+        if (this.revision == null) return;
+        var api = new Api(`documents/${this.revision.id}`);
+        try {
+            await api.delete(doc.id);
+            this.documents = await this.loadDocuments();
+        } catch (e) {
+            this.uploadError = e.message;
+        }
+    }
+
+    getDocumentUrl(doc) {
+        if ((this.revision == null) || (doc == null)) return '#';
+        return new Api('documents').downloadUrl(this.revision.id, doc.id);
+    }
+
+    isDocumentPdf(doc) {
+        return this.isDocType(doc, ['application/pdf'], ['pdf']);
+    }
+
+    isDocumentDoc(doc) {
+        return this.isDocType(doc, [
+            'application/msword',
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        ], ['doc', 'docx']);
+    }
+
+    isDocumentXls(doc) {
+        return this.isDocType(doc, [
+            'application/vnd.ms-excel',
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        ], ['xls', 'xlsx']);
+    }
+
+    isDocType(doc, mimes, exts) {
+        if (doc == null) return false;
+        const mime = (doc.mimeType || '').toLowerCase();
+        if (mimes.includes(mime)) return true;
+
+        const name = (doc.fileName || '').toLowerCase();
+        const dot = name.lastIndexOf('.');
+        if (dot >= 0 && exts.includes(name.substring(dot + 1))) return true;
+        return false;
+    }
+
+    getFileTypeName(mime) {
+        const map = {
+            'application/pdf': 'PDF',
+            'application/msword': 'Word',
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'Word',
+            'application/vnd.ms-excel': 'Excel',
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'Excel',
+            'text/plain': 'Text',
+            'image/png': 'PNG',
+            'image/jpeg': 'JPEG',
+            'image/gif': 'GIF',
+            'application/zip': 'Zip',
+            'application/x-rar-compressed': 'RAR',
+            'application/vnd.rar': 'RAR'
+        };
+        return map[mime] || 'File';
+    }
+
+    formatFileSize(bytes) {
+        if ((bytes == null) || isNaN(bytes)) return '';
+        if (bytes < 1024) return `${bytes} B`;
+        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
     }
         
     async childSelect(childItem, field) {

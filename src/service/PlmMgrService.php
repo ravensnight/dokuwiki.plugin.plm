@@ -58,6 +58,10 @@ class PlmMgrService {
                     $this->registry[$name] = new PlmMgrCategories();
                     break;
 
+                case 'documents':
+                    $this->registry[$name] = new PlmMgrDocuments();
+                    break;
+
                 case 'bom':
                     $this->registry[$name] = new PlmMgrBOM();
                     break;
@@ -114,5 +118,15 @@ class PlmMgrService {
         }
 
         throw new Exception('SubService not found: ' . $view);
+    }
+
+    /**
+     * Download a stored document as a streamable response payload.
+     * @return array{headers: array<string,string>, body: string}
+     */
+    public function downloadDocument(int $docId) : array {
+        /** @var PlmMgrDocuments $subService */
+        $subService = $this->getSubService('documents');
+        return $subService->download($docId);
     }
 }

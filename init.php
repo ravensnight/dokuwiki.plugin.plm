@@ -23,6 +23,7 @@ require_once(__DIR__ . '/src/persist/PartItemRef.php');
 require_once(__DIR__ . '/src/persist/PartItemVariant.php');
 require_once(__DIR__ . '/src/persist/PartManufacturer.php');
 require_once(__DIR__ . '/src/persist/PartSupplier.php');
+require_once(__DIR__ . '/src/persist/Document.php');
 require_once(__DIR__ . '/src/persist/Revision.php');
 require_once(__DIR__ . '/src/persist/Product.php');
 require_once(__DIR__ . '/src/persist/Variant.php');
@@ -42,11 +43,13 @@ require_once(__DIR__ . '/src/service/PlmMgrCompanyTypes.php');
 require_once(__DIR__ . '/src/service/PlmMgrCategories.php');
 require_once(__DIR__ . '/src/service/PlmMgrVariants.php');
 require_once(__DIR__ . '/src/service/PlmMgrStatus.php');
+require_once(__DIR__ . '/src/service/PlmMgrDocuments.php');
 require_once(__DIR__ . '/src/service/PlmMgrBOM.php');
 require_once(__DIR__ . '/src/service/PlmMgrService.php');
 
 // 4. API Layer (Depends on Persistence)
 require_once(__DIR__ . '/src/api/AbstractApi.php');
+require_once(__DIR__ . '/src/api/DocumentsApi.php');
 require_once(__DIR__ . '/src/api/ContentApi.php');
 require_once(__DIR__ . '/src/api/PagesApi.php');
 

@@ -109,6 +109,10 @@ abstract class AbstractApi
                 $api = new PagesApi($w);
                 break;
 
+            case 'documents':
+                $api = new DocumentsApi($w);
+                break;
+
             case 'content':
                 $api = new ContentApi($w);
                 break;

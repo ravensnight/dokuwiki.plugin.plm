@@ -1,0 +1,119 @@
+<?php
+
+class Document extends DbObject {
+
+    public int $revisionId;
+    public string $mediaPath;
+    public ?string $mimeType;
+    public ?int $size;
+    public ?string $uploadedBy;
+    public ?string $createdAt;
+
+    public function assign(array $fields) {
+        $this->revisionId = $fields['revision_id'];
+        $this->mediaPath = $fields['media_path'];
+        $this->mimeType = $fields['mime_type'];
+        $this->size = $fields['size'];
+        $this->uploadedBy = $fields['uploaded_by'];
+        $this->createdAt = $fields['created_at'];
+    }
+
+    public static function createNew(int $revisionId, string $mediaPath, ?string $mimeType, int $size, ?string $uploadedBy, string $createdAt): self {
+        return new self([
+            'revision_id' => $revisionId,
+            'media_path' => $mediaPath,
+            'mime_type' => $mimeType,
+            'size' => $size,
+            'uploaded_by' => $uploadedBy,
+            'created_at' => $createdAt
+        ]);
+    }
+
+    public static function byPK(PlmDB $db, int $pk): ?static {
+        $result = $db->querySingle("SELECT * FROM plm_documents WHERE id = :pk;", [
+            'pk' => $pk
+        ]);
+
+        if ($result) {
+            return new self($result);
+        }
+
+        return null;
+    }
+
+    /**
+     * @return Document[]
+     */
+    public static function byRevisionId(PlmDB $db, int $revisionId): array {
+        $result = $db->fetchAll("SELECT * FROM plm_documents WHERE revision_id = :revision_id ORDER BY created_at DESC, id DESC;", [
+            'revision_id' => $revisionId
+        ]);
+
+        $res = [];
+        foreach ($result as $row) {
+            $res[] = new self($row);
+        }
+        return $res;
+    }
+
+    /**
+     * @return Document[]
+     */
+    public static function entries(PlmDB $db): array {
+        $rows = $db->fetchAll("SELECT * FROM plm_documents ORDER BY id ASC;");
+        $items = [];
+        foreach ($rows as $row) {
+            $items[] = new self($row);
+        }
+        return $items;
+    }
+
+    /**
+     * The original file name (basename of the media path)
+     */
+    public function fileName(): string {
+        return basename($this->mediaPath);
+    }
+
+    /**
+     * Update or create an object
+     */
+    public function save(PlmDB $db): void {
+        if (empty($this->pk)) {
+            $q = "INSERT INTO plm_documents (revision_id, media_path, mime_type, size, uploaded_by, created_at)
+                  VALUES (:revision_id, :media_path, :mime_type, :size, :uploaded_by, :created_at)";
+            $db->querySingle($q, [
+                'revision_id' => $this->revisionId,
+                'media_path' => $this->mediaPath,
+                'mime_type' => $this->mimeType,
+                'size' => $this->size,
+                'uploaded_by' => $this->uploadedBy,
+                'created_at' => $this->createdAt
+            ]);
+            $this->pk = $db->lastInsertedId('plm_documents');
+        } else {
+            $q = "UPDATE plm_documents
+                  SET media_path = :media_path, mime_type = :mime_type, size = :size, uploaded_by = :uploaded_by, created_at = :created_at
+                  WHERE id = :id";
+            $db->querySingle($q, [
+                'id' => $this->pk,
+                'media_path' => $this->mediaPath,
+                'mime_type' => $this->mimeType,
+                'size' => $this->size,
+                'uploaded_by' => $this->uploadedBy,
+                'created_at' => $this->createdAt
+            ]);
+        }
+    }
+
+    /**
+     * Delete the referenced object
+     */
+    public function delete(PlmDB $db, bool $approve): void {
+        if (!$approve || empty($this->pk)) {
+            return;
+        }
+        $q = "DELETE FROM plm_documents WHERE id = :id";
+        $db->querySingle($q, ['id' => $this->pk]);
+    }
+}

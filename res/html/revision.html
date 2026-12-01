@@ -83,9 +83,9 @@
     
     </section>
 
-    <section class="document-container" x-show="tab == 'documents'" x-data="uploadArea()">
+    <section class="document-container" x-show="(tab == 'documents') && (revision != null)">
         <h3><i class="fa fa-paperclip"></i> Linked Documents</h3>
-        
+
         <!-- Upload Area -->
         <div class="upload-section">
             <p class="explanation">
@@ -95,15 +95,15 @@
                 3. After selection, click "Upload" to submit the file to the server.<br>
                 4. The file will appear in the document list once uploaded successfully.
             </p>
-            
+
             <!-- File Input Form -->
-            <form x-data="documentUpload()" enctype="multipart/form-data" class="upload-form">
+            <form enctype="multipart/form-data" class="upload-form" @submit.prevent="uploadFiles($event)">
                 <div class="file-drop-zone">
-                    <input 
-                        type="file" 
+                    <input
+                        type="file"
                         id="fileInput"
-                        ref="fileInput"
                         x-ref="fileInput"
+                        @change="onFileChosen($event)"
                         accept=".pdf,.doc,.docx,.xls,.xlsx,.txt,.png,.jpg,.jpeg,.gif,.zip,.rar"
                         multiple
                         class="file-input-hidden"
@@ -115,7 +115,7 @@
                         </button>
                         
                         <!-- File Preview Table -->
-                        <div x-show="$refs.fileInput.files.length > 0" class="file-preview-area">
+                        <div x-show="selectedFiles.length > 0" class="file-preview-area">
                             <table class="upload-table">
                                 <thead>
                                     <tr>
@@ -127,7 +127,7 @@
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    <template x-for="(file, index) in $refs.fileInput.files" :key="index">
+                                    <template x-for="(file, index) in selectedFiles" :key="index">
                                         <tr class="upload-row">
                                             <td x-text="file.name"></td>
                                             <td x-text="getFileTypeName(file.type)"></td>
@@ -139,7 +139,7 @@
                                                 <span x-show="file.status === 'error'" class="status-badge status-error" x-text="(file.error || 'Unknown')"></span>
                                             </td>
                                             <td>
-                                                <button type="button" @click="removeFile(index, $refs.fileInput.files)" class="btn-remove">
+                                                <button type="button" @click="removeFile(index)" class="btn-remove">
                                                     <i class="fa fa-times"></i>
                                                 </button>
                                             </td>
@@ -165,7 +165,7 @@
                 
                 <!-- Upload Submit Button -->
                 <div class="upload-actions">
-                    <button type="submit" :disabled="$refs.fileInput.files.length === 0" x-ref="uploadBtn" class="btn-primary btn-upload">
+                    <button type="submit" :disabled="uploading || selectedFiles.length === 0" class="btn-primary btn-upload">
                         <i class="fa fa-cloud-upload"></i> Upload File(s)
                     </button>
                 </div>
@@ -173,40 +173,27 @@
         </div>
         
         <!-- Existing Documents List -->
-        <div x-show="$wireModel.documents && $wireModel.documents.length > 0" class="documents-list">
+        <div x-show="documents.length > 0" class="documents-list">
             <h4>Attached Documents</h4>
             <ul class="doc-list">
-                <template x-for="doc in $wireModel.documents" :key="doc.id">
+                <template x-for="doc in documents" :key="doc.id">
                     <li class="doc-item">
                         <div class="doc-icon doc-icon-pdf" x-show="isDocumentPdf(doc)"><i class="fa fa-file-pdf"></i></div>
                         <div class="doc-icon doc-icon-doc" x-show="!isDocumentPdf(doc) && isDocumentDoc(doc)"><i class="fa fa-file-word"></i></div>
                         <div class="doc-icon doc-icon-xls" x-show="!isDocumentDoc(doc) && isDocumentXls(doc)"><i class="fa fa-file-excel"></i></div>
                         <div class="doc-icon doc-icon-generic" x-show="!isDocumentPdf(doc) && !isDocumentDoc(doc) && !isDocumentXls(doc)"><i class="fa fa-file"></i></div>
-                        <a :href="$wireModel.getDocumentUrl(doc)" target="_blank" class="doc-link">
+                        <a :href="getDocumentUrl(doc)" target="_blank" class="doc-link">
                             <span x-text="doc.fileName"></span>
-                            <small x-text="`(v${doc.fileVersion || ''})`"></small>
                         </a>
                     </li>
                 </template>
             </ul>
         </div>
-        
+
         <!-- Empty State - No documents attached -->
-        <div x-show="$wireModel.documents && $wireModel.documents.length === 0" class="empty-state">
+        <div x-show="documents.length === 0" class="empty-state">
             <p>No documents attached yet. Use the upload form above to attach files.</p>
         </div>
     </section>
 
 </div>
-
-
-<!-- Alpine.js Component Definitions (placed in a comment for documentation - these are registered globally) -->
-<!-- 
-Alpine.js Components used:
-- uploadArea() - Manages the overall upload area state and document list
-- documentUpload() - Handles individual file selection, preview, and submission
-
-The form submits via POST to a backend endpoint that handles the multipart upload.
-Backend should accept: application/x-www-form-urlencoded or multipart/form-data with file field named 'file'.
-Expected response: JSON with { success: true, documentId: xxx, fileName: 'xxx' } or error message.
--->

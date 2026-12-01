@@ -141,4 +141,51 @@ class Api {
             throw new Error(`Delete item request failed: ${resp.status} - ${await resp.text()}`);
         }
     }
+
+    /**
+     * Upload a single file as multipart FormData.
+     * Uses XHR (not fetch) so that upload progress can be reported.
+     * @param {*} file - the File to upload (sent under the field name "file")
+     * @param {*} onProgress - optional callback(percent 0..100)
+     * @returns {Promise<object>} the JSON response
+     */
+    upload(file, onProgress = null) {
+        if (file == null) throw new Error("Cannot upload NULL file");
+
+        const fd = new FormData();
+        fd.append('file', file);
+
+        return new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', this.baseUri);
+            xhr.responseType = 'json';
+
+            if (onProgress) {
+                xhr.upload.onprogress = (e) => {
+                    if (e.lengthComputable) {
+                        onProgress(Math.round((e.loaded / e.total) * 100));
+                    }
+                };
+            }
+
+            xhr.onload = () => {
+                if (xhr.status >= 200 && xhr.status < 300) {
+                    resolve(xhr.response);
+                } else {
+                    reject(new Error(`Upload failed: ${xhr.status} ${xhr.statusText}`));
+                }
+            };
+            xhr.onerror = () => reject(new Error('Upload network error'));
+            xhr.send(fd);
+        });
+    }
+
+    /**
+     * Build the (authed) download URL for a stored document.
+     * @param {*} revisionId
+     * @param {*} docId
+     */
+    downloadUrl(revisionId, docId) {
+        return `/doku.php?plm=/api/v1/documents/${revisionId}/${docId}/download`;
+    }
 }

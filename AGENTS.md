@@ -124,6 +124,13 @@ Rules:
 - Keep database changes compatible with SQLite and the existing SQList integration.
 - Never assume that SQLite supports syntax or functionality from other database engines.
 
+Migration facts (verified, SQList `SQLiteDB::applyMigrations`):
+
+- The **live DB file is `data/meta/plmdb.sqlite3`** (from `$conf['metadir']`), *not* `db/`. `db/` only holds the `update*.sql` + `latest.version` migration files; `PlmDB::init()` passes `DOKU_PLUGIN.'plm/db'` as the *schema dir*, not the DB file location.
+- Migrations are **version-gated**: `applyMigrations()` only runs when `currentDbVersion() < latestDbVersion()`. `currentDbVersion()` is read from the `opts` table (`dbversion`); `latestDbVersion()` from `db/latest.version`. Bumping `latest.version` to N does **not** re-apply migration N if the DB is already recorded at N.
+- The SQL in each `update%04d.sql` is split by `dokuwiki\plugin\sqlite\Tools::SQLstring2array()` (a small state machine that handles `--` comments, `'...'` strings, and `;` statement separators). Keep statements `;`-terminated and free of embedded semicolons in strings.
+- **If a migration leaves the DB at version N with a missing/partial table, it will NOT be re-applied automatically** (both versions read as N). Diagnose with a scratch-DB replay of the `update` file, then apply the SQL directly to `data/meta/plmdb.sqlite3` (additively) and reconcile `dbversion`. This exact incident happened for v2 / `plm_documents` on 2026-12-01 (see `revision-upload-plan.md` §10.2).
+
 ### 3.6 SPA rendering flow (verified)
 
 - `syntax.php` renders the SPA shell from `res/html/plmadmin.html` via the `PlmAdmin` macro (`PlmBom2` uses `bommain.html`).
@@ -153,20 +160,25 @@ Rules:
 
 ### 3.8 REST API routing (verified)
 
-- All API requests go through `PlmMgrService::getSubService(name)`; the registered sub-service names are: `parts`, `versions`, `products`, `variants`, `companies`, `status`, `companytypes`, `categories`, `bom` (plus `pages`, served by `PagesApi`, for fragments).
-- There is **no** `upload`/`documents` sub-service yet. Adding one means a new `src/service/PlmMgr*` class, a `case` in `PlmMgrService`, persistence in `src/persist`, and a schema script in `db/update*.sql`.
+- All API requests go through `PlmMgrService::getSubService(name)`; the registered sub-service names are: `parts`, `versions`, `products`, `variants`, `companies`, `status`, `companytypes`, `categories`, `bom`, `documents` (plus `pages`, served by `PagesApi`, for fragments).
+- The `documents` sub-service (`src/service/PlmMgrDocuments.php`, added 2026-12-01) backs the Revision "Documents" tab: it lists uploads for a revision, stores new uploads (multipart `file` field) under the plugin data dir, deletes row + file, and serves a traversal-guarded download. Routes are handled by `src/api/DocumentsApi.php` (`case 'documents'` in `AbstractApi::handleRequest`):
+  - `GET    documents/<revisionId>` → list (role: reader)
+  - `POST   documents/<revisionId>` → upload (role: author); reads `$_FILES['file']`, **not** `php://input` JSON
+  - `DELETE documents/<revisionId>/<docId>` → delete (role: author)
+  - `GET    documents/<revisionId>/<docId>/download` → stream bytes (role: reader)
+- Adding a future sub-service means a new `src/service/PlmMgr*` class, a `case` in `PlmMgrService`, persistence in `src/persist`, a schema script in `db/update*.sql`, a `case` in `AbstractApi::handleRequest`, and the `require_once` lines in `init.php`.
 
-### 3.9 Known gap: revision.html "Documents" tab (status: incomplete feature)
+### 3.9 Revision "Documents" tab (implemented 2026-12-01)
 
-The upload section in `res/html/revision.html` is **markup only** and currently non-functional:
+The upload section in `res/html/revision.html` is **fully wired** (front-end + backend) and implemented end-to-end on 2026-12-01. No more "known gap". Current wiring:
 
-- Alpine providers `uploadArea()` and `documentUpload()` are referenced but **defined nowhere**.
-- `$wireModel` and the helpers `getFileTypeName`, `formatFileSize`, `removeFile`, `isDocumentPdf`, `isDocumentDoc`, `isDocumentXls`, `getDocumentUrl` are **defined nowhere**.
-- **CSS: done** (2026-11-30) — all upload-related classes (`file-input-hidden`, `file-drop-zone`, `upload-*`, `status-badge`, `progress-*`, `doc-*`, `empty-state`, `explanation`) are now styled in `07-plugin-plm.scss` under `.plm-app .plm-module`. This fixes the visible symptoms (hidden native file input, visible drop zone).
-- **JS + backend: still missing** — the tab remains non-functional until the providers/magics (above) and an upload endpoint exist.
-- There is no backend upload endpoint and no document storage.
+- **Front-end:** state + handlers live on the **`Revision` controller** (`res/js/plm/Revision.js`) — `selectedFiles`, `documents`, `uploading`, `activeUpload`, plus `loadDocuments`, `onFileChosen`, `removeFile`, `uploadFiles`, `removeDocument`, `getDocumentUrl`, `isDocumentPdf/Doc/Xls`, `getFileTypeName`, `formatFileSize`. The fragment calls these directly (it renders inside the controller's `x-data` scope); the old `uploadArea()` / `documentUpload()` providers and the `$wireModel` magic are **gone** — do not reintroduce them.
+- **Upload transport:** `res/js/plm/Api.js::upload(file, onProgress)` uses **XHR** (not `fetch`) so real upload progress percent is available; the file is sent as `multipart/form-data` under the field name **`file`**. Sequential single-file uploads (one request per file) to match the per-row status UI.
+- **Backend:** `src/service/PlmMgrDocuments.php` (sub-service `documents`). Stored files live on the filesystem under `DOKU_PLUGIN.'plm/data/documents'` (created on demand), named `<revisionId>/<bin2hex(random_bytes(16))>.<ext>`. Only metadata + the relative `media_path` are stored in `plm_documents`. Files are **never served from a direct URL** — the download route (`.../<docId>/download`) is the only byte-serving route, and it is authed + traversal-guarded (`str_starts_with($resolved, $dataDir)`).
+- **Schema:** `plm_documents` (see `db/update0002.sql`): `id`, `revision_id` (FK → `plm_part_revision(id)` ON DELETE CASCADE), `media_path`, `mime_type`, `size`, `uploaded_by`, `created_at`. There is **no separate `file_name` column** — the original name is `basename(media_path)` (see `Document::fileName()`).
+- **Response shape** (from `PlmMgrDocuments::transform`): `{ id, revisionId, fileName, mimeType, size, created, uploadedBy, url }` — the on-disk path is **never** exposed.
 
-See `revision-upload-plan.md` for the full analysis and the remaining work (Option B).
+Full plan, design decisions, the v2 migration incident, and the (then) open issues: see `revision-upload-plan.md` (§10 = implementation status; §10.3 = open issues still to be filled in by the user).
 
 ---
 

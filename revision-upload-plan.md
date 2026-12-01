@@ -1,8 +1,11 @@
 # revision.html "Documents" tab — upload implementation plan
 
-> Status: **ready to implement, not started.**
+> Status: **Steps 1–8 implemented (2026-12-01), user verification in progress.**
 > All "verified" facts below were checked against the code in this repo + the wiki root
-> before writing this plan. Resume from here: implement steps in §5, then verify with §7.
+> before writing this plan.
+>
+> **⚠️ Open issues (user-reported, not yet documented): there are additional problems found
+> during verification — see §10.3 "Open issues" — fill these in before continuing.**
 
 ---
 
@@ -379,3 +382,59 @@ this.documents = await this.loadDocuments();
 | `res/html/revision.html` | rewire to `control.*` (Step 8) |
 
 **No** new JS classes/files/providers, **no** SCSS/CSS build, **no** DokuWiki core changes.
+
+---
+
+## 10. Implementation status (2026-12-01)
+
+### 10.1 Status of steps
+
+| Step | Item | Status |
+|------|------|--------|
+| 1 | `db/update0002.sql` + `latest.version` → 2 | ✅ done |
+| 2 | `src/persist/Document.php` (DAO) | ✅ done |
+| 3 | `src/service/PlmMgrDocuments.php` | ✅ done |
+| 4 | `src/api/DocumentsApi.php` + `case 'documents'` in `AbstractApi` + `PlmMgrService::downloadDocument()` | ✅ done |
+| 5 | `init.php` requires + `PlmMgrService` registry case | ✅ done |
+| 6 | `res/js/plm/Api.js` → `upload()` + `downloadUrl()` | ✅ done |
+| 7 | `res/js/plm/Revision.js` → document state + handlers | ✅ done |
+| 8 | `res/html/revision.html` → rewired to `control.*` | ✅ done |
+| 9 | Verification (§7 checklist) | 🔄 in progress — user is testing |
+
+All PHP files pass `php -l`; JS passes `node --check`. Nothing committed yet (held for verification).
+
+**Design deviations from the original plan (intentional):**
+- Column `stored_path` renamed to **`media_path`** and the separate **`file_name` column was dropped** — the original name is recovered as `basename(media_path)` (see `Document::fileName()`). The API transform still exposes `fileName` (computed) and a `url`.
+- `PlmMgrDocuments` also has a `currentUser()` helper (reads `REMOTE_USER`) for the `uploaded_by` column.
+
+### 10.2 ⚠️ Migration incident (root cause found — do NOT re-diagnose)
+
+**Symptom:** `no such table: plm_documents` (400) even though `dbversion` was already `2`.
+
+**Root cause:** the migrator (`SQLiteDB::applyMigrations`) only runs when
+`currentDbVersion() < latestDbVersion()`. The live DB had `dbversion = 2` (from an earlier
+partial/aborted run or a restore that kept the version bump) **but the `plm_documents` table
+was never actually created**. Because both versions read as `2`, the migrator did nothing and
+the table was never (re)created. Fresh installs are fine — `update0002.sql` is correct and runs
+cleanly (verified through the real `Tools::SQLstring2array()` splitter).
+
+**Important location fact:** the **live DB file is `data/meta/plmdb.sqlite3`** (from
+`$conf['metadir']`), *not* `db/` — `db/` only holds the `update*.sql` + `latest.version`
+migration files. `PlmDB::init()` passes `DOKU_PLUGIN.'plm/db'` as the *schema dir*, not the DB
+file location.
+
+**Fix applied (2026-12-01):** executed the two statements from `update0002.sql` directly against
+`data/meta/plmdb.sqlite3` (additive only). After: table + index exist, `dbversion` is now
+truly consistent. **General lesson:** if a PLM migration leaves the DB at version N with a
+missing table, re-running won't happen automatically — apply the SQL directly and reconcile
+`dbversion`.
+
+### 10.3 Open issues (to document before continuing)
+
+The user confirmed the DB issue is resolved but reported **additional problems** that still need
+fixing. They were not captured in detail yet. **Fill this in on resume:**
+
+1. _(add issue #1)_
+2. _(add issue #2)_
+3. _(add issue #3)_
+
