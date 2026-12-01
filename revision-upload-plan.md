@@ -429,12 +429,28 @@ truly consistent. **General lesson:** if a PLM migration leaves the DB at versio
 missing table, re-running won't happen automatically — apply the SQL directly and reconcile
 `dbversion`.
 
-### 10.3 Open issues (to document before continuing)
+### 10.3 Open issues (captured 2026-12-01, to fix on resume)
 
-The user confirmed the DB issue is resolved but reported **additional problems** that still need
-fixing. They were not captured in detail yet. **Fill this in on resume:**
+Both reported by the user on 2026-12-01 after the DB fix. Neither is root-caused yet — the notes
+below are starting points for tomorrow, not confirmed diagnoses.
 
-1. _(add issue #1)_
-2. _(add issue #2)_
-3. _(add issue #3)_
+1. **Upload fails: `Upload failed: 400 Bad Request`** (surfaced by `Api.upload()`'s XHR `onload`
+   reject on a non-2xx). The request is `POST /doku.php?plm=/api/v1/documents/<rid>` as
+   `multipart/form-data` with field `file`. Likely suspects to check (in order):
+     - **CSRF ticket** — DokuWiki may reject an unticketed state-changing POST before it even reaches
+       `DocumentsApi::handleCreate`. Confirm whether the other POST routes (e.g. content create) send a
+       `_ticket` / how `action.php` handles CSRF for `/api/v1/`.
+     - **`$_FILES['file']` not populated** — a wrong `Content-Type` from the XHR, or the body being
+       consumed, would leave `$_FILES` empty → our `create()` throws "No file uploaded" → 400 via
+       `AbstractApi::handle`'s catch.
+     - **Which 400 it is** — a 400 emitted by our own `terminate(400, ...)` carries a JSON
+       `{status,message,trace}` body; a 400 from DokuWiki/PHP does not. Read the response **body**
+       (DevTools → Response) to tell them apart before chasing the wrong layer.
+     - Server size caps (`upload_max_filesize` / `post_max_size`) that would silently drop the file.
+2. **Drag-and-drop does nothing; dropping a file opens a new browser window/tab instead.** Classic
+   missing drag events: the drop zone in `res/html/revision.html` has **no** `@dragover.prevent` /
+   `@drop.prevent` handlers, so the browser's default behavior (navigate to the dropped file) runs.
+   Fix: add `@dragover.prevent` (required to allow drop) and `@drop.prevent` on the `.file-drop-zone`
+   that pushes `e.dataTransfer.files` into `selectedFiles` via the same path `onFileChosen` uses.
+   No backend change involved.
 

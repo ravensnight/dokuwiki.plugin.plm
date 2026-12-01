@@ -2,8 +2,8 @@
 
 class PlmMgrDocuments extends PlmMgrBase {
 
-    /** @var int Max allowed upload size in bytes. */
-    private const MAX_SIZE = 20 * 1024 * 1024; // 20 MB
+    /** @var int Fallback max upload size in bytes, used when PHP's limits cannot be determined. */
+    private const DEFAULT_MAX_SIZE = 20 * 1024 * 1024; // 20 MB
 
     /** @var string[] Allowed file extensions (lowercase, no dot). */
     private const ALLOWED_EXTENSIONS = [
@@ -77,8 +77,10 @@ class PlmMgrDocuments extends PlmMgrBase {
         if ($size <= 0) {
             throw new Exception('File is empty.');
         }
-        if ($size > self::MAX_SIZE) {
-            throw new Exception('File exceeds the maximum size of 20 MB.');
+
+        $maxSize = $this->maxUploadSize();
+        if ($size > $maxSize) {
+            throw new Exception('File exceeds the maximum size of ' . $this->formatSize($maxSize) . '.');
         }
 
         // Validate extension + MIME against the whitelist.
@@ -95,7 +97,12 @@ class PlmMgrDocuments extends PlmMgrBase {
         // Build a safe relative stored path: <revisionId>/<random-hex>.<ext>
         $storedName = bin2hex(random_bytes(16)) . '.' . $ext;
         $relativePath = $revisionId . '/' . $storedName;
-        $absolutePath = $this->dataDir() . '/' . $relativePath;
+        $revDir = $this->revisionDir($revisionId);
+        if ($revDir === null) {
+            error_log('PLM document upload: could not create directory for revision ' . $revisionId);
+            throw new Exception('Storage area is not writable.');
+        }
+        $absolutePath = $revDir . '/' . $storedName;
 
         if (!move_uploaded_file($file['tmp_name'], $absolutePath)) {
             error_log('PLM document upload: move_uploaded_file failed to ' . $absolutePath);
@@ -217,6 +224,77 @@ class PlmMgrDocuments extends PlmMgrBase {
             mkdir($dir, 0750, true);
         }
         return $dir;
+    }
+
+    /**
+     * Per-revision sub-directory for stored documents (created on demand).
+     * Returns null if it cannot be created, so callers can abort cleanly.
+     */
+    private function revisionDir(int $revisionId): ?string
+    {
+        $dir = $this->dataDir() . '/' . $revisionId;
+        if (!is_dir($dir) && !mkdir($dir, 0750, true) && !is_dir($dir)) {
+            return null;
+        }
+        return $dir;
+    }
+
+    /**
+     * Maximum allowed upload size in bytes, derived from the active PHP limits
+     * (upload_max_filesize and post_max_size) so the app never advertises a cap
+     * the server would silently reject. Falls back to DEFAULT_MAX_SIZE when the
+     * values cannot be determined or are unlimited.
+     */
+    private function maxUploadSize(): int
+    {
+        $uploadMax = self::parseSize(ini_get('upload_max_filesize'));
+        $postMax = self::parseSize(ini_get('post_max_size'));
+
+        // The effective cap is the smallest finite limit.
+        $candidates = array_filter([$uploadMax, $postMax, self::DEFAULT_MAX_SIZE]);
+        return min($candidates);
+    }
+
+    /**
+     * Convert a PHP size directive (e.g. "8M", "512K", "0", "1048576") to bytes.
+     * Returns null when the value is missing/invalid, or 0 when unlimited.
+     */
+    private static function parseSize(string $value): ?int
+    {
+        $value = trim($value);
+        if ($value === '') {
+            return null;
+        }
+
+        $units = ['b' => 1, 'k' => 1024, 'm' => 1024 * 1024, 'g' => 1024 * 1024 * 1024];
+        $multiplier = 1;
+        $last = strtolower($value[strlen($value) - 1]);
+        if (isset($units[$last])) {
+            $multiplier = $units[$last];
+            $value = rtrim($value, $value[strlen($value) - 1]);
+        }
+
+        if (!ctype_digit($value)) {
+            return null;
+        }
+
+        $bytes = (int) $value * $multiplier;
+        // PHP uses 0 to mean "unlimited".
+        return $bytes;
+    }
+
+    /**
+     * Human-readable size for error messages (e.g. "2 MB").
+     */
+    private static function formatSize(int $bytes): string
+    {
+        if ($bytes < 1024) {
+            return $bytes . ' B';
+        }
+        if ($bytes < 1024 * 1024) {
+            return round($bytes / 1024, 1) . ' KB';
+        }
+        return round($bytes / (1024 * 1024), 1) . ' MB';
     }
 
     /**
