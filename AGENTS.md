@@ -42,6 +42,20 @@ The existing source code is the primary reference for the actual implementation.
 - If an implementation detail is unclear, investigate before making assumptions.
 - If requirements are ambiguous, ask for clarification rather than implementing potentially incorrect behavior.
 
+### 2.4 Commit Messages
+
+Commit messages must always explain **what the change does and why**, not just name a file or use a
+generic label.
+
+- The subject line summarizes the change concisely (imperative mood, e.g. "Fix document upload 400…").
+- The body explains **what** was changed and **why** — the problem it solves, the root cause if a fix,
+  and any non-obvious decisions.
+- Reference the relevant context (plan section, issue, or file) so a reader can trace the change.
+- When a commit fixes a reported issue or implements a plan step, name it explicitly.
+- Never use empty, placeholder, or vague messages (e.g. "fix", "changes", "update").
+- One logical change per commit; if a commit contains unrelated changes, the message must cover each.
+- Do not push unless explicitly asked; commit and push are separate actions.
+
 ---
 
 ## 3. Project Architecture
@@ -172,10 +186,10 @@ Migration facts (verified, SQList `SQLiteDB::applyMigrations`):
 
 The upload section in `res/html/revision.html` is **fully wired** (front-end + backend) and implemented end-to-end on 2026-12-01. No more "known gap". Current wiring:
 
-- **Front-end:** state + handlers live on the **`Revision` controller** (`res/js/plm/Revision.js`) — `selectedFiles`, `documents`, `uploading`, `activeUpload`, plus `loadDocuments`, `onFileChosen`, `removeFile`, `uploadFiles`, `removeDocument`, `getDocumentUrl`, `isDocumentPdf/Doc/Xls`, `getFileTypeName`, `formatFileSize`. The fragment calls these directly (it renders inside the controller's `x-data` scope); the old `uploadArea()` / `documentUpload()` providers and the `$wireModel` magic are **gone** — do not reintroduce them.
+- **Front-end:** state + handlers live on the **`Revision` controller** (`res/js/plm/Revision.js`) — `selectedFiles`, `uploading`, `activeUpload`, plus `onFileChosen`, `removeFile`, `uploadFiles`, `getDocumentUrl`, `isDocumentPdf/Doc/Xls`, `getFileTypeName`, `formatFileSize`. The **attached-documents table** is a `docList` `ItemContainer` built by `buildDocumentList()` (added 2026-12-02): a delete-only action calling `deleteDocument()`, with fields name (download link + type icon) / type / size / uploadedBy / uploaded-on, plus `formatDate()` and `escapeHtml()` helpers. The fragment renders it exactly like `childList` (`<div x-data="docList" x-html="html()">`); the old `<ul class="doc-list">`, the `documents` array, the `uploadArea()` / `documentUpload()` providers and the `$wireModel` magic are **gone** — do not reintroduce them.
 - **Upload transport:** `res/js/plm/Api.js::upload(file, onProgress)` uses **XHR** (not `fetch`) so real upload progress percent is available; the file is sent as `multipart/form-data` under the field name **`file`**. Sequential single-file uploads (one request per file) to match the per-row status UI.
 - **Backend:** `src/service/PlmMgrDocuments.php` (sub-service `documents`). Stored files live on the filesystem under `DOKU_PLUGIN.'plm/data/documents'` (created on demand), named `<revisionId>/<bin2hex(random_bytes(16))>.<ext>`. Only metadata + the relative `media_path` are stored in `plm_documents`. Files are **never served from a direct URL** — the download route (`.../<docId>/download`) is the only byte-serving route, and it is authed + traversal-guarded (`str_starts_with($resolved, $dataDir)`).
-- **Schema:** `plm_documents` (see `db/update0002.sql`): `id`, `revision_id` (FK → `plm_part_revision(id)` ON DELETE CASCADE), `media_path`, `mime_type`, `size`, `uploaded_by`, `created_at`. There is **no separate `file_name` column** — the original name is `basename(media_path)` (see `Document::fileName()`).
+- **Schema:** `plm_documents` (`db/update0002.sql` creates the table; `db/update0003.sql` adds the name column): `id`, `revision_id` (FK → `plm_part_revision(id)` ON DELETE CASCADE), `media_path`, `file_name`, `mime_type`, `size`, `uploaded_by`, `created_at`. The on-disk name under `media_path` is a random hex id; the **original upload name** is kept in the `file_name` column (added v3, 2026-12-02). `Document::fileName()` returns `$file_name` when set, else falls back to `basename(media_path)` for legacy v2 rows where `file_name` is NULL.
 - **Response shape** (from `PlmMgrDocuments::transform`): `{ id, revisionId, fileName, mimeType, size, created, uploadedBy, url }` — the on-disk path is **never** exposed.
 
 Full plan, design decisions, the v2 migration incident, and the (then) open issues: see `revision-upload-plan.md` (§10 = implementation status; §10.3 = open issues still to be filled in by the user).

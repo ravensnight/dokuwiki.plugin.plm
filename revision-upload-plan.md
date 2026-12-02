@@ -1,11 +1,20 @@
 # revision.html "Documents" tab — upload implementation plan
 
-> Status: **Steps 1–8 implemented (2026-12-01), user verification in progress.**
+> Status: **Round 1 (Steps 1–8) implemented 2026-12-01. Round 2 (§11) — real file name +
+> ItemContainer table with delete — implemented 2026-12-02.**
+> Committed 2026-12-02: `e15778c` (Round-2 code), `9e3f167` (update0001 trailing-comma fix, §11.5).
+> Not pushed.
 > All "verified" facts below were checked against the code in this repo + the wiki root
 > before writing this plan.
 >
-> **⚠️ Open issues (user-reported, not yet documented): there are additional problems found
-> during verification — see §10.3 "Open issues" — fill these in before continuing.**
+> **Open issues:** §10.3 #1 (upload 400) was root-caused + fixed (commit f6399bc).
+> §10.3 #2 (drag-and-drop opens a new tab) was fixed 2026-12-02 (front-end only,
+> `@dragover.prevent` / `@drop.prevent` on the drop zone + shared `addFiles()` path).
+> The `plm_categories` trailing-comma bug in `update0001.sql` (breaks fresh installs) was
+> fixed 2026-12-02 — see §11.5.
+> **Round 3 (§12): four enhancement TODOs noted 2026-12-02, not yet implemented**
+> (error message, move storage to `data/media/plm`, document categories, editable
+> name/category in the documents table).
 
 ---
 
@@ -401,10 +410,13 @@ this.documents = await this.loadDocuments();
 | 8 | `res/html/revision.html` → rewired to `control.*` | ✅ done |
 | 9 | Verification (§7 checklist) | 🔄 in progress — user is testing |
 
-All PHP files pass `php -l`; JS passes `node --check`. Nothing committed yet (held for verification).
+All PHP files pass `php -l`; JS passes `node --check`. Committed 2026-12-02 (`e15778c`, Round-2
+code; `9e3f167`, the §11.5 migration fix). Not pushed.
 
 **Design deviations from the original plan (intentional):**
-- Column `stored_path` renamed to **`media_path`** and the separate **`file_name` column was dropped** — the original name is recovered as `basename(media_path)` (see `Document::fileName()`). The API transform still exposes `fileName` (computed) and a `url`.
+- Column `stored_path` renamed to **`media_path`**. During v1 the separate `file_name` column
+  was **dropped** (the name was recovered as `basename(media_path)`); it was **re-added as its own
+  `file_name` column** in v3 (2026-12-02) so the *original* upload name survives — see §11.2.
 - `PlmMgrDocuments` also has a `currentUser()` helper (reads `REMOTE_USER`) for the `uploaded_by` column.
 
 ### 10.2 ⚠️ Migration incident (root cause found — do NOT re-diagnose)
@@ -431,26 +443,193 @@ missing table, re-running won't happen automatically — apply the SQL directly 
 
 ### 10.3 Open issues (captured 2026-12-01, to fix on resume)
 
-Both reported by the user on 2026-12-01 after the DB fix. Neither is root-caused yet — the notes
-below are starting points for tomorrow, not confirmed diagnoses.
+Both reported by the user on 2026-12-01 after the DB fix.
 
-1. **Upload fails: `Upload failed: 400 Bad Request`** (surfaced by `Api.upload()`'s XHR `onload`
-   reject on a non-2xx). The request is `POST /doku.php?plm=/api/v1/documents/<rid>` as
-   `multipart/form-data` with field `file`. Likely suspects to check (in order):
-     - **CSRF ticket** — DokuWiki may reject an unticketed state-changing POST before it even reaches
-       `DocumentsApi::handleCreate`. Confirm whether the other POST routes (e.g. content create) send a
-       `_ticket` / how `action.php` handles CSRF for `/api/v1/`.
-     - **`$_FILES['file']` not populated** — a wrong `Content-Type` from the XHR, or the body being
-       consumed, would leave `$_FILES` empty → our `create()` throws "No file uploaded" → 400 via
-       `AbstractApi::handle`'s catch.
-     - **Which 400 it is** — a 400 emitted by our own `terminate(400, ...)` carries a JSON
-       `{status,message,trace}` body; a 400 from DokuWiki/PHP does not. Read the response **body**
-       (DevTools → Response) to tell them apart before chasing the wrong layer.
-     - Server size caps (`upload_max_filesize` / `post_max_size`) that would silently drop the file.
-2. **Drag-and-drop does nothing; dropping a file opens a new browser window/tab instead.** Classic
-   missing drag events: the drop zone in `res/html/revision.html` has **no** `@dragover.prevent` /
-   `@drop.prevent` handlers, so the browser's default behavior (navigate to the dropped file) runs.
-   Fix: add `@dragover.prevent` (required to allow drop) and `@drop.prevent` on the `.file-drop-zone`
-   that pushes `e.dataTransfer.files` into `selectedFiles` via the same path `onFileChosen` uses.
-   No backend change involved.
+1. **Upload fails: `Upload failed: 400 Bad Request`** — ✅ **RESOLVED (2026-12-01, commit f6399bc).**
+   **Root cause:** the per-revision storage subdirectory
+   (`data/documents/<revisionId>/`) was never created, so `move_uploaded_file()` failed. The
+   `revisionDir()` helper now `mkdir(..., 0750, true)`s it on demand before the move. The other
+   suspects in the original notes (CSRF, `$_FILES` empty, size caps) were ruled out. The upload
+   size cap was also aligned to the live PHP limits (`upload_max_filesize` / `post_max_size`,
+   min finite value, 20 MB fallback) in the same commit.
+2. **Drag-and-drop does nothing; dropping a file opens a new browser window/tab instead.** ✅ **RESOLVED (2026-12-02, user-verified, uncommitted).**
+   **Root cause:** the drop zone in `res/html/revision.html` had **no** `@dragover.prevent` /
+   `@drop.prevent` handlers, so the browser's default behavior (navigate to the dropped file) ran.
+   **Fix:** `@dragover.prevent` (required to allow drop) and `@drop.prevent="onFilesDropped($event)"`
+   on the `.file-drop-zone`; `Revision.onFilesDropped()` pushes `e.dataTransfer.files` through a new
+   shared `addFiles(fileList)` helper that `onFileChosen` also uses (same `selectedFiles` entry
+   shape). No backend change involved.
+   **Follow-up (2026-12-02):** visual drag-over highlight added — `.file-drop-zone.drag-over` in
+   `07-plugin-plm.scss` (orange border + `rgba($logo_color_orange, 0.15)` fill, referencing the
+   `$logo_color_orange` definition in `scss/_colors.scss`), toggled by a `dragOver` state on the
+   `Revision` controller with a depth counter (dragenter/dragleave fire on child elements too),
+   reset on drop. `conf/userall.css` rebuilt via `synthhead-tools/web/scss-compile.py`.
+
+---
+
+## 11. Round-2 improvements (2026-12-02)
+
+Two user requests on the Revision "Documents" tab, implemented 2026-12-02:
+
+1. **Show the real uploaded file name** instead of the random hex on-disk id (e.g.
+   `c14849fe6aaf414288b38825ddccd949.pdf` → `License4you.pdf`).
+2. **Render the attached documents as a proper table** (name, type, size, uploaded-by, uploaded-on)
+   using the reusable `ItemContainer` + `ItemContainer.html` (same as the other pages), with a
+   **delete button in the last column**.
+
+### 11.1 Files touched
+
+| File | Change |
+|------|--------|
+| `db/update0003.sql` | **new** — `ALTER TABLE plm_documents ADD COLUMN file_name TEXT;` |
+| `db/latest.version` | `2` → `3` |
+| `src/persist/Document.php` | add `$fileName` (column `file_name`); `fileName()` prefers the column, falls back to `basename(media_path)` for legacy rows; `save()` persists the column |
+| `src/service/PlmMgrDocuments.php` | `create()` passes the original `$_FILES['file']['name']` into `Document::createNew()` |
+| `res/js/plm/Revision.js` | `documents` array → `docList` ItemContainer (`buildDocumentList()`); `deleteDocument()` + `formatDate()` + `escapeHtml()`; upload refreshes via `docList.loadItems(true)` |
+| `res/html/revision.html` | replace the `<ul class="doc-list">` block with the `ItemContainer` table (+ loading / empty states) |
+| `scss/userall/07-plugin-plm.scss` | style the `.documents-list` table; drop the now-dead `.doc-list`/`.doc-item` rules |
+
+### 11.2 Real file name (the `file_name` column)
+
+The on-disk name is deliberately a random hex id (no collisions, unguessable). The **original**
+upload name is now persisted in its own `file_name` column so it can be displayed.
+
+- **Migration `update0003.sql`:** single additive statement
+  `ALTER TABLE plm_documents ADD COLUMN file_name TEXT;`. `db/latest.version` → `3`.
+  - **Applied cleanly via the normal mechanism** — no manual SQL needed (contrast §10.2, where a
+    migration left the DB stuck at the target version). On next page load
+    `applyMigrations()` saw `dbversion=2 < latest=3`, ran `update0003.sql`, committed, set
+    `dbversion=3`. Verified: `PRAGMA table_info(plm_documents)` shows `file_name`, and a real
+    upload (id=2, rev=17) stored `file_name='License4you.pdf'`.
+  - Legacy rows (uploaded before v3) have `file_name = NULL`; the DAO falls back to
+    `basename(media_path)` (the random hex) for those — same as before, no data loss.
+- **DAO (`Document.php`):** new `?string $fileName` (column `file_name`), set in `assign()` /
+  `createNew()` / `save()`. `fileName()` returns `$this->fileName` if set, else
+  `basename($this->mediaPath)`. Note the property is `$fileName` and the *method* is also
+  `fileName()` — PHP permits a property and method to differ only in case-sensitivity of the
+  identifier, and here they are distinct (property vs method), so no clash.
+- **Service:** `create()` already read `$originalName` from `$_FILES['file']['name']` but discarded
+  it; it is now passed to `Document::createNew()`.
+
+### 11.3 Documents table via `ItemContainer`
+
+The attached-documents list is now a **`docList` `ItemContainer`** (mirrors `childList` on the
+same controller), instead of a hand-rolled `<ul>`.
+
+- **`buildDocumentList()`** returns `new ItemContainer(\`documents/${revision.id}\`, metadata, null)`:
+  - `contentUri = documents/<revisionId>` → the container fetches `GET documents/<rid>` itself and
+    re-loads after any action (`itemAction` → `loadItems(true)`).
+  - `actions: { delete: { icon, callback: item => this.deleteDocument(item) } }` — a **delete-only**
+    action (passing a non-null `actions` object suppresses `ItemContainer`'s default edit+delete).
+    `defaultData: null` → no "Create new item" button; no `metadata.select` → rows are read-only
+    (no row-select, no editor).
+  - `fields`: id / revisionId (hidden) + **fileName** (an `<a>` download link with a type icon),
+    **type** (`getFileTypeName(mimeType)`), **size** (`formatFileSize`), **uploadedBy**,
+    **uploaded-on** (`formatDate(created)`). User-supplied strings (`fileName`, `uploadedBy`) are
+    HTML-escaped (`escapeHtml`) because they render through `x-html`.
+- **`deleteDocument(doc)`** confirms, then `new Api(\`documents/${revision.id}\`).delete(doc.id)` →
+  `DELETE documents/<rid>/<docId>` (the existing `DocumentsApi::handleDelete`, which removes the DB
+  row **and** the stored file). The container then auto-refreshes; the empty/loading/has-rows states
+  in `revision.html` switch accordingly.
+- **Upload refresh:** after a successful upload, `docList.loadItems(true)` replaces the old
+  `this.documents.push(doc)`.
+
+### 11.4 Status & verification
+
+- `php -l` clean on `Document.php` + `PlmMgrDocuments.php`.
+- Migration applied to the live DB (`dbversion=3`, column present, real name stored).
+- ⏳ **Pending user verification:** open a Revision → Documents tab → the table renders with the
+  real file names + type/size/by/on columns and a working delete (removes row + file).
+
+### 11.5 Pre-existing bug fixed: trailing comma in `update0001.sql` (2026-12-02)
+
+While verifying the `update0003` migration via a **fresh-install replay** (empty DB →
+`update0001` + `update0002` + `update0003`), the replay failed on `update0001.sql` with
+`near ")": syntax error` at the very first table.
+
+- **Root cause:** the `plm_categories` table definition ended with a **trailing comma** before the
+  closing `)`:
+  ```
+  isComposite INTEGER NOT NULL DEFAULT 1,
+  );                      <-- trailing comma = invalid SQL
+  ```
+  `CREATE TABLE … ( … col, )` is not valid SQLite; the parser/SQL engine rejects it at `)`.
+- **Scope:** only affects **fresh installs** — `update0001` runs only when a brand-new DB migrates
+  from v0. Existing DBs (already ≥ v1, e.g. this one at v3) never re-run it, so they are
+  unaffected. A clean install, however, would have died at `plm_categories`.
+- **Fix:** removed the trailing comma (`isComposite INTEGER NOT NULL DEFAULT 1`). Verified: a full
+  fresh-install replay of `update0001` + `update0002` + `update0003` now applies cleanly
+  (15 `plm_*` tables, `plm_documents` has `file_name`).
+- **Lesson:** migration files are only exercised by fresh installs (existing DBs skip already-applied
+  versions), so a syntax error in an early migration can sit silently for a long time. Replay the
+  whole `update*.sql` chain on a scratch DB when touching migrations.
+
+---
+
+## 12. Round-3 TODOs (noted 2026-12-02 — not yet implemented)
+
+Four enhancement requests captured from the user. Upload area + drag-over highlight are confirmed
+working (see §10.3 #2). Nothing below is implemented yet.
+
+### 12.1 Task 1 — Friendly error for disallowed file types
+
+- **Symptom:** uploading a file whose name/type is not allowed (e.g. `.bashrc`) shows only
+  `Upload failed: 400 Bad Request` in the upload box.
+- **Requirement:** the error box shall say "Invalid file type" (or similar), not a bare HTTP status.
+- **Notes:** `PlmMgrDocuments::create()` already throws distinct messages
+  (`'File type is not allowed.'`, `'File exceeds the maximum size…'`, …) — the task is to make
+  those messages reach the user, i.e. ensure the API surfaces the exception text in the 400
+  response body and the front-end (`Revision.uploadFiles()` / `entry.error`) displays
+  `error.message`-style text instead of only `xhr.status`.
+
+### 12.2 Task 2 — Move file storage to the DokuWiki media folder
+
+- **Requirement:** files shall **not** be stored in `<plm-plugin-folder>/data` anymore. Use
+  DokuWiki's media folder `<wiki>/data/media` with a dedicated subfolder **`plm`**.
+- **Actions:**
+  - Move all existing stored content (`data/documents/<revisionId>/*`) to `data/media/plm/...`
+    (one-time migration of the files; keep `media_path` values consistent).
+  - Update **all** references for **upload** and **download** (at minimum `PlmMgrDocuments`
+    `dataDir()` / `revisionDir()` / `resolve()` traversal guard; check the download route and any
+    other place that resolves `media_path`).
+- **Open design questions (decide when implementing):**
+  - Sub-folder layout under `data/media/plm` (keep `<revisionId>/` sub-dirs or a flat dir?).
+  - `data/media` is **web-served** — the authed download route must stay the only supported
+    download path; consider whether direct media URLs bypassing auth are acceptable or need
+    protection (e.g. dot-file/deny rule). Traversal guard in `resolve()` must be re-pointed to
+    the new base dir.
+
+### 12.3 Task 3 — Document categories (new enumeration)
+
+- **Requirement:** each document gets a **document category**. Create a dedicated enumeration
+  table, mirroring the existing **CompanyType** pattern
+  (`src/persist/CompanyType.php` + `DbEnum`, `PlmMgrCompanyTypes` service, masterdata table).
+- **UI:** add a new table to the **masterdata** section of the plmadmin page
+  (entry point: `res/html/masterdata.html` + `Masterdata.js`), with the same CRUD/edit
+  behaviour as the other masterdata tables.
+- **Initial values:** `ROHS-Conformity`, `REACH-Conformity`, `CAD Drawing`, `Schematic`,
+  `PCB Drawing`, `Other`.
+- **Assignment:** category is selected **before upload** via a **dropdown** in the upload area
+  (`revision.html` / `Revision.js`); the choice is sent with the upload request and stored on
+  the document row (schema change: new column on `plm_documents` + migration).
+- **Default:** `Other`.
+- **File-type → category mapping:** prepare a mapping that pre-selects the dropdown based on
+  the picked file type (e.g. pdf/dwg-ish → one of the drawing categories); default `Other`
+  whenever no match. Exact mapping to be defined during implementation.
+- **Implies:** new `db/update0004.sql` (enum table + seed rows + `plm_documents` column),
+  new persist/service classes, `PlmMgrService` registry case, `init.php` requires, API route for
+  the enum (mirror `companytypes`), front-end dropdown + mapping in `Revision.js`.
+
+### 12.4 Task 4 — Editable document name + category in the documents table
+
+- **Requirement:** **Document Name** and **Document Category** shall be editable in the
+  "Uploaded documents" table (`revision.html` `docList` container).
+- **Mechanism:** use the **edit button** in the actions column, as already implemented in the
+  other ItemContainer-based implementations (`res/js/plm/ItemContainer.js` +
+  `res/html/ItemContainer.html` — the default edit+delete action set and its metadata/edit
+  pattern).
+- **Implies:** `PlmMgrDocuments` needs an `update()` path for `file_name` (and the new
+  `category` column from Task 3), a `PUT`-style route in `DocumentsApi`, and `buildDocumentList()`
+  must switch from the delete-only `actions` object to one that includes edit (with an editor
+  for name + category) while keeping delete.
 
