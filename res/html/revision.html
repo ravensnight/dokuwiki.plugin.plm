@@ -98,7 +98,12 @@
 
             <!-- File Input Form -->
             <form enctype="multipart/form-data" class="upload-form" @submit.prevent="uploadFiles($event)">
-                <div class="file-drop-zone">
+                <div class="file-drop-zone"
+                    :class="{ 'drag-over': dragOver }"
+                    @dragover.prevent="onDragOver($event)"
+                    @dragenter.prevent="onDragEnter($event)"
+                    @dragleave.prevent="onDragLeave($event)"
+                    @drop.prevent="onFilesDropped($event)">
                     <input
                         type="file"
                         id="fileInput"
@@ -172,27 +177,26 @@
             </form>
         </div>
         
-        <!-- Existing Documents List -->
-        <div x-show="documents.length > 0" class="documents-list">
-            <h4>Attached Documents</h4>
-            <ul class="doc-list">
-                <template x-for="doc in documents" :key="doc.id">
-                    <li class="doc-item">
-                        <div class="doc-icon doc-icon-pdf" x-show="isDocumentPdf(doc)"><i class="fa fa-file-pdf"></i></div>
-                        <div class="doc-icon doc-icon-doc" x-show="!isDocumentPdf(doc) && isDocumentDoc(doc)"><i class="fa fa-file-word"></i></div>
-                        <div class="doc-icon doc-icon-xls" x-show="!isDocumentDoc(doc) && isDocumentXls(doc)"><i class="fa fa-file-excel"></i></div>
-                        <div class="doc-icon doc-icon-generic" x-show="!isDocumentPdf(doc) && !isDocumentDoc(doc) && !isDocumentXls(doc)"><i class="fa fa-file"></i></div>
-                        <a :href="getDocumentUrl(doc)" target="_blank" class="doc-link">
-                            <span x-text="doc.fileName"></span>
-                        </a>
-                    </li>
-                </template>
-            </ul>
-        </div>
+        <!-- Existing Documents (ItemContainer table with delete action) -->
+        <div class="documents-list">
+            <h4><i class="fa fa-list"></i> Attached Documents</h4>
 
-        <!-- Empty State - No documents attached -->
-        <div x-show="documents.length === 0" class="empty-state">
-            <p>No documents attached yet. Use the upload form above to attach files.</p>
+            <template x-if="(docList != null) && (docList.items != null) && (docList.items.length > 0)">
+                <div x-data="docList" class="content" x-html="html()"></div>
+            </template>
+
+            <template x-if="(docList != null) && (docList.items == null)">
+                <div class="empty-state">
+                    <p>Loading documents&hellip;</p>
+                </div>
+            </template>
+
+            <!-- Empty State - No documents attached -->
+            <template x-if="(docList != null) && (docList.items != null) && (docList.items.length === 0)">
+                <div class="empty-state">
+                    <p>No documents attached yet. Use the upload form above to attach files.</p>
+                </div>
+            </template>
         </div>
     </section>
 

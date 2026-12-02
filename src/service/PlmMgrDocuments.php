@@ -112,6 +112,7 @@ class PlmMgrDocuments extends PlmMgrBase {
         $doc = Document::createNew(
             $revisionId,
             $relativePath,
+            $originalName,
             $mime,
             $size,
             $this->currentUser(),

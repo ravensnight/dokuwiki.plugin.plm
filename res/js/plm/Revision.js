@@ -20,10 +20,12 @@ class Revision  {
 
         // Document / upload state
         this.selectedFiles = [];   // [{ file, name, type, size, status, progress, error }]
-        this.documents = [];       // server-backed list
+        this.docList = null;       // ItemContainer of server-backed attached documents
         this.uploading = false;
         this.activeUpload = null;  // { fileName, progress } for the progress bar
         this.uploadError = null;
+        this.dragOver = false;     // file is being dragged over the drop zone
+        this.dragDepth = 0;        // enter/leave depth (see onDragEnter)
     }
 
     async setup() {
@@ -52,7 +54,8 @@ class Revision  {
         if (this.revision) {            
 
             // load attached documents
-            this.documents = await this.loadDocuments();
+            this.docList = this.buildDocumentList();
+            await this.docList.loadItems(true);
 
             // build breadcrumbs
             if (this.context['parentPath'] != null) {
@@ -240,17 +243,124 @@ class Revision  {
     // Documents
     // ------------------------------------------------------------------
 
-    async loadDocuments() {
-        if (this.revision == null) return [];
+    /**
+     * Build the ItemContainer that lists the documents attached to this
+     * revision. The container fetches its own rows from
+     * GET documents/<revisionId> and re-loads after actions.
+     */
+    buildDocumentList() {
+        if (this.revision == null) return null;
+
+        return new ItemContainer(`documents/${this.revision.id}`, {
+            "title": null, // heading is rendered by the fragment
+            "actions": {
+                "delete": {
+                    'icon': 'fa fa-trash-o',
+                    'callback': (item) => this.deleteDocument(item)
+                }
+            },
+            "fields": [
+                {
+                    "name": "id",
+                    "label": "ID",
+                    "hidden": true
+                },
+                {
+                    "name": "revisionId",
+                    "label": "Revision",
+                    "hidden": true
+                },
+                {
+                    "name": "fileName",
+                    "label": "File name",
+                    "html": (item) => {
+                        const icon = this.documentIcon(item);
+                        const url = this.getDocumentUrl(item);
+                        const name = this.escapeHtml(item.fileName || '');
+                        return `<a href="${url}" target="_blank" class="doc-link">${icon}<span class="doc-name">${name}</span></a>`;
+                    }
+                },
+                {
+                    "name": "type",
+                    "label": "Type",
+                    "value": (item) => this.getFileTypeName(item.mimeType)
+                },
+                {
+                    "name": "size",
+                    "label": "Size",
+                    "value": (item) => this.formatFileSize(item.size)
+                },
+                {
+                    "name": "uploadedBy",
+                    "label": "Uploaded by",
+                    "value": (item) => this.escapeHtml(item.uploadedBy || '—')
+                },
+                {
+                    "name": "created",
+                    "label": "Uploaded on",
+                    "value": (item) => this.formatDate(item.created)
+                }
+            ]
+        }, null);
+    }
+
+    /**
+     * Font icon for a stored document based on its type.
+     */
+    documentIcon(doc) {
+        if (this.isDocumentPdf(doc)) return '<i class="fa fa-file-pdf doc-icon doc-icon-pdf"></i>';
+        if (this.isDocumentDoc(doc)) return '<i class="fa fa-file-word doc-icon doc-icon-doc"></i>';
+        if (this.isDocumentXls(doc)) return '<i class="fa fa-file-excel doc-icon doc-icon-xls"></i>';
+        return '<i class="fa fa-file doc-icon doc-icon-generic"></i>';
+    }
+
+    async deleteDocument(doc) {
+        if ((this.revision == null) || (doc == null)) return;
+
+        const name = doc.fileName || doc.id;
+        if (!confirm(`Delete document "${name}"? The stored file and its record will be removed.`)) {
+            return;
+        }
+
         var api = new Api(`documents/${this.revision.id}`);
-        return (await api.all()) || [];
+        try {
+            await api.delete(doc.id);
+        } catch (e) {
+            this.uploadError = e.message;
+        }
+        // ItemContainer.itemAction re-loads items after the callback returns.
+    }
+
+    formatDate(value) {
+        if (value == null) return '';
+        const d = new Date(value);
+        if (isNaN(d.getTime())) return value;
+        return d.toLocaleString();
+    }
+
+    /**
+     * Minimal HTML escaping for user-supplied strings rendered via x-html.
+     */
+    escapeHtml(value) {
+        if (value == null) return '';
+        return String(value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
     }
 
     onFileChosen($event) {
         const input = $event.target;
-        const files = Array.from(input.files);
+        this.addFiles(input.files);
 
-        for (const file of files) {
+        // Reset so re-picking the same file re-fires change.
+        input.value = '';
+    }
+
+    // Shared path for files arriving from the picker or drag-and-drop.
+    addFiles(fileList) {
+        for (const file of Array.from(fileList)) {
             this.selectedFiles.push({
                 file: file,
                 name: file.name,
@@ -261,9 +371,34 @@ class Revision  {
                 error: null
             });
         }
+    }
 
-        // Reset so re-picking the same file re-fires change.
-        input.value = '';
+    onFilesDropped($event) {
+        this.addFiles($event.dataTransfer.files);
+        // The drag finished on the zone — reset the highlight state.
+        this.dragDepth = 0;
+        this.dragOver = false;
+    }
+
+    // Drag-over highlight: dragenter/dragleave also fire on child elements,
+    // so a depth counter keeps the highlight stable while inside the zone.
+    onDragEnter($event) {
+        $event.preventDefault();
+        this.dragDepth++;
+        this.dragOver = true;
+    }
+
+    // Must keep firing while the pointer moves for the drop to stay allowed.
+    onDragOver($event) {
+        $event.preventDefault();
+    }
+
+    onDragLeave($event) {
+        $event.preventDefault();
+        this.dragDepth = Math.max(0, this.dragDepth - 1);
+        if (this.dragDepth === 0) {
+            this.dragOver = false;
+        }
     }
 
     removeFile(index) {
@@ -286,12 +421,13 @@ class Revision  {
             this.activeUpload = { fileName: entry.name, progress: 0 };
 
             try {
-                const doc = await api.upload(entry.file, (p) => {
+                await api.upload(entry.file, (p) => {
                     entry.progress = p;
                     if (this.activeUpload) this.activeUpload.progress = p;
                 });
                 entry.status = 'success';
-                this.documents.push(doc);
+                // Refresh the attached-documents table with the new row.
+                await this.docList.loadItems(true);
             } catch (e) {
                 entry.status = 'error';
                 entry.error = e.message;
