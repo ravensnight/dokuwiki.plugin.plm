@@ -149,6 +149,10 @@ Notes:
 - Parameterized queries only; no dynamic SQL from external input.
 
 ### Step 3 — Service
+> ⚠️ **Superseded (2026-12-03):** the whitelist in step 2 and the fragment `accept` list no
+> longer exist — all file types are accepted, and storage moved to `data/media/plm` (see §12.1 /
+> §12.2). Keep this section only as the Round-1 design record.
+
 **File: `src/service/PlmMgrDocuments.php` (new)** — extends `PlmMgrBase`:
 - `getData(array $params): ?array` — list documents for a revision.
   Accept the revision id from `$params['id']` (set by `nodePath[1]` in the API) **or**
@@ -571,7 +575,8 @@ While verifying the `update0003` migration via a **fresh-install replay** (empty
 ## 12. Round-3 TODOs (noted 2026-12-02 — not yet implemented)
 
 Four enhancement requests captured from the user. Upload area + drag-over highlight are confirmed
-working (see §10.3 #2). Nothing below is implemented yet.
+working (see §10.3 #2). Task 1 (§12.1) and Task 2 (§12.2) are implemented; Task 3 and Task 4
+remain open.
 
 ### 12.1 Task 1 — Friendly upload errors + accept all file types — ✅ IMPLEMENTED (2026-12-03)
 
