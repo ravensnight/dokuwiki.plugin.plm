@@ -5,10 +5,13 @@ class PlmMgrDocuments extends PlmMgrBase {
     /** @var int Fallback max upload size in bytes, used when PHP's limits cannot be determined. */
     private const DEFAULT_MAX_SIZE = 20 * 1024 * 1024; // 20 MB
 
-    /** @var string[] Allowed file extensions (lowercase, no dot). */
-    private const ALLOWED_EXTENSIONS = [
-        'pdf', 'doc', 'docx', 'xls', 'xlsx', 'txt', 'png', 'jpg', 'jpeg', 'gif', 'zip', 'rar'
-    ];
+    /**
+     * Characters allowed in the stored on-disk extension (a-z, 0-9).
+     * Anything else (spaces, dots, path fragments, ...) is stripped when the
+     * stored name is built, so an unusual or missing file extension can never
+     * influence the path structure.
+     */
+    private const STORED_EXT_PATTERN = '/[^a-z0-9]/';
 
     /**
      * List documents for a revision.
@@ -35,11 +38,12 @@ class PlmMgrDocuments extends PlmMgrBase {
 
     /**
      * Upload path. Reads the uploaded file from $_FILES['file'] (multipart/form-data),
-     * stores it on disk under the plugin data dir, and records a plm_documents row.
+     * stores it on disk under the DokuWiki media dir, and records a plm_documents row.
      */
     #[Override]
     public function create(array $inputData): array
     {
+        $this->migrateLegacyFiles();
         $revisionId = $inputData['revisionId'] ?? null;
         if ($revisionId === null) {
             throw new Exception('Revision id is required.');
@@ -61,7 +65,7 @@ class PlmMgrDocuments extends PlmMgrBase {
 
         if (($file['error'] ?? UPLOAD_ERR_OK) !== UPLOAD_ERR_OK) {
             error_log('PLM document upload: PHP upload error ' . $file['error']);
-            throw new Exception('File could not be uploaded.');
+            throw new Exception($this->uploadErrorMessage($file['error']));
         }
 
         if (!is_uploaded_file($file['tmp_name'])) {
@@ -83,19 +87,20 @@ class PlmMgrDocuments extends PlmMgrBase {
             throw new Exception('File exceeds the maximum size of ' . $this->formatSize($maxSize) . '.');
         }
 
-        // Validate extension + MIME against the whitelist.
+        // All file types are accepted. The MIME is stored for the download
+        // Content-Type header and the UI's type column; unknown types fall
+        // back to 'application/octet-stream' so they render as "Generic".
         $ext = strtolower(pathinfo($originalName, PATHINFO_EXTENSION));
-        if (!in_array($ext, self::ALLOWED_EXTENSIONS, true)) {
-            throw new Exception('File type is not allowed.');
-        }
+        $mime = $this->safeMime($file['type'] ?? '', $ext);
 
-        $mime = $file['type'] ?? '';
-        if ($mime === '' || !$this->mimeMatchesExt($mime, $ext)) {
-            throw new Exception('File type is not allowed.');
+        // Build a safe relative stored path (relative to the media base):
+        // <revisionId>/<random-hex>.<ext> — the on-disk extension is restricted
+        // to a-z0-9 so unusual file names cannot affect the path structure.
+        $storedExt = preg_replace(self::STORED_EXT_PATTERN, '', $ext);
+        $storedName = bin2hex(random_bytes(16));
+        if ($storedExt !== '') {
+            $storedName .= '.' . $storedExt;
         }
-
-        // Build a safe relative stored path: <revisionId>/<random-hex>.<ext>
-        $storedName = bin2hex(random_bytes(16)) . '.' . $ext;
         $relativePath = $revisionId . '/' . $storedName;
         $revDir = $this->revisionDir($revisionId);
         if ($revDir === null) {
@@ -169,13 +174,53 @@ class PlmMgrDocuments extends PlmMgrBase {
         }
 
         $safeName = $this->safeFilename($doc->fileName());
+        // Prefer the stored MIME; derive it from the extension if the row has
+        // none (legacy rows), else default to octet-stream.
+        $ext = strtolower(pathinfo($doc->fileName(), PATHINFO_EXTENSION));
+        $contentType = $doc->mimeType
+            ?? (self::TYPE_MIME_BY_EXT[$ext] ?? 'application/octet-stream');
         $headers = [
-            'Content-Type' => $doc->mimeType ?: 'application/octet-stream',
+            'Content-Type' => $contentType,
             'Content-Disposition' => 'attachment; filename="' . $safeName . '"',
             'Content-Length' => (string) filesize($abs),
         ];
 
         return ['headers' => $headers, 'body' => file_get_contents($abs)];
+    }
+
+    /**
+     * MIME type for the stored row: prefer the browser-reported type, fall
+     * back to a mapping from the file extension, then octet-stream (which the
+     * UI renders as "Generic"). Storing the MIME keeps the schema stable and
+     * gives the download route a sensible Content-Type.
+     */
+    private function safeMime(string $reportedMime, string $ext): string
+    {
+        $reportedMime = strtolower(trim($reportedMime));
+        if ($reportedMime !== '') {
+            return $reportedMime;
+        }
+        return self::TYPE_MIME_BY_EXT[$ext] ?? 'application/octet-stream';
+    }
+
+    /**
+     * Translate the PHP UPLOAD_ERR_* codes into a message a user can act on.
+     */
+    private function uploadErrorMessage(int $code): string
+    {
+        return match ($code) {
+            UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE =>
+                'File exceeds the maximum size of ' . $this->formatSize($this->maxUploadSize())
+                . ' — please reduce the file size and try again.',
+            UPLOAD_ERR_PARTIAL =>
+                'The file could only be uploaded partially — please try uploading it again.',
+            UPLOAD_ERR_NO_FILE =>
+                'No file was received — please choose a file before submitting.',
+            UPLOAD_ERR_NO_TMP_DIR, UPLOAD_ERR_CANT_WRITE =>
+                'The server could not save the uploaded file — please try again, and contact support if the problem persists.',
+            default =>
+                'The file could not be uploaded (error code ' . $code . ') — please try again.',
+        };
     }
 
     /**
@@ -216,15 +261,102 @@ class PlmMgrDocuments extends PlmMgrBase {
     }
 
     /**
-     * Plugin data directory for stored documents (created on demand).
+     * Base directory for stored documents: <wiki>/data/media/plm.
+     *
+     * Files live in DokuWiki's media folder (a dedicated "plm" subfolder) rather
+     * than in the plugin folder. $conf['mediadir'] is an absolute path set up by
+     * DokuWiki's init_paths(); fullpath() keeps it correct when the data dir has
+     * been relocated.
+     *
+     * Note: the data/ tree is denied direct web access by data/.htaccess, so
+     * files here are not reachable by a direct URL — the authed, traversal-
+     * guarded download route stays the only supported way to retrieve them.
      */
     private function dataDir(): string
     {
-        $dir = DOKU_PLUGIN . 'plm/data/documents';
+        global $conf;
+        $dir = fullpath($conf['mediadir'] . '/plm');
         if (!is_dir($dir)) {
             mkdir($dir, 0750, true);
         }
         return $dir;
+    }
+
+    /**
+     * Legacy storage location, used only to find files predating the move to the
+     * media folder.
+     */
+    private function legacyDataDir(): string
+    {
+        return DOKU_PLUGIN . 'plm/data/documents';
+    }
+
+    /**
+     * One-time migration of stored files from the plugin data dir to the media
+     * folder. Idempotent and cheap: it only runs while the legacy dir exists
+     * (it is removed after a successful move). media_path values in the DB are
+     * relative to the base dir and unchanged by the move.
+     */
+    private function migrateLegacyFiles(): void
+    {
+        $legacy = $this->legacyDataDir();
+        if (!is_dir($legacy)) {
+            return;
+        }
+        $base = $this->dataDir();
+        $this->moveTree($legacy, $base);
+        $this->removeTree($legacy);
+    }
+
+    /**
+     * Recursively move every file from $src into $dst, preserving relative
+     * structure. Existing files in $dst are not overwritten.
+     */
+    private function moveTree(string $src, string $dst): void
+    {
+        $it = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($src, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::SELF_FIRST
+        );
+        foreach ($it as $item) {
+            $rel = substr($item->getPathname(), strlen($src));
+            $target = $dst . $rel;
+            if ($item->isDir()) {
+                if (!is_dir($target)) {
+                    mkdir($target, 0750, true);
+                }
+            } else {
+                if (!is_dir(dirname($target))) {
+                    mkdir(dirname($target), 0750, true);
+                }
+                if (!file_exists($target)) {
+                    @rename($item->getPathname(), $target);
+                }
+            }
+        }
+    }
+
+    /**
+     * Remove a directory tree if it is empty (files may already have been moved
+     * out; any remaining content is skipped). Best effort.
+     */
+    private function removeTree(string $dir): void
+    {
+        if (!is_dir($dir)) {
+            return;
+        }
+        $it = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::CHILD_FIRST
+        );
+        foreach ($it as $item) {
+            if ($item->isDir()) {
+                @rmdir($item->getPathname());
+            } else {
+                @unlink($item->getPathname());
+            }
+        }
+        @rmdir($dir);
     }
 
     /**
@@ -299,32 +431,24 @@ class PlmMgrDocuments extends PlmMgrBase {
     }
 
     /**
-     * Loose MIME/extension compatibility check so a client can't easily
-     * pass a mismatched type. Falls back to extension-only on mismatch.
+     * MIME type for a known extension — used for the download Content-Type
+     * header. Unknown extensions fall back to 'application/octet-stream'
+     * via the ?? operator at the call site.
      */
-    private function mimeMatchesExt(string $mime, string $ext): bool
-    {
-        $mime = strtolower(trim($mime));
-        $map = [
-            'pdf' => ['application/pdf'],
-            'doc' => ['application/msword'],
-            'docx' => ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
-            'xls' => ['application/vnd.ms-excel'],
-            'xlsx' => ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
-            'txt' => ['text/plain', 'text/plain; charset=utf-8'],
-            'png' => ['image/png'],
-            'jpg' => ['image/jpeg'],
-            'jpeg' => ['image/jpeg'],
-            'gif' => ['image/gif'],
-            'zip' => ['application/zip', 'application/x-zip-compressed'],
-            'rar' => ['application/x-rar-compressed', 'application/vnd.rar', 'application/rar']
-        ];
-
-        if (!isset($map[$ext])) {
-            return false;
-        }
-        return in_array($mime, $map[$ext], true);
-    }
+    private const TYPE_MIME_BY_EXT = [
+        'pdf'  => 'application/pdf',
+        'doc'  => 'application/msword',
+        'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'xls'  => 'application/vnd.ms-excel',
+        'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'txt'  => 'text/plain',
+        'png'  => 'image/png',
+        'jpg'  => 'image/jpeg',
+        'jpeg' => 'image/jpeg',
+        'gif'  => 'image/gif',
+        'zip'  => 'application/zip',
+        'rar'  => 'application/vnd.rar',
+    ];
 
     /**
      * A safe ASCII file name for the Content-Disposition header.

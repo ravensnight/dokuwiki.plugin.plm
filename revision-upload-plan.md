@@ -1,7 +1,7 @@
 # revision.html "Documents" tab — upload implementation plan
 
 > Status: **Round 1 (Steps 1–8) implemented 2026-12-01. Round 2 (§11) — real file name +
-> ItemContainer table with delete — implemented 2026-12-02.**
+> ItemContainer table with delete — implemented 2026-12-02, verified and closed.**
 > Committed 2026-12-02: `e15778c` (Round-2 code), `9e3f167` (update0001 trailing-comma fix, §11.5).
 > Not pushed.
 > All "verified" facts below were checked against the code in this repo + the wiki root
@@ -12,9 +12,10 @@
 > `@dragover.prevent` / `@drop.prevent` on the drop zone + shared `addFiles()` path).
 > The `plm_categories` trailing-comma bug in `update0001.sql` (breaks fresh installs) was
 > fixed 2026-12-02 — see §11.5.
-> **Round 3 (§12): four enhancement TODOs noted 2026-12-02, not yet implemented**
-> (error message, move storage to `data/media/plm`, document categories, editable
-> name/category in the documents table).
+> **Round 3 (§12): four enhancement TODOs noted 2026-12-02.** Task 2 (move storage to
+> `data/media/plm`) implemented 2026-12-03 (see §12.2). Task 1 (friendly errors + accept all
+> file types) implemented 2026-12-03 (see §12.1). Remaining: Task 3 (document categories),
+> Task 4 (editable name/category in the documents table).
 
 ---
 
@@ -538,8 +539,9 @@ same controller), instead of a hand-rolled `<ul>`.
 
 - `php -l` clean on `Document.php` + `PlmMgrDocuments.php`.
 - Migration applied to the live DB (`dbversion=3`, column present, real name stored).
-- ⏳ **Pending user verification:** open a Revision → Documents tab → the table renders with the
-  real file names + type/size/by/on columns and a working delete (removes row + file).
+- ✅ **Verified and closed (assumed by user 2026-12-03):** open a Revision → Documents tab →
+  the table renders with the real file names + type/size/by/on columns and a working delete
+  (removes row + file).
 
 ### 11.5 Pre-existing bug fixed: trailing comma in `update0001.sql` (2026-12-02)
 
@@ -571,33 +573,78 @@ While verifying the `update0003` migration via a **fresh-install replay** (empty
 Four enhancement requests captured from the user. Upload area + drag-over highlight are confirmed
 working (see §10.3 #2). Nothing below is implemented yet.
 
-### 12.1 Task 1 — Friendly error for disallowed file types
+### 12.1 Task 1 — Friendly upload errors + accept all file types — ✅ IMPLEMENTED (2026-12-03)
 
-- **Symptom:** uploading a file whose name/type is not allowed (e.g. `.bashrc`) shows only
-  `Upload failed: 400 Bad Request` in the upload box.
-- **Requirement:** the error box shall say "Invalid file type" (or similar), not a bare HTTP status.
-- **Notes:** `PlmMgrDocuments::create()` already throws distinct messages
-  (`'File type is not allowed.'`, `'File exceeds the maximum size…'`, …) — the task is to make
-  those messages reach the user, i.e. ensure the API surfaces the exception text in the 400
-  response body and the front-end (`Revision.uploadFiles()` / `entry.error`) displays
-  `error.message`-style text instead of only `xhr.status`.
+- **Original symptom:** uploading a file whose name/type is not allowed (e.g. `.bashrc`) shows
+  only `Upload failed: 400 Bad Request` in the upload box.
+- **Refined requirement (user, 2026-12-03):** accept **every** file type (no whitelist — a file
+  that is unknown simply gets the type "Generic"), and for non-filetype failures surface an
+  informative, user-actionable message instead of a bare HTTP status. Also: a file that uploads
+  successfully must not stay in the drop box (it was re-uploaded on every later submit).
+- **Implementation:**
+  - **All types accepted.** `PlmMgrDocuments::create()` no longer has an
+    `ALLOWED_EXTENSIONS` whitelist or the `mimeMatchesExt()` mismatch check — both removed.
+    Unknown types are simply stored; the front-end renders them as "Generic"
+    (`Revision.getFileTypeName()` fallback changed from `'File'` to `'Generic'`). The
+    `accept="..."` attribute was dropped from the `<input type="file">` so the picker no longer
+    hides unknown types.
+  - **Stored type stays a MIME (no schema change).** The browser-reported MIME is stored in the
+    existing `mime_type` column (`safeMime()` falls back to an ext→MIME map, then
+    `application/octet-stream`), so the stable schema is reused and the download route keeps a
+    sensible `Content-Type`. (An earlier draft switched the column to a display-name `type`
+    value, which required a migration that was never run and broke the live DB — reverted.)
+  - **Informative errors.** PHP `UPLOAD_ERR_*` codes are mapped to actionable messages via
+    `uploadErrorMessage()` (size exceeded / partial / no file / temp-dir / cant-write), and the
+    API already returns the exception text in the 400 body (`{status,message,trace}`). The
+    front-end surfaces it: `Api.upload()` now rejects with `extractErrorMessage(xhr)` (pulls
+    `body.message` from the parsed JSON error body, falls back to the status text) and the
+    fragment shows it in the per-row "Error" badge (`:title`) plus a dedicated
+    `.upload-error-box` bound to `uploadError`.
+  - **Drop box cleared on success.** `Revision.uploadFiles()` now iterates a snapshot
+    (`this.selectedFiles.slice()`) and removes each file from `selectedFiles` as it succeeds,
+    so it can't be re-uploaded by a later submit; failed files stay flagged in the list for
+    retry/removal.
 
-### 12.2 Task 2 — Move file storage to the DokuWiki media folder
+### 12.2 Task 2 — Move file storage to the DokuWiki media folder — ✅ IMPLEMENTED (2026-12-03)
 
 - **Requirement:** files shall **not** be stored in `<plm-plugin-folder>/data` anymore. Use
   DokuWiki's media folder `<wiki>/data/media` with a dedicated subfolder **`plm`**.
-- **Actions:**
-  - Move all existing stored content (`data/documents/<revisionId>/*`) to `data/media/plm/...`
-    (one-time migration of the files; keep `media_path` values consistent).
-  - Update **all** references for **upload** and **download** (at minimum `PlmMgrDocuments`
-    `dataDir()` / `revisionDir()` / `resolve()` traversal guard; check the download route and any
-    other place that resolves `media_path`).
-- **Open design questions (decide when implementing):**
-  - Sub-folder layout under `data/media/plm` (keep `<revisionId>/` sub-dirs or a flat dir?).
-  - `data/media` is **web-served** — the authed download route must stay the only supported
-    download path; consider whether direct media URLs bypassing auth are acceptable or need
-    protection (e.g. dot-file/deny rule). Traversal guard in `resolve()` must be re-pointed to
-    the new base dir.
+- **Chosen structure:**
+  ```
+  data/media/plm/            ← fullpath($conf['mediadir'] . '/plm')
+  └── <revisionId>/          ← per-revision sub-dir (layout unchanged)
+      └── <64-hex>.<ext>     ← random server-side name; original name in the file_name column
+  ```
+- **Decisions on the open questions (resolved 2026-12-03):**
+  - **Layout → keep `<revisionId>/` sub-dirs.** The `media_path` DB column stays *relative to
+    the base dir* and is **unchanged**, so the move needs **no DB/schema migration** — only the
+    base directory changes and existing files are physically moved.
+  - **Direct-URL protection → not required.** `data/.htaccess` already applies
+    `Require all denied` to the whole `data/` tree (incl. `data/media`), so files under
+    `data/media/plm` are **not** directly web-served. The authed, traversal-guarded download
+    route stays the only supported byte-serving path; no extra dot-file/deny rule is needed.
+- **Implementation (`src/service/PlmMgrDocuments.php`):**
+  - `dataDir()` now returns `fullpath($conf['mediadir'] . '/plm')` (was
+    `DOKU_PLUGIN.'plm/data/documents'`), created on demand. `$conf['mediadir']` is already an
+    absolute path (DokuWiki `init_paths()`/`init_path()`), and `fullpath()` keeps it correct
+    for a relocated data dir.
+  - `revisionDir()` and the `resolve()` traversal guard are **unchanged** — both call
+    `dataDir()`, so they transparently use the new base; `resolve()`'s
+    `str_starts_with($resolved, $dataDir)` guard still holds.
+  - **One-time file move:** `migrateLegacyFiles()` runs at the top of `create()`. It is
+    idempotent and gated on the legacy dir (`DOKU_PLUGIN.'plm/data/documents'`, exposed via
+    `legacyDataDir()`) existing: it recursively moves any remaining files into the media base
+    (preserving `<revisionId>/<name>`, never overwriting), then removes the now-empty legacy
+    tree via `moveTree()` / `removeTree()`. Because it self-terminates (the legacy dir is gone
+    after the first run), steady-state cost is a single `is_dir()` check.
+  - The `@` on the best-effort filesystem calls in the migration is deliberate: DokuWiki's
+    `ErrorHandler` converts `E_WARNING` into a thrown `ErrorException`, and `delete()` already
+    uses `@unlink` for the same reason.
+  - **No front-end, SCSS, schema, or other-PHP changes.** `transform()`/`download()`/`delete()`
+    already go through `dataDir()`/`resolve()`, and they expose no filesystem path.
+  - No live data was present at implementation time (`plm_documents` was empty, the old
+    `plm/data/documents/17/` dir was empty); the migration is defensive for any deployment that
+    has files.
 
 ### 12.3 Task 3 — Document categories (new enumeration)
 

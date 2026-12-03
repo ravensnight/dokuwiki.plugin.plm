@@ -172,12 +172,37 @@ class Api {
                 if (xhr.status >= 200 && xhr.status < 300) {
                     resolve(xhr.response);
                 } else {
-                    reject(new Error(`Upload failed: ${xhr.status} ${xhr.statusText}`));
+                    reject(new Error(this.extractErrorMessage(xhr)));
                 }
             };
             xhr.onerror = () => reject(new Error('Upload network error'));
             xhr.send(fd);
         });
+    }
+
+    /**
+     * Pull a human-readable message out of a failed XHR. The PLM API returns a
+     * JSON body on errors ({ status, message, trace }) even though the response
+     * Content-Type is text/html, so the message (when present) is surfaced to the
+     * user instead of the bare "400 Bad Request". Falls back to the status text.
+     * @param {XMLHttpRequest} xhr
+     */
+    extractErrorMessage(xhr) {
+        let msg = null;
+        const body = xhr.response;
+        if (body && typeof body === 'object' && body.message) {
+            msg = String(body.message);
+        } else if (typeof body === 'string' && body.trim().length > 0) {
+            try {
+                const parsed = JSON.parse(body);
+                if (parsed && parsed.message) {
+                    msg = String(parsed.message);
+                }
+            } catch (e) {
+                msg = null;
+            }
+        }
+        return msg || `Upload failed: ${xhr.status} ${xhr.statusText}`;
     }
 
     /**

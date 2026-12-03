@@ -109,7 +109,6 @@
                         id="fileInput"
                         x-ref="fileInput"
                         @change="onFileChosen($event)"
-                        accept=".pdf,.doc,.docx,.xls,.xlsx,.txt,.png,.jpg,.jpeg,.gif,.zip,.rar"
                         multiple
                         class="file-input-hidden"
                     >
@@ -141,7 +140,7 @@
                                                 <span x-show="file.status === 'queued'" class="status-badge status-queued">Queued</span>
                                                 <span x-show="file.status === 'uploading'" class="status-badge status-upload"><i class="fa fa-spinner fa-spin"></i> Uploading...</span>
                                                 <span x-show="file.status === 'success'" class="status-badge status-success">Done</span>
-                                                <span x-show="file.status === 'error'" class="status-badge status-error" x-text="(file.error || 'Unknown')"></span>
+                                                <span x-show="file.status === 'error'" class="status-badge status-error" :title="(file.error || 'Unknown')"><i class="fa fa-exclamation-triangle"></i> Error</span>
                                             </td>
                                             <td>
                                                 <button type="button" @click="removeFile(index)" class="btn-remove">
@@ -168,6 +167,11 @@
                     </div>
                 </div>
                 
+                <!-- Upload Error Message -->
+                <div x-show="uploadError" class="upload-error-box">
+                    <i class="fa fa-exclamation-triangle"></i> <span x-text="uploadError"></span>
+                </div>
+
                 <!-- Upload Submit Button -->
                 <div class="upload-actions">
                     <button type="submit" :disabled="uploading || selectedFiles.length === 0" class="btn-primary btn-upload">

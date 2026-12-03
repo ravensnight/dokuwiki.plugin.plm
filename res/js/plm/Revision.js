@@ -415,7 +415,11 @@ class Revision  {
 
         const api = new Api(`documents/${this.revision.id}`);
 
-        for (const entry of this.selectedFiles) {
+        // Upload the current set; files are removed from the drop box as they
+        // succeed so they cannot be re-uploaded by a later submit. Failed files
+        // are kept (flagged) so the user can retry or remove them.
+        const pending = this.selectedFiles.slice();
+        for (const entry of pending) {
             entry.status = 'uploading';
             entry.progress = 0;
             this.activeUpload = { fileName: entry.name, progress: 0 };
@@ -426,6 +430,11 @@ class Revision  {
                     if (this.activeUpload) this.activeUpload.progress = p;
                 });
                 entry.status = 'success';
+                // Drop the just-uploaded file from the drop box.
+                const idx = this.selectedFiles.indexOf(entry);
+                if (idx >= 0) {
+                    this.selectedFiles.splice(idx, 1);
+                }
                 // Refresh the attached-documents table with the new row.
                 await this.docList.loadItems(true);
             } catch (e) {
@@ -499,7 +508,7 @@ class Revision  {
             'application/x-rar-compressed': 'RAR',
             'application/vnd.rar': 'RAR'
         };
-        return map[mime] || 'File';
+        return map[mime] || 'Generic';
     }
 
     formatFileSize(bytes) {
