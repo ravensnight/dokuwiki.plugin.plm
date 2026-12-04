@@ -9,7 +9,7 @@ abstract class DbObject {
      */
     protected function __construct(?array $fields = null) {
         if ($fields) {
-            $this->pk = $fields['id'];
+            $this->pk = $fields['id'] ?? null;
             $this->assign($fields);
         } 
     }

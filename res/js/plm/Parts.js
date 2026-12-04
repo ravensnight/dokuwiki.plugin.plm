@@ -5,13 +5,15 @@ class Parts {
         this.categories = null;
         this.statusList = null;
         this.parts = null;
-        this.manufacturer = null;
+        this.manufacturers = null;
         this.suppliers = null;
         this.companyTypes = null;
+        this.companies = null;
         this.revisions = null;
         this.childList = null;
         this.partId = partId;
         this.partSelected = null;
+        this.selectedMpn = null;
         this.tab = 'revisions';
         this.selectedCategory = -1;
     }
@@ -30,6 +32,11 @@ class Parts {
         if (this.companyTypes == null) {
             var api = new Api('content/companytypes');
             this.companyTypes = await api.all();
+        }
+
+        if (this.companies == null) {
+            var api = new Api('content/companies');
+            this.companies = await api.all();
         }
 
         this.parts = new ItemContainer(
@@ -102,17 +109,31 @@ class Parts {
     }
 
     async setTab(tab) {
+        // Suppliers only exist under a chosen manufacturer/MPN row.
+        if (tab === 'suppliers' && this.selectedMpn == null) return;
         this.tab = tab;
     }
 
     async selectPart(part, field) {
 
         this.revisionSelect(null, null);
+        const previousPart = this.partSelected;
         this.partSelected = part;
 
         if (!part) {
             this.revisions = null;
+            this.selectedMpn = null;
+            this.suppliers = null;
+            this.tab = 'revisions';
             return;
+        }
+
+        // A different part was selected: the supplier scope (tied to a manufacturer
+        // row of the previously selected part) is no longer valid.
+        if ((previousPart == null) || (previousPart.id != part.id)) {
+            this.selectedMpn = null;
+            this.suppliers = null;
+            this.tab = 'revisions';
         }
 
         /** Part version defaults */
@@ -173,52 +194,183 @@ class Parts {
 
         await this.revisions.loadFiltered({ "partId": part.id });
 
-        if (this.manufacturer == null) {
-            this.manufacturer = new ItemContainer(
-                'content/companies',
+        if (this.manufacturers == null) {
+            this.manufacturers = new ItemContainer(
+                'content/partmanu',
                 {
                     "title": null,
-                    'select': (item, field) => this.manufacturerSelect(item, field),
+                    'select': (item, field) => this.selectManufacturer(item, field),
+                    "actions": {
+                        'edit': {
+                            'icon': 'fa fa-pencil-square-o',
+                            'callback': (item) => this.manufacturers.doEdit(item)
+                        },
+                        'delete': {
+                            'icon': 'fa fa-trash-o',
+                            'callback': (item) => this.deleteManufacturer(item)
+                        },
+                    },
+                    'fields': [
+                        {
+                            'name': 'id',
+                            'label': 'ID',
+                            'editable': false,
+                        },
+                        {
+                            'name': 'manufacturerId',
+                            'label': 'Manufacturer',
+                            'select': true,
+                            'editable': true,
+                            'choice': this.manufacturerCompanies(),
+                        },
+                        {
+                            'name': 'mpn',
+                            'label': 'MPN',
+                            'editable': true,
+                        },
+                        {
+                            'name': 'description',
+                            'label': 'Description',
+                            'editable': true,
+                        },
+                    ]
+                },
+                {
+                    "id": null,
+                    "partId": part.id,
+                    "manufacturerId": this.firstCompanyId(this.manufacturerCompanies()),
+                    "mpn": '',
+                    "description": ''
+                }
+            );
+        } else {
+            this.manufacturers.setDefaults({
+                "id": null,
+                "partId": part.id,
+                "manufacturerId": this.firstCompanyId(this.manufacturerCompanies()),
+                "mpn": '',
+                "description": ''
+            });
+        }
+
+        await this.manufacturers.loadFiltered({ "partId": part.id });
+    }
+
+    /**
+     * A manufacturer/MPN row was selected in the Manufacturers tab. Selecting a
+     * row scopes the Suppliers tab to that MPN (mpn_id FK, not the part) and
+     * switches to it.
+     *
+     * A null item is a no-op here: ItemContainer sends one when starting an
+     * edit/create (doCreate/doEdit call selectCallback(null, null)), and it must
+     * not clear the active MPN or bounce the tab. The scope is actually managed
+     * in selectPart (part switch/clear) and deleteManufacturer (row removed).
+     */
+    async selectManufacturer(item, field) {
+        if (item == null) {
+            return;
+        }
+
+        this.selectedMpn = item;
+
+        const suppliersDefault = {
+            "id": null,
+            "mpnId": item.id,
+            "supplierId": this.firstCompanyId(this.supplierCompanies()),
+            "spn": '',
+            "description": ''
+        };
+
+        if (this.suppliers == null) {
+            this.suppliers = new ItemContainer(
+                'content/partsup',
+                {
+                    "title": null,
+                    'select': null,
                     "actions": null,
                     'fields': [
                         {
                             'name': 'id',
                             'label': 'ID',
+                            'editable': false,
                         },
                         {
-                            'name' : 'name',
-                            'label' : 'Name',
-                            'select' : true
+                            'name': 'supplierId',
+                            'label': 'Supplier',
+                            'select': true,
+                            'editable': true,
+                            'choice': this.supplierCompanies(),
+                        },
+                        {
+                            'name': 'spn',
+                            'label': 'SPN',
+                            'editable': true,
                         },
                         {
                             'name': 'description',
                             'label': 'Description',
+                            'editable': true,
                         },
-                        {
-                            'name': 'typeId',
-                            'label': 'Type ID',
-                            'choice': this.companyTypes,
-                        },
-                        {
-                            'name': 'isManufacturer',
-                            'label': 'Is Manufacturer',
-                            'select': true,
-                            'html': (item) => { return this.isPartManufacturer(item) ? "<i class='fa fa-check-square-o' >" : "<i class='fa fa-square-o' >"; }
-                        }
-                    ]                   
+                    ]
                 },
-                null
+                suppliersDefault
             );
+        } else {
+            this.suppliers.setDefaults(suppliersDefault);
         }
 
-        await this.manufacturer.loadItems(true);
+        await this.suppliers.loadFiltered({ "mpnId": item.id });
+        this.tab = 'suppliers';
     }
 
-    async isPartManufacturer(manufacturerId) {
-        if (this.partSelected != null) return false;
-        
-        var index = this.partSelected.manufacturer.findIndex(item => item.id == manufacturerId);
-        return (index >= 0);
+    /**
+     * Delete a manufacturer/MPN row. If it was the active MPN, the supplier scope
+     * must be cleared too (its suppliers are removed with it by the backend).
+     */
+    async deleteManufacturer(item) {
+        const wasSelected = (this.selectedMpn != null) && (item.id == this.selectedMpn.id);
+        await this.manufacturers.doDelete(item);
+        if (wasSelected) {
+            this.selectedMpn = null;
+            this.suppliers = null;
+        }
+    }
+
+    /**
+     * Id of the first company in a (pre-filtered) company list, for use as the
+     * default manufacturer/supplier when creating a link row.
+     */
+    firstCompanyId(list) {
+        return (list && list.length) ? list[0].id : null;
+    }
+
+    /**
+     * Companies that can act as a manufacturer: type MAN or BOT.
+     */
+    manufacturerCompanies() {
+        return this.companiesOfType('MAN', 'BOT');
+    }
+
+    /**
+     * Companies that can act as a supplier: type SUP or BOT.
+     */
+    supplierCompanies() {
+        return this.companiesOfType('SUP', 'BOT');
+    }
+
+    /**
+     * Filter the loaded company list to those whose company type name is one of
+     * the given names. Type ids are data (the plm_company_types rows), so they
+     * are resolved by name from the loaded companyTypes list rather than hard-coded.
+     */
+    companiesOfType(...names) {
+        const wanted = (this.companyTypes || [])
+            .filter(t => names.includes(t.name))
+            .map(t => t.id);
+
+        return (this.companies || [])
+            .filter(c => wanted.includes(c.typeId))
+            .map(c => ({ id: c.id, name: c.name }));
     }
 
     async revisionSelect(item, field) {
@@ -227,7 +379,4 @@ class Parts {
         }
     } 
 
-    async manufacturerSelect(item, field) {
-        console.log("Selected: " + JSON.stringify(item));
-    }
 }

@@ -26,24 +26,31 @@
                 <section id="part-details" >
                     <nav class="navigation">
                         <button :class="{ 'selected' : tab == 'revisions' }" @click="setTab('revisions')">Revisions</button>
-                        <button :class="{ 'selected' : tab == 'sourcing' }" @click="setTab('sourcing')">Sourcing</button>
+                        <button :class="{ 'selected' : tab == 'manufacturers' }" @click="setTab('manufacturers')">Manufacturers</button>
+                        <button :class="{ 'selected' : tab == 'suppliers' }" :disabled="!selectedMpn" @click="setTab('suppliers')">Suppliers</button>
                     </nav>
-                
+
                     <div x-show="tab == 'revisions'" class="tabcontent" x-data="revisions" x-html="html()">
                     </div>
-                
-                    <div x-show="tab == 'sourcing'" class="tabcontent">
-                        <template x-if="manufacturer != null">
-                            <div x-data="manufacturer" >
-                                <h3 x-text="`Part Manufacturer for ${partSelected.ipn}`"></h3>
+
+                    <div x-show="tab == 'manufacturers'" class="tabcontent">
+                        <template x-if="manufacturers != null">
+                            <div x-data="manufacturers">
+                                <h3 x-text="`Part Manufacturers for ${partSelected.ipn}`"></h3>
                                 <div x-html="html()"></div>
                             </div>
                         </template>
-                        <template x-if="suppliers != null">
+                    </div>
+
+                    <div x-show="tab == 'suppliers'" class="tabcontent">
+                        <template x-if="suppliers != null && selectedMpn">
                             <div x-data="suppliers">
-                                <h3>Supplier List</h3>
-                                <div x-data="suppliers" x-html="html()"></div>
+                                <h3 x-text="`Suppliers for ${selectedMpn.manufacturerName} / ${selectedMpn.mpn}`"></h3>
+                                <div x-html="html()"></div>
                             </div>
+                        </template>
+                        <template x-if="suppliers == null || !selectedMpn">
+                            <p class="small">Select a manufacturer in the <a href="#" @click.prevent="setTab('manufacturers')">Manufacturers</a> tab to view its suppliers.</p>
                         </template>
                     </div>
                 </section>

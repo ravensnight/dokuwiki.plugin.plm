@@ -40,6 +40,8 @@ require_once(__DIR__ . '/src/service/PlmMgrParts.php');
 require_once(__DIR__ . '/src/service/PlmMgrVersions.php');
 require_once(__DIR__ . '/src/service/PlmMgrProducts.php');
 require_once(__DIR__ . '/src/service/PlmMgrCompanies.php');
+require_once(__DIR__ . '/src/service/PlmMgrPartManufacturer.php');
+require_once(__DIR__ . '/src/service/PlmMgrPartSupplier.php');
 require_once(__DIR__ . '/src/service/PlmMgrCompanyTypes.php');
 require_once(__DIR__ . '/src/service/PlmMgrCategories.php');
 require_once(__DIR__ . '/src/service/PlmMgrVariants.php');

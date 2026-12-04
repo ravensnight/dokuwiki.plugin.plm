@@ -2,14 +2,14 @@
 
 class PartManufacturer extends DbObject {
 
-    public int $id;
+    public ?int $id = null;
     public int $partId;
     public int $manufacturerId;
     public ?string $mpn;
     public ?string $description;
 
     public function assign(array $fields) {
-        $this->id = $fields['id'];
+        $this->id = $fields['id'] ?? null;
         $this->partId = $fields['part_ipn_id'];
         $this->manufacturerId = $fields['manufacturer_id'];
         $this->mpn = $fields['mpn'];

@@ -66,6 +66,14 @@ class PlmMgrService {
                     $this->registry[$name] = new PlmMgrDocumentCategories();
                     break;
 
+                case 'partmanu':
+                    $this->registry[$name] = new PlmMgrPartManufacturer();
+                    break;
+
+                case 'partsup':
+                    $this->registry[$name] = new PlmMgrPartSupplier();
+                    break;
+
                 case 'bom':
                     $this->registry[$name] = new PlmMgrBOM();
                     break;

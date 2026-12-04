@@ -932,3 +932,214 @@ Tab-ifying (13.1) is pure front-end and needs no backend work; enabling editing 
 front end **and** back end. They are independent and can be committed separately — tab first if
 desired, then editing.
 
+---
+
+## 14. Round 5 — Parts "Sourcing": Manufacturers (MPN) + Suppliers (SPN)
+
+Task noted 2026-12-04. The Parts page Sourcing area must let the user assign, per part:
+
+- one or more **Manufacturers** (Companies of type **MAN** or **BOT**), each carrying a
+  **MPN** (Manufacturer Part Number), and
+- one or more **Suppliers** (Companies of type **SUP** or **BOT**), each carrying a
+  **SPN** (Supplier Part Number).
+
+Plus: **fix the broken "Is Manufacturer" column** ("the selection of a manufacturer in column
+'Is Manufacturer' does not really work").
+
+User hint: *"Maybe it is helpful to have two tabs instead of 'Sourcing' only. But you decide the
+best option."*
+
+### 14.1 Domain facts (verified against schema + live DB)
+
+- Types are data, not code (`plm_company_types`): `MAN`(id=1), `SUP`(id=2), `BOT`(id=3).
+  "Manufacturer" = type `MAN` **or** `BOT`; "supplier" = type `SUP` **or** `BOT`.
+- **No schema change is needed.** Both link tables already exist (`db/update0001.sql`):
+  - `plm_manufacturer_part`: `id`, `part_ipn_id` (FK→part, ON DELETE **RESTRICT**),
+    `manufacturer_id` (FK→company, ON DELETE **RESTRICT**), `mpn TEXT NOT NULL UNIQUE`,
+    `description`.
+  - `plm_supplier_part`: `id`, `mpn_id` (FK→`plm_manufacturer_part(id)`, **ON DELETE RESTRICT**),
+    `supplier_id` (FK→company, RESTRICT), `spn`, `description`,
+    `UNIQUE (supplier_id, spn)`.
+- **A supplier row is scoped to a specific MPN row** (`mpn_id`), not to the part directly.
+  `mpn_id` is `ON DELETE RESTRICT` (verified `db/update0001.sql` line 163), so the service
+  delete path removes the supplier rows explicitly first — see 14.3 (works whether SQLite FK
+  enforcement is on or off, and never orphans a supplier row).
+- Persistence already exists and is complete:
+  - `PartManufacturer` (`src/persist/PartManufacturer.php`): `byPK`, `byPartId`, `byManufacturerId`,
+    `entries`, `hasManufacturer`, `assignManufacturer` (idempotent no-op if the part+manufacturer
+    pair already exists), `removeManufacturer`, instance `save()` (keys off `$this->id`),
+    `delete($db,$approve)`.
+  - `PartSupplier` (`src/persist/PartSupplier.php`): same shape, keyed on `mpn_id`
+    (`byMpnId`, `bySupplierId`, `hasSupplier`, `assignSupplier` no-op if mpn+supplier pair exists,
+    `removeSupplier`, `save()`, `delete()`, `fetchManufacturerPart`, `fetchSupplier`).
+- **Empty live tables** (verified): `plm_manufacturer_part` and `plm_supplier_part` both have 0
+  rows. All 3 seed companies are type `BOT`.
+
+### 14.2 Design decisions
+
+1. **Two tabs, not one.** Replace the single "Sourcing" tab with two tabs — **Manufacturers** and
+   **Suppliers** — alongside "Revisions". Rationale:
+   - Manufacturers (MPN) and Suppliers (SPN) are **different entities** backed by different link
+     tables and different services. Keeping them in one scrolling "Sourcing" panel forced the old
+     markup to mix two unrelated ItemContainers and hid the fact that suppliers only exist
+     *under* a chosen manufacturer/MPN.
+   - Two tabs make the dependency visible: the **Suppliers** tab is disabled until a manufacturer
+     row (MPN) is selected in the **Manufacturers** tab.
+   - This also lets the "Is Manufacturer" fix fall out naturally: with a proper part-scoped
+     manufacturer list, each row shows its MPN and a checked state that actually reflects the link.
+2. **Two new sub-services**, following the existing `PlmMgr*` + `ContentApi` pattern (no new
+   `Api` class; the generic `content/<view>` route already carries CRUD):
+   - `PlmMgrPartManufacturer` (view name `partmanu`) — part-scoped MPN links.
+   - `PlmMgrPartSupplier` (view name `partsup`) — MPN-scoped SPN links.
+3. **Scoping is done client-side**, mirroring how the `versions` container works (the frontend
+   passes `?partId=…`; the backend service just reads it). So:
+   - `content/partmanu?partId=<id>` → manufacturers of that part.
+   - `content/partsup?mpnId=<id>` → suppliers of that MPN row.
+4. **Response shapes** (transformed in the services; on-disk/DB columns are never exposed):
+   - `partmanu` row: `{ id, partId, manufacturerId, manufacturerName, mpn, description }`.
+   - `partsup` row: `{ id, mpnId, supplierId, supplierName, spn, description }`.
+5. **Create-vs-duplicate semantics.** Because `assignManufacturer`/`assignSupplier` are no-ops when
+   the pair already exists, and `mpn` is `UNIQUE`, the **create** path must not silently drop an
+   MPN change. Decision: create = plain insert (a duplicate MPN or a duplicate
+   part+manufacturer/supplier pair is rejected with a clear error rather than swallowed), and the
+   **update** path handles "change MPN/SPN/manufacturer/supplier" on an existing row. This keeps
+   user intent visible instead of hiding it behind an idempotent no-op.
+6. **Company-type filtering is client-side** (no new backend). The frontend already loads the
+   `companyTypes` and (all) `companies` lists; the manufacturer dropdown is filtered to
+   type `MAN`/`BOT`, the supplier dropdown to `SUP`/`BOT`. Type ids are data-driven
+   (`MAN`=1, `SUP`=2, `BOT`=3), read from the loaded `companyTypes` list by name so a renamed or
+   reordered enum does not silently break the filter.
+7. **"Is Manufacturer" fix.** The old column compared `item.id` against `{manufacturerId, mpn}`
+   entries that have no `.id`, and its guard was inverted (`return false` when a part *was*
+   selected). With the new part-scoped list, the whole "Is Manufacturer" toggle column is
+   removed in favour of a proper **Manufacturers** tab where every listed row *is* an assigned
+   manufacturer with its MPN. (No stray checkbox remains.)
+
+### 14.3 Backend (new files)
+
+**`src/service/PlmMgrPartManufacturer.php`** — extends `PlmMgrBase`:
+- `getData(array $params)`: require `partId` (from `partId()`); `PartManufacturer::byPartId`;
+  transform each row, joining `Company::byPK` for `manufacturerName`. Return `[]` when none.
+- `create(array $data)`: validate `partId`, `manufacturerId`, non-blank `mpn`; check the part and
+  company exist; reject if `mpn` is already used **or** the part+manufacturer pair already exists;
+  `PartManufacturer::createNew(...)->save($db)`; return transformed row.
+- `update(array $data, ?array $attrs)`: require `id`; load row; validate part/manufacturer still
+  exist; reject duplicate `mpn` (excluding self); apply `mpn`/`description`; `save($db)`; return row.
+- `delete(array $data)`: require `id`; `byPK`; first delete all `PartSupplier::byMpnId` rows
+  under the MPN row (because `mpn_id` is `ON DELETE RESTRICT` — an explicit cascade that works
+  whether SQLite FK enforcement is on or off and never orphans a supplier row), then
+  `delete($db, true)`.
+- private `transform(PlmDB, PartManufacturer): array` (shape in 14.2/4).
+
+**`src/service/PlmMgrPartSupplier.php`** — extends `PlmMgrBase`:
+- `getData(array $params)`: require `mpnId`; `PartSupplier::byMpnId`; join `Company::byPK` for
+  `supplierName`; return `[]` when none.
+- `create(array $data)`: validate `mpnId`, `supplierId`, non-blank `spn`; check the MPN row
+  (`PartManufacturer::byPK`) and supplier company exist; reject if `spn` already used for the
+  supplier **or** the mpn+supplier pair exists; `PartSupplier::createNew(...)->save($db)`; return row.
+- `update(array $data, ?array $attrs)`: require `id`; load row; validate mpn row + supplier exist;
+  reject duplicate `spn` (excluding self); apply `spn`/`description`; `save($db)`; return row.
+- `delete(array $data)`: require `id`; `byPK`; `delete($db, true)`.
+- private `transform(PlmDB, PartSupplier): array` (shape in 14.2/4).
+
+**Registry** — `PlmMgrService::getSubService()` gains `case 'partmanu'` → `new
+PlmMgrPartManufacturer()` and `case 'partsup'` → `new PlmMgrPartSupplier()`.
+
+**Registration** — `init.php` section 3 gains
+`require_once(__DIR__ . '/src/service/PlmMgrPartManufacturer.php');` and
+`require_once(__DIR__ . '/src/service/PlmMgrPartSupplier.php');` (placed after
+`PlmMgrCompanies.php`, before `PlmMgrService.php`).
+
+No change to `ContentApi` or `AbstractApi`. **No** DB migration.
+
+**Latent DAO bug fixed (discovered during implementation).** `PartManufacturer::createNew()`
+and `PartSupplier::createNew()` pass no `id` key to the constructor, but both DAOs declared
+`public int $id` (non-nullable, no default) and their `assign()` read `$fields['id']`
+unconditionally. Because both link tables were always empty, `createNew`+`save()` was never
+exercised and the crash was latent. Fixed minimally, matching the existing working pattern in
+`Document` (nullable PK with a `null` default):
+
+- `DbObject::__construct` reads `$fields['id'] ?? null` (so `pk` is `null` for a fresh object).
+- `PartManufacturer` / `PartSupplier`: `public ?int $id = null;` and `assign()` reads
+  `$fields['id'] ?? null`. `save()` already keyed off `empty($this->id)`, which now correctly
+  treats a fresh object (id = `null`) as an INSERT.
+
+These are the only edits to the two DAOs.
+
+### 14.4 Frontend
+
+**`res/js/plm/Parts.js`** — rework the Sourcing area:
+- Constructor: replace `this.manufacturer`/`this.suppliers` with `this.manufacturers` (part-scoped
+  MPN links) and `this.suppliers` (mpn-scoped SPN links); add `this.selectedMpn = null`.
+- `selectPart(part, field)`: keep revisions loading; build `this.manufacturers` once (lazily) as an
+  `ItemContainer('content/partmanu', …)` with fields: id, **Manufacturer** (choice filtered to
+  MAN/BOT, editable), **MPN** (editable text), **Description** (editable). `defaultData`
+  `{ id: null, partId: part.id, manufacturerId: <first MAN/BOT company>, mpn: '', description: '' }`
+  (the create button appears iff `defaultData != null`). On each row **select** (the
+  manufacturer/MPN cell), set `this.selectedMpn` and (re)load the suppliers container for that row.
+  Load with `loadFiltered({ partId: part.id })`.
+- `selectManufacturer(item, field)`: **a `null` item is a no-op** — `ItemContainer.doCreate`/`doEdit`
+  call `selectCallback(null, null)`, and treating that as "deselect" would clear the active MPN and
+  bounce the tab back to Revisions every time the user opens the editor. With a real item: set
+  `this.selectedMpn = item`, ensure the `this.suppliers` container exists,
+  `await this.suppliers.loadFiltered({ mpnId: item.id })`, and switch `tab` to `suppliers`.
+- `deleteManufacturer(item)`: if the row being deleted is the active MPN, clear `selectedMpn` +
+  `suppliers` (its suppliers are removed with it by the backend). The manufacturers container uses
+  explicit actions (edit → `manufacturers.doEdit`, delete → `deleteManufacturer`), not the `null`
+  default, so this path is reachable. The MPN scope is otherwise managed by `selectPart` (cleared
+  on a part switch or part clear), so no separate "deselect" path is needed.
+- Suppliers `ItemContainer('content/partsup', …)`: fields id, **Supplier** (choice filtered to
+  SUP/BOT, editable), **SPN** (editable), **Description** (editable). `defaultData`
+  `{ id: null, mpnId: this.selectedMpn?.id, supplierId: <first SUP/BOT company>, spn: '',
+  description: '' }`.
+- Company-type filters: local helpers `manufacturerCompanies()` / `supplierCompanies()` that read
+  the loaded `companyTypes` + `companies`, resolve the MAN/SUP/BOT ids **by name**, and return the
+  matching company lists (used as `choice`). A `companies` list (all companies) is loaded in
+  `setup()` via `Api('content/companies')` and cached.
+- **Remove** the broken `isPartManufacturer()` and `manufacturerSelect()` methods and the
+  `isManufacturer` field/column entirely.
+- `loadFiltered` caching caveat: `ItemContainer.loadFiltered` short-circuits when
+  `filter == this.hardFilter` (reference compare). For suppliers the filter object changes per MPN
+  row (`{mpnId: X}`), so each selection is a fresh reference and reloads correctly. For a new part
+  the container is built fresh, so no stale-cache issue. (The manufacturers container is also built
+  fresh per part selection via the `if (this.manufacturers == null)` guard — see below.)
+
+  *Caveat to keep in mind:* `this.manufacturers` is currently built once and reused across part
+  selections (matching the existing `revisions`/`manufacturer` pattern of `setDefaults` then
+  `loadFiltered`). Since the part changes, `setDefaults` is called with the new `partId` and
+  `loadFiltered({partId})` uses a fresh filter object, so the list tracks the selected part.
+
+**`res/html/parts.html`** — replace the Sourcing tab markup:
+- Nav: three buttons — Revisions / Manufacturers / Suppliers. The **Suppliers** button is
+  disabled (and non-clickable) until `selectedMpn` is set (`:disabled="!selectedMpn"` +
+  `@click="setTab('suppliers')"` guarded in `setTab` so it can't switch without an MPN).
+- **Manufacturers** tab content: `<div x-data="manufacturers" x-html="html()">` (single
+  `x-data`, no doubled nesting — the old markup had `x-data="suppliers"` nested inside another
+  `x-data="suppliers"`).
+- **Suppliers** tab content: `<div x-data="suppliers" x-html="html()">`, gated by
+  `x-if="suppliers != null && selectedMpn"`; shows a hint line when no MPN is selected.
+- Remove the old `manufacturer`/`suppliers` block and the "Is Manufacturer" checkbox markup.
+
+### 14.5 Verification
+
+- `node --check` on `Parts.js`; `php -l` on the two new service files + `PlmMgrService.php` +
+  `init.php`.
+- Manual: open a part, switch to **Manufacturers**, create a manufacturer/MPN row; the row lists
+  with its MPN. Switch to **Suppliers** (now enabled), create a supplier/SPN row under that MPN.
+  Edit + delete both. Confirm deleting the MPN row cascades its suppliers in the DB.
+- Confirm no SCSS change is required: the tabs reuse the existing `.navigation` / `.tabcontent`
+  classes already styled for the Revisions/Sourcing tabs; the tables reuse the existing
+  `ItemContainer` table styles. (If a disabled-tab style is desired it is a nice-to-have, not
+  required for correctness.)
+
+### 14.6 Files touched (summary)
+
+| File | Change |
+|------|--------|
+| `src/service/PlmMgrPartManufacturer.php` | **new** — part-scoped MPN link service |
+| `src/service/PlmMgrPartSupplier.php` | **new** — mpn-scoped SPN link service |
+| `src/service/PlmMgrService.php` | add `partmanu` / `partsup` registry cases |
+| `init.php` | `require_once` the two new services |
+| `res/js/plm/Parts.js` | rebuild Sourcing area; drop `isPartManufacturer`/`manufacturerSelect` |
+| `res/html/parts.html` | two tabs (Manufacturers/Suppliers); fix doubled `x-data`; drop "Is Manufacturer" |
+
