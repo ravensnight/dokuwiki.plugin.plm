@@ -18,6 +18,10 @@
 > 2026-12-04 (see §12.3). Task 4 (editable name/category in the documents table) implemented
 > 2026-12-04 (see §12.4). **All four tasks implemented, verified and accepted 2026-12-04 —
 > Round 3 closed.**
+>
+> **Round 4 (§13): noted 2026-12-04, open.** Two Master-Data enhancements: tab-ify the masterdata
+> section (§13.1) and enable full editing on all masterdata tables (§13.2 — status, companyTypes,
+> categories). Not yet implemented.
 
 ---
 
@@ -773,4 +777,76 @@ working (see §10.3 #2). **All four tasks implemented and accepted 2026-12-04** 
     `status` = editable+choice). No `ItemContainer.html` / SCSS changes — the editor reuses the
     existing `.editor-area`/`.form-field` markup and the `ItemContainer` default fields loop.
   - **No schema change** — `plm_documents.file_name` (v3) and `category_id` (v4) already exist.
+
+---
+
+## 13. Round-4 TODOs (noted 2026-12-04 — not yet implemented)
+
+Two enhancement requests for the **Master Data** view (`res/html/masterdata.html` +
+`res/js/plm/Masterdata.js`). Round 3 is closed; these are the next tasks.
+
+### 13.1 Task 1 — Tab-ify the masterdata section
+
+- **Requirement:** the Master Data page currently renders all four tables in a **vertical
+  sequence** (`categories`, `status`, `companyTypes`, `documentCategories`, each in a
+  `<section x-if>`). Instead, show **one table per tab / sub-page**, the same way the Revision
+  view shows **Children / Documents** and the Part view shows **Revisions / Sourcing**.
+- **Mechanism (mirror the existing `revision.html` / `parts.html` pattern):**
+  - `Masterdata` gains `this.tab = 'categories'` (constructor) + `setTab(tab)` (sets `this.tab`).
+  - `masterdata.html` adds a `<nav class="navigation">` with one button per table
+    (`:class="{ 'selected': tab == '…' }" @click="setTab('…')"` — **Categories**, **Status**,
+    **Company Types**, **Document Categories**), and each table moves into its own
+    `<div x-show="tab == '…'" class="tabcontent">`. The existing `.navigation`/`.selected`/
+    `.tabcontent` styling already exists (used by `parts.html`/`revision.html`), so **no SCSS
+    change** is expected.
+  - Keep the per-table containers as Alpine providers exactly as today (`x-data="categories"` etc.);
+    only the wrapping changes from stacked `<section x-if>` to tabbed `<div x-show>`. All four
+    containers are loaded in `setup()` regardless of tab (the `x-show` just hides/shows — no lazy
+    loading needed at this scale).
+- **Implies:** edit `res/js/plm/Masterdata.js` (tab state + `setTab`) and `res/html/masterdata.html`
+  (tab bar + tabbed content). No backend, schema, or SCSS change.
+
+### 13.2 Task 2 — Full editing for the masterdata tables
+
+- **Requirement:** every masterdata table should support the same edit/create/delete the
+  `documentCategories` table already has. Verified current state (2026-12-04):
+
+  | Table | Container `actions` | Front-end | Backend `create`/`update`/`delete` |
+  |---|---|---|---|
+  | **categories** | `{edit}` + defaults | edit + create, **no delete** | ✅ all exist (`PlmMgrCategories`) |
+  | **status** | `{}` (empty) + defaults | create button only (no edit/delete column) | ❌ **throws** — `PlmMgrStatus` implements only `getData` |
+  | **companyTypes** | `{}` (empty) + defaults | create button only (no edit/delete column) | ❌ **throws** — `PlmMgrCompanyTypes` implements only `getData` |
+  | **documentCategories** | absent → defaults | full CRUD | ✅ all exist (`PlmMgrDocumentCategories`) |
+
+  So the read-only ones are **status** and **companyTypes** (their "Create new item" button is
+  currently visible but **fails** — `PlmMgrBase::create/update/delete` throw `not implemented`),
+  and **categories** is missing **delete** on the front end. `documentCategories` is already done.
+- **Mechanism:**
+  - **Front end (`Masterdata.js`):** give each container the **default edit+delete** action set.
+    The simplest way is to **omit the `actions` key** (the `ItemContainer` constructor injects the
+    default edit+delete, exactly as `documentCategories` does) — so drop the `actions: {}` /
+    `actions: {edit}` overrides on `status`, `companyTypes`, and `categories`. Keep the
+    `defaults` arg on each so the "Create new item" button works (the create button is gated on
+    `defaultData != null`).
+  - **Backend (`PlmMgrStatus`, `PlmMgrCompanyTypes`):** implement `create()`, `update()`,
+    `delete()` mirroring **`PlmMgrDocumentCategories`** (the reference enum implementation, which
+    also uses `DbEnum` + `transformEnum`). Both tables are plain enums with the same columns
+    (`id`, `name` UNIQUE, `description`, `sortorder`, `active`); reuse the DAOs (`Status`,
+    `CompanyType`) and the shared `PlmMgrBase::transformEnum`.
+  - **`PlmMgrCategories`:** backend already has all three — only the front-end `actions` needs the
+    default set so delete appears.
+- **Open question (decide before implementing):** is **deleting** a status / company type /
+  category that is referenced by parts/products safe? The enum tables are FK targets, so a delete
+  of a referenced row should be rejected (or guarded) — verify the FK/`ON DELETE` behaviour before
+  exposing delete, and prefer a server-side guard over silently orphaning data.
+- **Implies:** `res/js/plm/Masterdata.js` (actions), `src/service/PlmMgrStatus.php` +
+  `src/service/PlmMgrCompanyTypes.php` (new CRUD), `src/persist/Status.php` / `CompanyType.php`
+  (ensure `assign`/`save`/`createNew` support the enum columns — check, likely already present).
+  No schema change; the tables already exist.
+
+### 13.3 Task 1 + Task 2 can land independently
+
+Tab-ifying (13.1) is pure front-end and needs no backend work; enabling editing (13.2) touches
+front end **and** back end. They are independent and can be committed separately — tab first if
+desired, then editing.
 
