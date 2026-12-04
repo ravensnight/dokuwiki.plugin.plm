@@ -46,9 +46,9 @@ abstract class DbEnum extends DbObject {
         return null;
     }
 
-    public static function byName(PlmDB $db, int $name): ?self
+    public static function byName(PlmDB $db, string $name): ?self
     {
-        $q = 'SELECT * FROM ' . static::getTableName() . 'WHERE name = :name;';
+        $q = 'SELECT * FROM ' . static::getTableName() . ' WHERE name = :name;';
 
         $result = $db->querySingle($q, ['name' => $name]);
         if ($result) {

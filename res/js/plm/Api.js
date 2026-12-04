@@ -147,13 +147,18 @@ class Api {
      * Uses XHR (not fetch) so that upload progress can be reported.
      * @param {*} file - the File to upload (sent under the field name "file")
      * @param {*} onProgress - optional callback(percent 0..100)
+     * @param {*} category - optional document category id (sent under "category");
+     *                       omitted when null/undefined
      * @returns {Promise<object>} the JSON response
      */
-    upload(file, onProgress = null) {
+    upload(file, onProgress = null, category = null) {
         if (file == null) throw new Error("Cannot upload NULL file");
 
         const fd = new FormData();
         fd.append('file', file);
+        if (category != null) {
+            fd.append('category', category);
+        }
 
         return new Promise((resolve, reject) => {
             const xhr = new XMLHttpRequest();

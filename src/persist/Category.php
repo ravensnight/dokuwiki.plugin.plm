@@ -48,7 +48,7 @@ class Category extends DbObject
         return $obj ? $obj->name : 'N/A';
     }
 
-    public static function byName(PlmDB $db, int $name): ?self
+    public static function byName(PlmDB $db, string $name): ?self
     {
         $q = 'SELECT * FROM plm_categories WHERE name = :name;';
 

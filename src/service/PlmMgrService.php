@@ -62,6 +62,10 @@ class PlmMgrService {
                     $this->registry[$name] = new PlmMgrDocuments();
                     break;
 
+                case 'documentcategories':
+                    $this->registry[$name] = new PlmMgrDocumentCategories();
+                    break;
+
                 case 'bom':
                     $this->registry[$name] = new PlmMgrBOM();
                     break;

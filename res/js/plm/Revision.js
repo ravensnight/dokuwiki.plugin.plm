@@ -19,13 +19,13 @@ class Revision  {
         this.tab = 'structure'
 
         // Document / upload state
-        this.selectedFiles = [];   // [{ file, name, type, size, status, progress, error }]
+        this.selectedFiles = [];   // [{ file, name, type, size, categoryId, status, progress, error }]
         this.docList = null;       // ItemContainer of server-backed attached documents
+        this.docCategories = [];   // [{id, name, ...}] masterdata document categories
         this.uploading = false;
         this.activeUpload = null;  // { fileName, progress } for the progress bar
         this.uploadError = null;
-        this.dragOver = false;     // file is being dragged over the drop zone
-        this.dragDepth = 0;        // enter/leave depth (see onDragEnter)
+        this.dragCat = {};         // per-category drag highlight { catId: { over, depth } }
     }
 
     async setup() {
@@ -40,6 +40,12 @@ class Revision  {
             this.categories = await api.all();
         }
         this.selectedCategory = -1;
+
+        // Document categories (drop canvases); loaded once.
+        if ((this.docCategories == null) || (this.docCategories.length === 0)) {
+            var api = new Api('content/documentcategories');
+            this.docCategories = await api.all();
+        }
 
 
         // Assign Context to revision... now statusList is loaded.
@@ -286,6 +292,11 @@ class Revision  {
                     "value": (item) => this.getFileTypeName(item.mimeType)
                 },
                 {
+                    "name": "category",
+                    "label": "Category",
+                    "value": (item) => this.escapeHtml(item.categoryName || '—')
+                },
+                {
                     "name": "size",
                     "label": "Size",
                     "value": (item) => this.formatFileSize(item.size)
@@ -352,20 +363,34 @@ class Revision  {
 
     onFileChosen($event) {
         const input = $event.target;
-        this.addFiles(input.files);
+        // Picked files get the default category (the row named "Other").
+        this.addFiles(input.files, this.defaultCategoryId());
 
         // Reset so re-picking the same file re-fires change.
         input.value = '';
     }
 
+    /**
+     * The default category for files that did not land on a specific
+     * drop canvas (i.e. picked via the file chooser). Resolves the row
+     * named "Other"; null when it does not exist (upload then stores no
+     * category).
+     */
+    defaultCategoryId() {
+        if ((this.docCategories == null) || (this.docCategories.length === 0)) return null;
+        const def = this.docCategories.find((c) => (c.name || '') === 'Other');
+        return (def != null) ? def.id : null;
+    }
+
     // Shared path for files arriving from the picker or drag-and-drop.
-    addFiles(fileList) {
+    addFiles(fileList, categoryId = null) {
         for (const file of Array.from(fileList)) {
             this.selectedFiles.push({
                 file: file,
                 name: file.name,
                 type: file.type,
                 size: file.size,
+                categoryId: categoryId,
                 status: 'queued',
                 progress: 0,
                 error: null
@@ -373,32 +398,57 @@ class Revision  {
         }
     }
 
-    onFilesDropped($event) {
-        this.addFiles($event.dataTransfer.files);
-        // The drag finished on the zone — reset the highlight state.
-        this.dragDepth = 0;
-        this.dragOver = false;
+    /**
+     * Display name for a pending file's assigned category id.
+     */
+    categoryName(id) {
+        if (id == null) return '—';
+        const c = (this.docCategories || []).find((e) => (e.id == id));
+        return (c != null) ? c.name : String(id);
     }
 
-    // Drag-over highlight: dragenter/dragleave also fire on child elements,
-    // so a depth counter keeps the highlight stable while inside the zone.
-    onDragEnter($event) {
-        $event.preventDefault();
-        this.dragDepth++;
-        this.dragOver = true;
+    // --- Per-category drop canvas -------------------------------------
+
+    // Drag-over highlight state per category. dragenter/dragleave also fire
+    // on child elements, so a depth counter keeps the highlight stable
+    // while inside a canvas.
+    catDragState(catId) {
+        if (this.dragCat[catId] == null) {
+            this.dragCat[catId] = { over: false, depth: 0 };
+        }
+        return this.dragCat[catId];
+    }
+
+    onCatDragEnter(catId) {
+        const s = this.catDragState(catId);
+        s.depth++;
+        s.over = true;
     }
 
     // Must keep firing while the pointer moves for the drop to stay allowed.
-    onDragOver($event) {
+    onCatDragOver(catId, $event) {
         $event.preventDefault();
+        const s = this.catDragState(catId);
+        s.over = true;
     }
 
-    onDragLeave($event) {
-        $event.preventDefault();
-        this.dragDepth = Math.max(0, this.dragDepth - 1);
-        if (this.dragDepth === 0) {
-            this.dragOver = false;
+    onCatDragLeave(catId) {
+        const s = this.catDragState(catId);
+        s.depth = Math.max(0, s.depth - 1);
+        if (s.depth === 0) {
+            s.over = false;
         }
+    }
+
+    // The canvas receives the drop; the dropped files take this category.
+    onCatDrop(catId, $event) {
+        $event.preventDefault();
+        const files = ($event.dataTransfer != null) ? $event.dataTransfer.files : null;
+        if (files != null) {
+            this.addFiles(files, catId);
+        }
+        // The drag finished on the canvas — reset its highlight state.
+        this.dragCat[catId] = { over: false, depth: 0 };
     }
 
     removeFile(index) {
@@ -428,7 +478,7 @@ class Revision  {
                 await api.upload(entry.file, (p) => {
                     entry.progress = p;
                     if (this.activeUpload) this.activeUpload.progress = p;
-                });
+                }, entry.categoryId);
                 entry.status = 'success';
                 // Drop the just-uploaded file from the drop box.
                 const idx = this.selectedFiles.indexOf(entry);

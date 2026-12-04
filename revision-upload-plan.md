@@ -575,8 +575,7 @@ While verifying the `update0003` migration via a **fresh-install replay** (empty
 ## 12. Round-3 TODOs (noted 2026-12-02 — not yet implemented)
 
 Four enhancement requests captured from the user. Upload area + drag-over highlight are confirmed
-working (see §10.3 #2). Task 1 (§12.1) and Task 2 (§12.2) are implemented; Task 3 and Task 4
-remain open.
+working (see §10.3 #2). Tasks 1–3 (§12.1–12.3) are implemented; Task 4 (§12.4) remains open.
 
 ### 12.1 Task 1 — Friendly upload errors + accept all file types — ✅ IMPLEMENTED (2026-12-03)
 
@@ -651,26 +650,89 @@ remain open.
     `plm/data/documents/17/` dir was empty); the migration is defensive for any deployment that
     has files.
 
-### 12.3 Task 3 — Document categories (new enumeration)
+### 12.3 Task 3 — Document categories (new enumeration) — ✅ IMPLEMENTED (2026-12-04)
 
 - **Requirement:** each document gets a **document category**. Create a dedicated enumeration
   table, mirroring the existing **CompanyType** pattern
   (`src/persist/CompanyType.php` + `DbEnum`, `PlmMgrCompanyTypes` service, masterdata table).
-- **UI:** add a new table to the **masterdata** section of the plmadmin page
+- **UI (masterdata):** add a new table to the **masterdata** section of the plmadmin page
   (entry point: `res/html/masterdata.html` + `Masterdata.js`), with the same CRUD/edit
-  behaviour as the other masterdata tables.
+  behaviour as the other masterdata tables (default edit+delete actions, shared `fieldList`/
+  `defaults`).
 - **Initial values:** `ROHS-Conformity`, `REACH-Conformity`, `CAD Drawing`, `Schematic`,
-  `PCB Drawing`, `Other`.
-- **Assignment:** category is selected **before upload** via a **dropdown** in the upload area
-  (`revision.html` / `Revision.js`); the choice is sent with the upload request and stored on
-  the document row (schema change: new column on `plm_documents` + migration).
-- **Default:** `Other`.
-- **File-type → category mapping:** prepare a mapping that pre-selects the dropdown based on
-  the picked file type (e.g. pdf/dwg-ish → one of the drawing categories); default `Other`
-  whenever no match. Exact mapping to be defined during implementation.
-- **Implies:** new `db/update0004.sql` (enum table + seed rows + `plm_documents` column),
-  new persist/service classes, `PlmMgrService` registry case, `init.php` requires, API route for
-  the enum (mirror `companytypes`), front-end dropdown + mapping in `Revision.js`.
+  `PCB Drawing`, `Other` (seeded in the migration, guarded/idempotent).
+- **Assignment UI — per-category drop canvases (user decision 2026-12-04, replaces the
+  originally planned dropdown + file-type pre-mapping):** the upload area renders **one small
+  drop-canvas per category** (icon + name, name emphasized on hover/drag-over). Dropping files
+  onto a canvas assigns that category. There is **no dropdown and no file-type → category
+  mapping** — the canvas the file is dropped on is the sole category selector.
+- **Default:** `Other`. Files that arrive via the **file picker** (button) get the default
+  `Other` category (server-side fallback: a missing/invalid category id resolves to the
+  `Other` row).
+- **Pending files:** stay in a **single list** (the existing `selectedFiles` table) with a
+  "Category" column showing the assigned category; dropping onto a different canvas only
+  affects newly dropped files.
+- **Schema:** `plm_documents` gains a nullable `category_id` column (FK →
+  `plm_document_categories(id)` ON UPDATE CASCADE ON DELETE SET NULL, so legacy rows and
+  deleted categories degrade to NULL). The category is sent with the upload request as the
+  extra multipart form field **`category`** (alongside `file`). The schema anticipates Task 4
+  (editable name + category in the documents table).
+- **Implies:** new `db/update0004.sql` (enum table + index + guarded seed rows +
+  `plm_documents.category_id`), `src/persist/DocumentCategory.php`, `Document` DAO +
+  `PlmMgrDocuments` (create/transform), `src/service/PlmMgrDocumentCategories.php`
+  (full CRUD, mirrors `PlmMgrCategories`), `case 'documentcategories'` in
+  `PlmMgrService::getSubService()`, `init.php` requires — no `AbstractApi` change (enum CRUD
+  flows through the generic `content/<view>` route). Front-end: category canvases in
+  `revision.html` + `Revision.js` (load categories once, assign on drop, picker → default),
+  `Api.js::upload()` gains the `category` form field, masterdata section for the table,
+  SCSS for the canvases.
+- **Implementation (2026-12-04):**
+  - **Schema (`db/update0004.sql`, `db/latest.version` 3 → 4):** `plm_document_categories`
+    (shape of `plm_company_types`: `id`, `name` UNIQUE, `description`, `sort_order`,
+    `active`) + `idx_plm_document_categories_active_order`; six seed rows inserted via
+    guarded `INSERT … SELECT … WHERE NOT EXISTS` (idempotent per row);
+    `ALTER TABLE plm_documents ADD COLUMN category_id INTEGER` with an inline FK
+    `REFERENCES plm_document_categories(id) ON UPDATE CASCADE ON DELETE SET NULL` and
+    `idx_plm_documents_category`. Verified: full fresh-install replay of
+    `update0001…update0004` on a scratch DB passes (Python port of SQList's
+    `SQLstring2array` splitter), and the migration was applied to the **live**
+    `data/meta/plmdb.sqlite3` (backup first), leaving `dbversion = 4` so the version
+    gate skips cleanly on next load.
+  - **Persistence:** `src/persist/DocumentCategory.php` (extends `DbEnum`, table name
+    only — same shape as `CompanyType`); `Document` DAO gains `?int $categoryId`
+    (assign/createNew/save — both the explicit-column INSERT and UPDATE statements).
+    **Pre-existing bug fixed along the way:** `DbEnum::byName()` had a missing space
+    (`…tableName'WHERE name…`) and an `int` type hint on the name parameter — both
+    corrected (plus the matching `Category::byName()` override signature), since the
+    default-category fallback relies on it.
+  - **Service:** `PlmMgrDocumentCategories` mirrors `PlmMgrCategories` full CRUD
+    (create/update/delete + getData) without the `composite` field; registered in
+    `PlmMgrService::getSubService()` as `case 'documentcategories'` and in `init.php`
+    (persist after `Document.php`, service after `PlmMgrDocuments.php`).
+  - **Upload path:** `PlmMgrDocuments::create()` reads the multipart field `category`
+    (`$_POST['category']`) and resolves it via `resolveCategoryId()`: valid existing id
+    → stored; missing/non-numeric/unknown → the row named `Other`; `Other` missing
+    (degenerate) → NULL. `transform()` now returns `categoryId` + `categoryName`
+    (NULL stays null for legacy rows).
+  - **Front-end:** `Masterdata` gains a `documentCategories` `ItemContainer` on
+    `content/documentcategories` using the **default** actions (null `actions` key →
+    injected edit+delete + "Create new item" button) and the shared enum
+    `fieldList`/`defaults`; `masterdata.html` renders the new section like
+    `companyTypes`. `Revision` loads `docCategories` in `setup()` (like
+    `statusList`), keeps pending files in the single `selectedFiles` list with a
+    per-file `categoryId` (picker → `defaultCategoryId()` = the `Other` row), and
+    renders one small drop canvas per category in `revision.html`
+    (`.cat-canvas-list` / `.cat-canvas`): drop handlers per canvas with a
+    per-category drag-depth counter (`dragCat`), name shown on the canvas +
+    emphasized on hover/drag-over. `Api.upload()` accepts an optional `category`
+    argument (omitted from the FormData when null). The pending-file preview table
+    and the attached-documents table both show a Category column.
+  - **SCSS:** `.cat-canvas-list` / `.cat-canvas` (incl. `.drag-over`) added to
+    `../scss/userall/07-plugin-plm.scss`; `conf/userall.css` rebuilt with the
+    official `synthhead-tools/web/scss-compile.py` (diff = only the new canvas
+    rules; the old `.file-drop-zone` rules were removed with the zone).
+  - **Out of scope:** Task 4 (§12.4, editable name + category in the documents
+    table) — the schema already anticipates it (`category_id` column).
 
 ### 12.4 Task 4 — Editable document name + category in the documents table
 

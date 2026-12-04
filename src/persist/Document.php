@@ -9,6 +9,7 @@ class Document extends DbObject {
     public ?int $size;
     public ?string $uploadedBy;
     public ?string $createdAt;
+    public ?int $categoryId = null;
 
     public function assign(array $fields) {
         $this->revisionId = $fields['revision_id'];
@@ -18,9 +19,10 @@ class Document extends DbObject {
         $this->size = $fields['size'];
         $this->uploadedBy = $fields['uploaded_by'];
         $this->createdAt = $fields['created_at'];
+        $this->categoryId = $fields['category_id'] ?? null;
     }
 
-    public static function createNew(int $revisionId, string $mediaPath, ?string $fileName, ?string $mimeType, int $size, ?string $uploadedBy, string $createdAt): self {
+    public static function createNew(int $revisionId, string $mediaPath, ?string $fileName, ?string $mimeType, int $size, ?string $uploadedBy, string $createdAt, ?int $categoryId = null): self {
         return new self([
             'revision_id' => $revisionId,
             'media_path' => $mediaPath,
@@ -28,7 +30,8 @@ class Document extends DbObject {
             'mime_type' => $mimeType,
             'size' => $size,
             'uploaded_by' => $uploadedBy,
-            'created_at' => $createdAt
+            'created_at' => $createdAt,
+            'category_id' => $categoryId
         ]);
     }
 
@@ -88,8 +91,8 @@ class Document extends DbObject {
      */
     public function save(PlmDB $db): void {
         if (empty($this->pk)) {
-            $q = "INSERT INTO plm_documents (revision_id, media_path, file_name, mime_type, size, uploaded_by, created_at)
-                  VALUES (:revision_id, :media_path, :file_name, :mime_type, :size, :uploaded_by, :created_at)";
+            $q = "INSERT INTO plm_documents (revision_id, media_path, file_name, mime_type, size, uploaded_by, created_at, category_id)
+                  VALUES (:revision_id, :media_path, :file_name, :mime_type, :size, :uploaded_by, :created_at, :category_id)";
             $db->querySingle($q, [
                 'revision_id' => $this->revisionId,
                 'media_path' => $this->mediaPath,
@@ -97,12 +100,13 @@ class Document extends DbObject {
                 'mime_type' => $this->mimeType,
                 'size' => $this->size,
                 'uploaded_by' => $this->uploadedBy,
-                'created_at' => $this->createdAt
+                'created_at' => $this->createdAt,
+                'category_id' => $this->categoryId
             ]);
             $this->pk = $db->lastInsertedId('plm_documents');
         } else {
             $q = "UPDATE plm_documents
-                  SET media_path = :media_path, file_name = :file_name, mime_type = :mime_type, size = :size, uploaded_by = :uploaded_by, created_at = :created_at
+                  SET media_path = :media_path, file_name = :file_name, mime_type = :mime_type, size = :size, uploaded_by = :uploaded_by, created_at = :created_at, category_id = :category_id
                   WHERE id = :id";
             $db->querySingle($q, [
                 'id' => $this->pk,
@@ -111,7 +115,8 @@ class Document extends DbObject {
                 'mime_type' => $this->mimeType,
                 'size' => $this->size,
                 'uploaded_by' => $this->uploadedBy,
-                'created_at' => $this->createdAt
+                'created_at' => $this->createdAt,
+                'category_id' => $this->categoryId
             ]);
         }
     }

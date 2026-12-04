@@ -4,6 +4,7 @@ class Masterdata {
         this.categories = null;
         this.status = null;
         this.companyTypes = null;
+        this.documentCategories = null;
     }
 
     async setup() {
@@ -134,6 +135,21 @@ class Masterdata {
         );
 
         await this.companyTypes.loadItems();
+
+        /** Load document categories */
+        // No 'actions' key: the ItemContainer constructor injects the default
+        // edit+delete actions and (via defaultData) the "Create new item"
+        // button, giving full CRUD without extra wiring.
+        this.documentCategories = new ItemContainer(
+            'content/documentcategories',
+            {
+                'title': "Document Categories",
+                'fields': fieldList
+            },
+            defaults
+        );
+
+        await this.documentCategories.loadItems();
 
     }
 

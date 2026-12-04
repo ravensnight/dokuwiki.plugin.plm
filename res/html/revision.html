@@ -90,80 +90,94 @@
         <div class="upload-section">
             <p class="explanation">
                 <strong>How to upload a document:</strong><br>
-                1. Click the "Choose File" button below to select files from your computer.<br>
-                2. Alternatively, drag and drop files directly into the upload area.<br>
-                3. After selection, click "Upload" to submit the file to the server.<br>
-                4. The file will appear in the document list once uploaded successfully.
+                1. Drag the file(s) onto the category canvas that fits the document, or use
+                &ldquo;Choose File&hellip;&rdquo; for a generic upload (stored under
+                &ldquo;Other&rdquo;).<br>
+                2. The files appear in the list below with their assigned category.<br>
+                3. Click &ldquo;Upload&rdquo; to submit them to the server.
             </p>
 
             <!-- File Input Form -->
             <form enctype="multipart/form-data" class="upload-form" @submit.prevent="uploadFiles($event)">
-                <div class="file-drop-zone"
-                    :class="{ 'drag-over': dragOver }"
-                    @dragover.prevent="onDragOver($event)"
-                    @dragenter.prevent="onDragEnter($event)"
-                    @dragleave.prevent="onDragLeave($event)"
-                    @drop.prevent="onFilesDropped($event)">
-                    <input
-                        type="file"
-                        id="fileInput"
-                        x-ref="fileInput"
-                        @change="onFileChosen($event)"
-                        multiple
-                        class="file-input-hidden"
-                    >
-                    
-                    <div class="file-drop-content">
-                        <button type="button" @click="$refs.fileInput.click()" class="btn-file-choose">
-                            <i class="fa fa-folder-open"></i> Choose File...
-                        </button>
-                        
-                        <!-- File Preview Table -->
-                        <div x-show="selectedFiles.length > 0" class="file-preview-area">
-                            <table class="upload-table">
-                                <thead>
-                                    <tr>
-                                        <th width="180">Name</th>
-                                        <th>Type</th>
-                                        <th>Size</th>
-                                        <th>Status</th>
-                                        <th style="width: 40px"></th>
+                <input
+                    type="file"
+                    id="fileInput"
+                    x-ref="fileInput"
+                    @change="onFileChosen($event)"
+                    multiple
+                    class="file-input-hidden"
+                >
+
+                <!-- Category drop canvases: one per masterdata document category -->
+                <div class="cat-canvas-list">
+                    <template x-for="cat in docCategories" :key="cat.id">
+                        <div
+                            class="cat-canvas"
+                            :class="{ 'drag-over': (dragCat[cat.id] != null) && dragCat[cat.id].over }"
+                            :title="cat.name"
+                            @dragenter.prevent="onCatDragEnter(cat.id)"
+                            @dragover.prevent="onCatDragOver(cat.id, $event)"
+                            @dragleave.prevent="onCatDragLeave(cat.id)"
+                            @drop.prevent="onCatDrop(cat.id, $event)"
+                        >
+                            <i class="fa fa-file cat-canvas-icon"></i>
+                            <span class="cat-canvas-name" x-text="cat.name"></span>
+                        </div>
+                    </template>
+                </div>
+
+                <div class="file-drop-content">
+                    <button type="button" @click="$refs.fileInput.click()" class="btn-file-choose">
+                        <i class="fa fa-folder-open"></i> Choose File&hellip;
+                    </button>
+
+                    <!-- File Preview Table -->
+                    <div x-show="selectedFiles.length > 0" class="file-preview-area">
+                        <table class="upload-table">
+                            <thead>
+                                <tr>
+                                    <th width="180">Name</th>
+                                    <th>Category</th>
+                                    <th>Type</th>
+                                    <th>Size</th>
+                                    <th>Status</th>
+                                    <th style="width: 40px"></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <template x-for="(file, index) in selectedFiles" :key="index">
+                                    <tr class="upload-row">
+                                        <td x-text="file.name"></td>
+                                        <td x-text="categoryName(file.categoryId)"></td>
+                                        <td x-text="getFileTypeName(file.type)"></td>
+                                        <td x-text="formatFileSize(file.size)"></td>
+                                        <td>
+                                            <span x-show="file.status === 'queued'" class="status-badge status-queued">Queued</span>
+                                            <span x-show="file.status === 'uploading'" class="status-badge status-upload"><i class="fa fa-spinner fa-spin"></i> Uploading...</span>
+                                            <span x-show="file.status === 'success'" class="status-badge status-success">Done</span>
+                                            <span x-show="file.status === 'error'" class="status-badge status-error" :title="(file.error || 'Unknown')"><i class="fa fa-exclamation-triangle"></i> Error</span>
+                                        </td>
+                                        <td>
+                                            <button type="button" @click="removeFile(index)" class="btn-remove">
+                                                <i class="fa fa-times"></i>
+                                            </button>
+                                        </td>
                                     </tr>
-                                </thead>
-                                <tbody>
-                                    <template x-for="(file, index) in selectedFiles" :key="index">
-                                        <tr class="upload-row">
-                                            <td x-text="file.name"></td>
-                                            <td x-text="getFileTypeName(file.type)"></td>
-                                            <td x-text="formatFileSize(file.size)"></td>
-                                            <td>
-                                                <span x-show="file.status === 'queued'" class="status-badge status-queued">Queued</span>
-                                                <span x-show="file.status === 'uploading'" class="status-badge status-upload"><i class="fa fa-spinner fa-spin"></i> Uploading...</span>
-                                                <span x-show="file.status === 'success'" class="status-badge status-success">Done</span>
-                                                <span x-show="file.status === 'error'" class="status-badge status-error" :title="(file.error || 'Unknown')"><i class="fa fa-exclamation-triangle"></i> Error</span>
-                                            </td>
-                                            <td>
-                                                <button type="button" @click="removeFile(index)" class="btn-remove">
-                                                    <i class="fa fa-times"></i>
-                                                </button>
-                                            </td>
-                                        </tr>
-                                    </template>
-                                </tbody>
-                            </table>
+                                </template>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <!-- Upload Progress Display -->
+                    <div x-show="activeUpload && activeUpload.progress > 0" class="progress-area">
+                        <div class="progress-bar-container">
+                            <div
+                                :class="{ 'complete': activeUpload.progress === 100 }"
+                                :style="{ width: activeUpload.progress + '%' }"
+                                class="progress-fill"
+                            ></div>
                         </div>
-                        
-                        <!-- Upload Progress Display -->
-                        <div x-show="activeUpload && activeUpload.progress > 0" class="progress-area">
-                            <div class="progress-bar-container">
-                                <div 
-                                    :class="{ 'complete': activeUpload.progress === 100 }" 
-                                    :style="{ width: activeUpload.progress + '%' }"
-                                    class="progress-fill"
-                                ></div>
-                            </div>
-                            <p x-text="`Uploading ${activeUpload.fileName}: ${(activeUpload.progress || 0)}%`"></p>
-                        </div>
+                        <p x-text="`Uploading ${activeUpload.fileName}: ${(activeUpload.progress || 0)}%`"></p>
                     </div>
                 </div>
                 

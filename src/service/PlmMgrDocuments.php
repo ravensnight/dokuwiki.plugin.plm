@@ -93,6 +93,12 @@ class PlmMgrDocuments extends PlmMgrBase {
         $ext = strtolower(pathinfo($originalName, PATHINFO_EXTENSION));
         $mime = $this->safeMime($file['type'] ?? '', $ext);
 
+        // Category chosen by the drop canvas the file was dropped on (sent as
+        // the multipart form field "category"). Resolved to a valid id; a
+        // missing or unknown value degrades to the default category (the row
+        // named "Other"), keeping uploads robust.
+        $categoryId = $this->resolveCategoryId((string) ($_POST['category'] ?? ''));
+
         // Build a safe relative stored path (relative to the media base):
         // <revisionId>/<random-hex>.<ext> — the on-disk extension is restricted
         // to a-z0-9 so unusual file names cannot affect the path structure.
@@ -121,7 +127,8 @@ class PlmMgrDocuments extends PlmMgrBase {
             $mime,
             $size,
             $this->currentUser(),
-            date('c')
+            date('c'),
+            $categoryId
         );
         $doc->save($db);
 
@@ -237,8 +244,44 @@ class PlmMgrDocuments extends PlmMgrBase {
             'size' => $d->size,
             'created' => $d->createdAt,
             'uploadedBy' => $d->uploadedBy,
+            'categoryId' => $d->categoryId,
+            'categoryName' => $this->categoryName($d->categoryId),
             'url' => "/doku.php?plm=/api/v1/documents/{$d->revisionId}/{$d->pk}/download"
         ];
+    }
+
+    /**
+     * Resolve a client-supplied category id (string) to a valid category id.
+     * Falls back to the default category (the row named "Other") when the
+     * value is missing, not a positive integer, or refers to a category that
+     * does not exist — an upload must never fail because of its category.
+     */
+    private function resolveCategoryId(string $value): ?int
+    {
+        $db = PlmDB::get();
+
+        if ($value !== '' && ctype_digit($value) && (int) $value > 0) {
+            $cat = DocumentCategory::byPK($db, (int) $value);
+            if ($cat !== null) {
+                return $cat->pk;
+            }
+        }
+
+        $default = DocumentCategory::byName($db, 'Other');
+        return $default !== null ? $default->pk : null;
+    }
+
+    /**
+     * Display name for a stored category id; NULL stays null (legacy rows
+     * with no category).
+     */
+    private function categoryName(?int $categoryId): ?string
+    {
+        if ($categoryId === null) {
+            return null;
+        }
+        $cat = DocumentCategory::byPK(PlmDB::get(), $categoryId);
+        return $cat !== null ? $cat->name : null;
     }
 
     /**
