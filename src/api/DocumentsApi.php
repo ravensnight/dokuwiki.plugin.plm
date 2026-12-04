@@ -6,6 +6,7 @@ class DocumentsApi extends AbstractApi {
      * Routes:
      *   GET    documents/<revisionId>                 -> list (reader)
      *   POST   documents/<revisionId>                 -> upload (author)
+     *   PUT    documents/<revisionId>/<docId>         -> update name/category (author)
      *   DELETE documents/<revisionId>/<docId>         -> delete (author)
      *   GET    documents/<revisionId>/<docId>/download-> download (reader)
      */
@@ -54,6 +55,33 @@ class DocumentsApi extends AbstractApi {
 
         // This path does NOT read php://input (JSON); the file arrives as multipart.
         $data = PlmMgrService::get()->create('documents', ['revisionId' => $revisionId]);
+        $this->out->write(json_encode($data));
+    }
+
+    #[Override]
+    protected function handleUpdate(array $nodePath, array $params): void
+    {
+        $this->requireRole('author');
+
+        // put/<revisionId>/<docId>
+        if (count($nodePath) !== 2) {
+            $this->terminate(404, 'Invalid documents API path: ' . implode('/', $nodePath));
+            return;
+        }
+
+        $revisionId = $this->positiveInt($nodePath[0], 'revisionId');
+        $docId = $this->positiveInt($nodePath[1], 'docId');
+
+        // JSON payload (e.g. { "fileName": ..., "categoryId": ... }).
+        $json = file_get_contents('php://input');
+        $inputData = json_decode($json, true);
+        if (!is_array($inputData)) {
+            $this->terminate(400, 'Invalid data sent.');
+            return;
+        }
+
+        $inputData['id'] = $docId;
+        $data = PlmMgrService::get()->update('documents', $inputData, null);
         $this->out->write(json_encode($data));
     }
 

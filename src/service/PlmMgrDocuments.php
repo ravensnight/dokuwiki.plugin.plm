@@ -136,6 +136,48 @@ class PlmMgrDocuments extends PlmMgrBase {
     }
 
     /**
+     * Update the editable fields of a stored document: the display name
+     * (file_name) and the category (category_id). Both are optional; a field
+     * absent from the payload is left untouched, so an edit that only renames
+     * a document does not disturb its category (and vice versa). The category
+     * is resolved with the same rules as on upload so an unknown value degrades
+     * to the default category rather than failing the edit.
+     */
+    #[Override]
+    public function update(array $inputData, ?array $attrNames): array
+    {
+        $id = $inputData['id'] ?? null;
+        if ($id === null) {
+            throw new Exception('Document id is required.');
+        }
+        $id = (int) $id;
+
+        $db = PlmDB::get();
+        $doc = Document::byPK($db, $id);
+        if ($doc === null) {
+            throw new Exception('Document not found: ' . $id);
+        }
+
+        // Display name (free text). Only applied when a non-empty value is
+        // supplied, so a blank form field never wipes the stored name.
+        $name = $inputData['fileName'] ?? null;
+        if ($name !== null && trim((string) $name) !== '') {
+            $doc->fileName = trim((string) $name);
+        }
+
+        // Category id. Only applied when a value is supplied; a null/empty
+        // selection leaves the current category untouched (so legacy rows with
+        // no category stay uncategorised until the user explicitly picks one).
+        $categoryId = $inputData['categoryId'] ?? null;
+        if ($categoryId !== null && (string) $categoryId !== '') {
+            $doc->categoryId = $this->resolveCategoryId((string) $categoryId);
+        }
+
+        $doc->save($db);
+        return $this->transform($doc);
+    }
+
+    /**
      * Remove a document: DB row + stored file.
      */
     #[Override]

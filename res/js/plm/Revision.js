@@ -260,6 +260,10 @@ class Revision  {
         return new ItemContainer(`documents/${this.revision.id}`, {
             "title": null, // heading is rendered by the fragment
             "actions": {
+                "edit": {
+                    'icon': 'fa fa-pencil-square-o',
+                    'callback': (item) => this.editDocument(item)
+                },
                 "delete": {
                     'icon': 'fa fa-trash-o',
                     'callback': (item) => this.deleteDocument(item)
@@ -279,6 +283,10 @@ class Revision  {
                 {
                     "name": "fileName",
                     "label": "File name",
+                    // Editable in the editor (free text). The table cell keeps the
+                    // download link + type icon via "html" (html only affects the
+                    // table; the editor renders a text input bound to fileName).
+                    "editable": true,
                     "html": (item) => {
                         const icon = this.documentIcon(item);
                         const url = this.getDocumentUrl(item);
@@ -292,9 +300,15 @@ class Revision  {
                     "value": (item) => this.getFileTypeName(item.mimeType)
                 },
                 {
-                    "name": "category",
+                    "name": "categoryId",
                     "label": "Category",
-                    "value": (item) => this.escapeHtml(item.categoryName || '—')
+                    // Editable dropdown in the editor, bound to the real categoryId
+                    // data field so the PUT sends an integer id. The table cell
+                    // shows the display name (html takes priority over the choice
+                    // lookup, so a legacy uncategorised row renders as "—").
+                    "editable": true,
+                    "choice": this.docCategories,
+                    "html": (item) => this.escapeHtml(item.categoryName || '—')
                 },
                 {
                     "name": "size",
@@ -323,6 +337,17 @@ class Revision  {
         if (this.isDocumentDoc(doc)) return '<i class="fa fa-file-word doc-icon doc-icon-doc"></i>';
         if (this.isDocumentXls(doc)) return '<i class="fa fa-file-excel doc-icon doc-icon-xls"></i>';
         return '<i class="fa fa-file doc-icon doc-icon-generic"></i>';
+    }
+
+    /**
+     * Open the editor for a stored document's editable fields (name + category).
+     * Delegates to the container's doEdit (sets editing + returns the item) so
+     * the editor is shown; saving it issues the PUT handled by
+     * DocumentsApi::handleUpdate.
+     */
+    async editDocument(doc) {
+        if ((this.revision == null) || (doc == null)) return null;
+        return await this.docList.doEdit(doc);
     }
 
     async deleteDocument(doc) {

@@ -14,8 +14,9 @@
 > fixed 2026-12-02 — see §11.5.
 > **Round 3 (§12): four enhancement TODOs noted 2026-12-02.** Task 2 (move storage to
 > `data/media/plm`) implemented 2026-12-03 (see §12.2). Task 1 (friendly errors + accept all
-> file types) implemented 2026-12-03 (see §12.1). Remaining: Task 3 (document categories),
-> Task 4 (editable name/category in the documents table).
+> file types) implemented 2026-12-03 (see §12.1). Task 3 (document categories) implemented
+> 2026-12-04 (see §12.3). Task 4 (editable name/category in the documents table) implemented
+> 2026-12-04 (see §12.4). **All four tasks complete.**
 
 ---
 
@@ -572,10 +573,11 @@ While verifying the `update0003` migration via a **fresh-install replay** (empty
 
 ---
 
-## 12. Round-3 TODOs (noted 2026-12-02 — not yet implemented)
+## 12. Round-3 enhancements (noted 2026-12-02)
 
 Four enhancement requests captured from the user. Upload area + drag-over highlight are confirmed
-working (see §10.3 #2). Tasks 1–3 (§12.1–12.3) are implemented; Task 4 (§12.4) remains open.
+working (see §10.3 #2). **All four tasks are now implemented** (Tasks 1–3: §12.1–12.3;
+Task 4, §12.4, implemented 2026-12-04).
 
 ### 12.1 Task 1 — Friendly upload errors + accept all file types — ✅ IMPLEMENTED (2026-12-03)
 
@@ -731,10 +733,10 @@ working (see §10.3 #2). Tasks 1–3 (§12.1–12.3) are implemented; Task 4 (§
     `../scss/userall/07-plugin-plm.scss`; `conf/userall.css` rebuilt with the
     official `synthhead-tools/web/scss-compile.py` (diff = only the new canvas
     rules; the old `.file-drop-zone` rules were removed with the zone).
-  - **Out of scope:** Task 4 (§12.4, editable name + category in the documents
-    table) — the schema already anticipates it (`category_id` column).
+  - **Task 4 (§12.4)** — editable name + category in the documents table — implemented
+    2026-12-04 (see §12.4). The schema already anticipated it (`category_id` column).
 
-### 12.4 Task 4 — Editable document name + category in the documents table
+### 12.4 Task 4 — Editable document name + category in the documents table — ✅ IMPLEMENTED (2026-12-04)
 
 - **Requirement:** **Document Name** and **Document Category** shall be editable in the
   "Uploaded documents" table (`revision.html` `docList` container).
@@ -746,4 +748,28 @@ working (see §10.3 #2). Tasks 1–3 (§12.1–12.3) are implemented; Task 4 (§
   `category` column from Task 3), a `PUT`-style route in `DocumentsApi`, and `buildDocumentList()`
   must switch from the delete-only `actions` object to one that includes edit (with an editor
   for name + category) while keeping delete.
+- **Implementation (2026-12-04):**
+  - **Service:** `PlmMgrDocuments::update($inputData, $attrNames)` (mirrors
+    `PlmMgrDocumentCategories::update`). Looks the document up by `id`, then applies each
+    field **only when present** so a partial edit never wipes the other field: `fileName`
+    (free text) is applied when a non-blank value is supplied; `categoryId` is applied when a
+    value is supplied and resolved via the existing `resolveCategoryId()` (same fallback rules
+    as upload — an unknown/blank category degrades to the default `Other` row rather than
+    failing). Returns `transform($doc)` so the response shape is unchanged.
+  - **API:** `DocumentsApi::handleUpdate()` — `PUT documents/<revisionId>/<docId>`, role
+    `author`; validates both path ints, reads the JSON payload from `php://input`, sets
+    `id`, and calls `PlmMgrService::update('documents', …)`. (The base `AbstractApi::handle()`
+    already dispatches `put → handleUpdate()`; only the override was missing.)
+  - **Front-end:** `buildDocumentList()` in `Revision.js` — `actions` now has **edit** (icon
+    `fa fa-pencil-square-o`, callback `editDocument` delegating to `this.docList.doEdit(item)`
+    exactly as `Masterdata.editCategory` does) **and** delete. The `fileName` field is
+    `editable: true` (keeps its download-link `html` for the table; the editor renders a text
+    input bound to `fileName`); the former `category` display field is renamed `categoryId`
+    (so the editor binds to the real data field and the PUT sends an integer id) and carries
+    `editable: true` + `choice: this.docCategories` + an `html` showing the display name
+    (so the table is unchanged and a legacy row with `categoryId` null renders `—` instead of
+    crashing the choice lookup). Pattern mirrors `Parts.js` (`revisionTag` = editable+html;
+    `status` = editable+choice). No `ItemContainer.html` / SCSS changes — the editor reuses the
+    existing `.editor-area`/`.form-field` markup and the `ItemContainer` default fields loop.
+  - **No schema change** — `plm_documents.file_name` (v3) and `category_id` (v4) already exist.
 
