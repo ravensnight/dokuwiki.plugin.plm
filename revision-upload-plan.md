@@ -16,7 +16,8 @@
 > `data/media/plm`) implemented 2026-12-03 (see §12.2). Task 1 (friendly errors + accept all
 > file types) implemented 2026-12-03 (see §12.1). Task 3 (document categories) implemented
 > 2026-12-04 (see §12.3). Task 4 (editable name/category in the documents table) implemented
-> 2026-12-04 (see §12.4). **All four tasks complete.**
+> 2026-12-04 (see §12.4). **All four tasks implemented, verified and accepted 2026-12-04 —
+> Round 3 closed.**
 
 ---
 
@@ -414,7 +415,7 @@ this.documents = await this.loadDocuments();
 | 6 | `res/js/plm/Api.js` → `upload()` + `downloadUrl()` | ✅ done |
 | 7 | `res/js/plm/Revision.js` → document state + handlers | ✅ done |
 | 8 | `res/html/revision.html` → rewired to `control.*` | ✅ done |
-| 9 | Verification (§7 checklist) | 🔄 in progress — user is testing |
+| 9 | Verification (§7 checklist) | ✅ done — user tested through all rounds; accepted 2026-12-04 |
 
 All PHP files pass `php -l`; JS passes `node --check`. Committed 2026-12-02 (`e15778c`, Round-2
 code; `9e3f167`, the §11.5 migration fix). Not pushed.
@@ -573,11 +574,11 @@ While verifying the `update0003` migration via a **fresh-install replay** (empty
 
 ---
 
-## 12. Round-3 enhancements (noted 2026-12-02)
+## 12. Round-3 enhancements (noted 2026-12-02 — closed 2026-12-04)
 
 Four enhancement requests captured from the user. Upload area + drag-over highlight are confirmed
-working (see §10.3 #2). **All four tasks are now implemented** (Tasks 1–3: §12.1–12.3;
-Task 4, §12.4, implemented 2026-12-04).
+working (see §10.3 #2). **All four tasks implemented and accepted 2026-12-04** (Tasks 1–3:
+§12.1–12.3; Task 4, §12.4). Round 3 is **closed**.
 
 ### 12.1 Task 1 — Friendly upload errors + accept all file types — ✅ IMPLEMENTED (2026-12-03)
 
