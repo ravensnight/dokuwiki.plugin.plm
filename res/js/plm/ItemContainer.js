@@ -85,13 +85,32 @@ class ItemContainer extends PageFragment {
         if (field['html'] != null) {
             var fnHtml = field['html'];
             return fnHtml(item);
-        } else {
-            return await this.fieldValue(item, field);
         }
+
+        const value = await this.fieldValue(item, field);
+        if (value == null) return '';
+
+        // Retired enum values (Activity Status = No) are rendered struck
+        // through in tables:
+        // - in the enum table itself: the row's own name,
+        // - in tables referencing an enum: the resolved choice name.
+        // (In the editor dropdown the same rows are shown disabled with an
+        // "(inactive)" suffix, since native <option> elements cannot carry
+        // text-decoration.)
+        let inactive = false;
+        if (field['choice'] != null) {
+            const raw = item[field.name];
+            const entry = field['choice'].find(e => e.id == raw);
+            inactive = (entry != null) && (entry.active === 0);
+        } else if ((field.name == 'name') && (item.active === 0)) {
+            inactive = true;
+        }
+
+        return inactive ? `<s>${value}</s>` : value;
     }
 
     /**
-     * Provide the field value for edting and table (if no html is specified)
+     * Provide the field value for editing and table (if no html is specified)
      * @param {*} item 
      * @param {*} field 
      * @returns 

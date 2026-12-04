@@ -13,6 +13,12 @@ class Companies {
 
         const companyTypes = await types.json();
 
+        // The first *active* entry, used as the default type for a new company.
+        // Retired (active=0) types must not be pre-selected (matches the
+        // dropdown, which only offers active types).
+        const activeTypes = companyTypes.filter(e => (e.active === undefined) ? true : e.active);
+        const defaultTypeId = activeTypes.length ? activeTypes[0].id : null;
+
         this.companies = new ItemContainer(
             'content/companies',
             {
@@ -47,7 +53,7 @@ class Companies {
                 "id" : null,
                 "name" : '',
                 "description" : '',
-                "typeId": companyTypes[0].id
+                "typeId": defaultTypeId
             }
         );
 

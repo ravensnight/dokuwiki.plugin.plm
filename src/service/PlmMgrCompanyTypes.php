@@ -64,7 +64,10 @@ class PlmMgrCompanyTypes extends PlmMgrBase {
         }
 
         if (isset($inputData['active'])) {
-            $type->active = ($inputData['active'] === 1);
+            // Loose == 1: the editor sends the select value as a string
+            // (Alpine x-model yields "1"/"0"), so a strict === 1 would never
+            // match "1" and re-activating a row would silently not stick.
+            $type->active = ($inputData['active'] == 1);
         }
 
         if (isset($inputData['sortorder'])) {

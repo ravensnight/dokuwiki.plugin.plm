@@ -20,8 +20,12 @@
 > Round 3 closed.**
 >
 > **Round 4 (§13): implemented 2026-12-04.** Two Master-Data enhancements: tab-ify the masterdata
-> section (§13.1) and enable full editing on all masterdata tables (§13.2 — status, companyTypes,
-> categories). Both implemented 2026-12-04; pending user verification.
+> section (§13.1) and enable create/edit on all masterdata tables (§13.2 — status, companyTypes,
+> categories). **Requirement changed mid-implementation to "retire, don't delete":** no delete
+> action in the UI; rows are retired via the existing `active` (Activity Status) flag, which blocks
+> them from dropdowns and renders them struck through. A follow-up bug fix on the same day made
+> re-activation work (the enum `update()` methods compared the string select value strictly). Both
+> implemented 2026-12-04; pending user verification.
 
 ---
 
@@ -817,8 +821,12 @@ user verification).
 
 ### 13.2 Task 2 — Full editing for the masterdata tables — ✅ IMPLEMENTED (2026-12-04)
 
-- **Requirement:** every masterdata table should support the same edit/create/delete the
-  `documentCategories` table already has. Verified current state (2026-12-04):
+- **Requirement:** every masterdata table should support create + edit. **Requirement change
+  mid-implementation:** no real deletion. Enum rows are **retired** by toggling their Activity
+  Status to No (`active = 0`) rather than hard-deleted — this keeps existing references intact
+  and removes the value from "choose a value" dropdowns. Retired values are surfaced (not hidden):
+  struck through in tables, and disabled + labelled `(inactive)` in dropdowns. Verified current
+  state (2026-12-04, before the change):
 
   | Table | Container `actions` | Front-end | Backend `create`/`update`/`delete` |
   |---|---|---|---|
@@ -830,7 +838,7 @@ user verification).
   So the read-only ones are **status** and **companyTypes** (their "Create new item" button is
   currently visible but **fails** — `PlmMgrBase::create/update/delete` throw `not implemented`),
   and **categories** is missing **delete** on the front end. `documentCategories` is already done.
-- **Mechanism:**
+- **Mechanism (original spec, superseded by the retire-don't-delete change):**
   - **Front end (`Masterdata.js`):** give each container the **default edit+delete** action set.
     The simplest way is to **omit the `actions` key** (the `ItemContainer` constructor injects the
     default edit+delete, exactly as `documentCategories` does) — so drop the `actions: {}` /
@@ -877,6 +885,46 @@ user verification).
     removed.
   - Verified the live schema (`plm_status`, `plm_company_types`): columns `id`, `name`,
     `description`, `sort_order`, `active` — matches the SQL the `DbEnum` base writes.
+
+- **Requirement change — retire, don't delete (2026-12-04):**
+  - **No delete in the UI:** all four masterdata containers in `Masterdata.js` now declare an
+    **explicit `actions: { edit }`** (a shared `editEnum(container, item)` helper delegates to the
+    container's `doEdit`, mirroring `Revision.js`'s `editDocument`). Omitting the key would
+    re-inject the default edit+delete, so edit must be provided explicitly. The "Create new item"
+    button still comes from `defaults`. Backend `delete()` methods remain in place but are no
+    longer reachable from the UI.
+  - **Retirement flag is the existing `active` column** (Activity Status Yes/No, already exposed
+    in the editor). No schema or backend change for the invalidation itself.
+  - **Dropdowns (`res/html/ItemContainer.html`):** the editor `<select>` now renders **all**
+    entries (retired ones stay visible) but marks inactive ones `:disabled="c.active === 0"` with
+    an `"(inactive)"` label suffix — native `<option>` elements cannot carry text-decoration, so
+    disabling + labelling is the visible way to show a value is disabled. Static yes/no option
+    lists have no `active` property and are untouched.
+  - **Tables (`res/js/plm/ItemContainer.js`):** `fieldHtml()` wraps the cell in `<s>…</s>` when
+    the cell's `choice` list maps its value to an entry with `active === 0` (reference columns:
+    Category/Status/Type in parts, revisions, companies), or when it is the enum table's own
+    `name` cell and the row's `active === 0`. Editor inputs use `fieldValue` directly, so a
+    retired row's name is still editable. The display path keeps the full choice list, so
+    already-assigned values still resolve their name (also relied on by `BomControl` name lookups).
+    Verified: `active` is exposed **only** by the enum transforms (`transformEnum` and
+    `PlmMgrCategories::getCategoryData`), so the `field.name == 'name'` branch can never misfire
+    on parts/products/companies.
+  - **New-item defaults pick the first *active* entry:** a new part's default category/status and
+    a new company's default type now resolve to the first active entry (a `firstActiveId` helper
+    in `Parts.js`, a local filter in `Companies.js`) instead of `list[0]`, which could be a
+    retired value.
+  - **Known edge case (left as-is by decision):** the Revision "Documents" tab's Category column
+    renders its name via a custom `html` cell, which bypasses the generic strikethrough — a
+    retired document category shows as plain text there.
+- **Bug fix (2026-12-04) — could not re-activate a retired row:** the four enum `update()`
+  methods compared the submitted `active` (and Categories' `composite`) value **strictly**
+  (`=== 1`). The editor sends `<select>` values as **strings** (Alpine `x-model` yields `"1"`/
+  `"0"`), and in PHP `"1" === 1` is `false`, so re-activating never persisted while
+  "deactivating" only appeared to work because `false` was already the stored value. The same
+  loose `== 1` comparison the `create()` methods already used is now applied in all four
+  `update()` methods (`PlmMgrCategories`, `PlmMgrStatus`, `PlmMgrCompanyTypes`,
+  `PlmMgrDocumentCategories`). FK choice fields (`categoryId`/`statusId`/`typeId`) are assigned
+  to int columns and coerced by PDO, so they were unaffected.
 
 ### 13.3 Task 1 + Task 2 can land independently
 

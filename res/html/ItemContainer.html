@@ -75,7 +75,7 @@
                         <template x-if="f.editable && f.choice">
                             <select :id="`editor-${f.name}`" x-model="current[f.name]">
                                 <template x-for="c in f.choice" :key="c.id">
-                                    <option :value="c.id" x-text="c.name"></option>
+                                    <option :value="c.id" :disabled="c.active === 0" x-text="c.active === 0 ? `${c.name} (inactive)` : c.name"></option>
                                 </template>
                             </select>
                         </template>

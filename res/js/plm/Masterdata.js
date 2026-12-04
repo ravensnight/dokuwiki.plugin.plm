@@ -12,6 +12,19 @@ class Masterdata {
         this.tab = tab;
     }
 
+    /**
+     * Edit action for the masterdata enum tables. Delegates to the owning
+     * container's doEdit (which opens the editor). Defined generically and
+     * bound to a specific container in each table's `actions.edit` callback,
+     * so all four tables share one code path. There is intentionally **no
+     * delete action**: enum rows are retired by toggling their Activity Status
+     * to No (active=0) rather than hard-deleted, which keeps existing
+     * references intact and removes the value from dropdowns.
+     */
+    editEnum(container, item) {
+        return container.doEdit(item);
+    }
+
     async setup() {
 
         const yesNo = [
@@ -24,6 +37,12 @@ class Masterdata {
             'content/categories',
             {
                 'title' : "Category",
+                'actions': {
+                    'edit': {
+                        'icon': 'fa fa-pencil-square-o',
+                        'callback': (item) => this.editEnum(this.categories, item)
+                    }
+                },
                 'fields' : [
                     {
                         'name': 'id',
@@ -114,6 +133,12 @@ class Masterdata {
             'content/status',
             {
                 'title': "Status",
+                'actions': {
+                    'edit': {
+                        'icon': 'fa fa-pencil-square-o',
+                        'callback': (item) => this.editEnum(this.status, item)
+                    }
+                },
                 'fields': fieldList
             },
             defaults
@@ -126,6 +151,12 @@ class Masterdata {
             'content/companytypes',
             {
                 'title': "Company Type",
+                'actions': {
+                    'edit': {
+                        'icon': 'fa fa-pencil-square-o',
+                        'callback': (item) => this.editEnum(this.companyTypes, item)
+                    }
+                },
                 'fields': fieldList
             },
             defaults
@@ -134,13 +165,20 @@ class Masterdata {
         await this.companyTypes.loadItems();
 
         /** Load document categories */
-        // No 'actions' key: the ItemContainer constructor injects the default
-        // edit+delete actions and (via defaultData) the "Create new item"
-        // button, giving full CRUD without extra wiring.
+        // Explicit edit-only `actions` (no delete): enum rows are retired via
+        // their Activity Status toggle, not hard-deleted. The "Create new item"
+        // button comes from defaultData, giving full create/edit without a
+        // delete action.
         this.documentCategories = new ItemContainer(
             'content/documentcategories',
             {
                 'title': "Document Categories",
+                'actions': {
+                    'edit': {
+                        'icon': 'fa fa-pencil-square-o',
+                        'callback': (item) => this.editEnum(this.documentCategories, item)
+                    }
+                },
                 'fields': fieldList
             },
             defaults

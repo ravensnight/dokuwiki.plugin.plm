@@ -68,7 +68,7 @@ class Parts {
                 "id" : null,
                 "ipn" : '',
                 "description" : '',
-                "categoryId": this.categories[0].id
+                "categoryId": this.firstActiveId(this.categories)
             }
         )
 
@@ -77,6 +77,16 @@ class Parts {
         } else {
             await this.parts.loadItems(true);
         }
+    }
+
+    /**
+     * The id of the first *active* entry in a choice list, for use as the
+     * default value of a new item. Retired (active=0) enum values must not be
+     * pre-selected, matching what the editor dropdown offers.
+     */
+    firstActiveId(list) {
+        const active = (list || []).filter(e => (e.active === undefined) ? true : e.active);
+        return active.length ? active[0].id : null;
     }
 
     doFilter(part) {        
@@ -110,7 +120,7 @@ class Parts {
             "id" : null,
             "revisionTag" : '',
             "reference" : '',
-            "statusId": this.statusList[0].id,
+            "statusId": this.firstActiveId(this.statusList),
             "partId" : part.id
         };
 
