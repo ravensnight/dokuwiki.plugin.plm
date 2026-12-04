@@ -5,6 +5,11 @@ class Masterdata {
         this.status = null;
         this.companyTypes = null;
         this.documentCategories = null;
+        this.tab = 'categories';
+    }
+
+    async setTab(tab) {
+        this.tab = tab;
     }
 
     async setup() {
@@ -19,12 +24,6 @@ class Masterdata {
             'content/categories',
             {
                 'title' : "Category",
-                'actions': { 
-                    'edit' : {
-                        'icon': 'fa fa-pencil-square-o',
-                        'callback': (item) => this.editCategory(item)
-                    } 
-                },
                 'fields' : [
                     {
                         'name': 'id',
@@ -115,7 +114,6 @@ class Masterdata {
             'content/status',
             {
                 'title': "Status",
-                'actions': {},
                 'fields': fieldList
             },
             defaults
@@ -128,7 +126,6 @@ class Masterdata {
             'content/companytypes',
             {
                 'title': "Company Type",
-                'actions': {},
                 'fields': fieldList
             },
             defaults
@@ -151,9 +148,5 @@ class Masterdata {
 
         await this.documentCategories.loadItems();
 
-    }
-
-    async editCategory(item) {
-        return await this.categories.doEdit(item);
     }
 }

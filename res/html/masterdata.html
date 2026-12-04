@@ -1,20 +1,35 @@
 <div class="plm-module">
     <h2>Master Data Management</h2>
 
+    <nav class="navigation">
+        <button :class="{ 'selected': tab == 'categories' }" @click="setTab('categories')">Categories</button>
+        <button :class="{ 'selected': tab == 'status' }" @click="setTab('status')">Status</button>
+        <button :class="{ 'selected': tab == 'companyTypes' }" @click="setTab('companyTypes')">Company Types</button>
+        <button :class="{ 'selected': tab == 'documentCategories' }" @click="setTab('documentCategories')">Document Categories</button>
+    </nav>
+
     <template x-if="categories">
-        <section x-data="categories" x-html="html()"></section>
+        <div x-show="tab == 'categories'" class="tabcontent">
+            <section x-data="categories" x-html="html()"></section>
+        </div>
     </template>
 
     <template x-if="status">
-        <section x-data="status" x-html="html()"></section>
+        <div x-show="tab == 'status'" class="tabcontent">
+            <section x-data="status" x-html="html()"></section>
+        </div>
     </template>
 
     <template x-if="companyTypes">
-        <section x-data="companyTypes" x-html="html()"></section>
+        <div x-show="tab == 'companyTypes'" class="tabcontent">
+            <section x-data="companyTypes" x-html="html()"></section>
+        </div>
     </template>
 
     <template x-if="documentCategories">
-        <section x-data="documentCategories" x-html="html()"></section>
+        <div x-show="tab == 'documentCategories'" class="tabcontent">
+            <section x-data="documentCategories" x-html="html()"></section>
+        </div>
     </template>
 
 </div>

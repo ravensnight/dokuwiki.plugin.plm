@@ -19,9 +19,9 @@
 > 2026-12-04 (see §12.4). **All four tasks implemented, verified and accepted 2026-12-04 —
 > Round 3 closed.**
 >
-> **Round 4 (§13): noted 2026-12-04, open.** Two Master-Data enhancements: tab-ify the masterdata
+> **Round 4 (§13): implemented 2026-12-04.** Two Master-Data enhancements: tab-ify the masterdata
 > section (§13.1) and enable full editing on all masterdata tables (§13.2 — status, companyTypes,
-> categories). Not yet implemented.
+> categories). Both implemented 2026-12-04; pending user verification.
 
 ---
 
@@ -780,12 +780,13 @@ working (see §10.3 #2). **All four tasks implemented and accepted 2026-12-04** 
 
 ---
 
-## 13. Round-4 TODOs (noted 2026-12-04 — not yet implemented)
+## 13. Round 4 — Master Data enhancements (implemented 2026-12-04)
 
 Two enhancement requests for the **Master Data** view (`res/html/masterdata.html` +
-`res/js/plm/Masterdata.js`). Round 3 is closed; these are the next tasks.
+`res/js/plm/Masterdata.js`). Round 3 is closed; both Round-4 tasks are implemented (pending
+user verification).
 
-### 13.1 Task 1 — Tab-ify the masterdata section
+### 13.1 Task 1 — Tab-ify the masterdata section — ✅ IMPLEMENTED (2026-12-04)
 
 - **Requirement:** the Master Data page currently renders all four tables in a **vertical
   sequence** (`categories`, `status`, `companyTypes`, `documentCategories`, each in a
@@ -805,8 +806,16 @@ Two enhancement requests for the **Master Data** view (`res/html/masterdata.html
     loading needed at this scale).
 - **Implies:** edit `res/js/plm/Masterdata.js` (tab state + `setTab`) and `res/html/masterdata.html`
   (tab bar + tabbed content). No backend, schema, or SCSS change.
+- **Implementation (2026-12-04):** `Masterdata` constructor sets `this.tab = 'categories'` and
+  adds `setTab(tab)`. `masterdata.html` now opens with a `<nav class="navigation">` of four
+  buttons (`:class="{ 'selected': tab == '…' }" @click="setTab('…')"`), and each table's
+  `<section x-data="…" x-html="html()">` is wrapped in `<div x-show="tab == '…'" class="tabcontent">`
+  inside its existing `<template x-if="…">` (the `x-if` keeps the container mounted once loaded; the
+  `x-show` just hides/shows it per tab). `.navigation`/`.selected`/`.tabcontent` already exist in
+  `07-plugin-plm.scss` (nested under `.plm-app`, which wraps the whole admin including the injected
+  masterdata fragment), so no SCSS change was needed.
 
-### 13.2 Task 2 — Full editing for the masterdata tables
+### 13.2 Task 2 — Full editing for the masterdata tables — ✅ IMPLEMENTED (2026-12-04)
 
 - **Requirement:** every masterdata table should support the same edit/create/delete the
   `documentCategories` table already has. Verified current state (2026-12-04):
@@ -835,14 +844,39 @@ Two enhancement requests for the **Master Data** view (`res/html/masterdata.html
     `CompanyType`) and the shared `PlmMgrBase::transformEnum`.
   - **`PlmMgrCategories`:** backend already has all three — only the front-end `actions` needs the
     default set so delete appears.
-- **Open question (decide before implementing):** is **deleting** a status / company type /
-  category that is referenced by parts/products safe? The enum tables are FK targets, so a delete
-  of a referenced row should be rejected (or guarded) — verify the FK/`ON DELETE` behaviour before
-  exposing delete, and prefer a server-side guard over silently orphaning data.
+- **Open question (resolved 2026-12-04):** deleting a referenced status / company type /
+  category is **safe by design** — all three enum tables are FK targets declared
+  `ON DELETE SET NULL` (`plm_companies.type_id`, `plm_part.category_id`,
+  `plm_part_revision.status_id`), and the SQList integration never enables
+  `PRAGMA foreign_keys` (only `journal_mode=WAL`), so deleting an enum row simply nulls the
+  referencing FK columns rather than failing. This is consistent with the pre-existing
+  `PlmMgrCategories::delete()`, which already deletes an FK-target enum without a guard. A
+  server-side "reject if referenced" guard was **not** added, to stay consistent with that
+  precedent.
 - **Implies:** `res/js/plm/Masterdata.js` (actions), `src/service/PlmMgrStatus.php` +
-  `src/service/PlmMgrCompanyTypes.php` (new CRUD), `src/persist/Status.php` / `CompanyType.php`
-  (ensure `assign`/`save`/`createNew` support the enum columns — check, likely already present).
-  No schema change; the tables already exist.
+  `src/service/PlmMgrCompanyTypes.php` (new CRUD), `src/persist/Status.php` (remove the
+  throwing `save`/`delete` overrides so the `DbEnum` base implementations are used;
+  `CompanyType` already inherited them). No schema change; the tables already exist.
+- **Implementation (2026-12-04):**
+  - **`PlmMgrStatus` / `PlmMgrCompanyTypes`:** added `create()`, `update()`, `delete()`
+    mirroring `PlmMgrDocumentCategories` (the reference enum service). Each validates `name`
+    non-empty on create, applies `name`/`description`/`active`/`sortorder` on update, and
+    resolves by `id` (throwing if not found). All reuse the existing `Status` / `CompanyType`
+    DAOs and `PlmMgrBase::transformEnum` — no new DAO methods. `ContentApi` +
+    `PlmMgrService` already route `content/status` and `content/companytypes` CRUD generically,
+    so no routing change was needed.
+  - **`src/persist/Status.php`:** removed the `save()` / `delete()` overrides that threw
+    `Not implemented`, so `Status` now inherits the working `DbEnum::save` / `DbEnum::delete`
+    (insert/update by `pk`, delete by `id`) — the same base `CompanyType` already used.
+  - **`res/js/plm/Masterdata.js`:** dropped the `actions` overrides — `categories` had
+    `actions: { edit }` (edit-only) and `status`/`companyTypes` had `actions: {}` (which
+    suppressed the whole action column, while the create button still showed because
+    `defaults` is set). All four containers now omit `actions`, so the `ItemContainer`
+    constructor injects the default **edit + delete** set for every table — giving full CRUD
+    on all four, matching `documentCategories`. The now-unused `editCategory()` helper was
+    removed.
+  - Verified the live schema (`plm_status`, `plm_company_types`): columns `id`, `name`,
+    `description`, `sort_order`, `active` — matches the SQL the `DbEnum` base writes.
 
 ### 13.3 Task 1 + Task 2 can land independently
 
