@@ -11,10 +11,12 @@ class BomControl extends Application {
         this.variant = null;
         this.partNode = null;
         this.nodeDetails = null;
+        this.selectedNodeId = null;
         this.detail = { loading: false, manufacturers: null, documents: null };
         this.nodeApi = new Api('content/versions');
         this.categories = null;
         this.statusList = null;
+        this.variantList = null;
         this.adminPage = null;
 
     }
@@ -31,6 +33,12 @@ class BomControl extends Application {
         if (this.statusList == null) {
             var stat = new Api('content/status');
             this.statusList = await stat.all();
+        }
+
+        // All variants, for resolving the node's variantIDs to variant names.
+        if (this.variantList == null) {
+            var varAll = new Api('content/variants');
+            this.variantList = await varAll.all();
         }
 
         var name = this.config['variant'];
@@ -64,6 +72,9 @@ class BomControl extends Application {
      */
     async setNodeDetails(node) {
         this.nodeDetails = node;
+        // Remember the selected revision so the tree entry can be styled
+        // (focus on a link would be lost on any click away).
+        this.selectedNodeId = node.id;
 
         this.detail = {
             loading: true,
@@ -147,6 +158,31 @@ class BomControl extends Application {
     revisionEditUrl(revisionId) {
         if (this.adminPage == null || revisionId == null) return null;
         return `doku.php?id=${this.adminPage}&view=revision&revisionId=${revisionId}`;
+    }
+
+    /**
+     * URL to the revision editor already switched to the Documents tab, so
+     * the document "manage" link lands directly on the upload area.
+     */
+    revisionDocsUrl(revisionId) {
+        if (this.adminPage == null || revisionId == null) return null;
+        return `doku.php?id=${this.adminPage}&view=revision&revisionId=${revisionId}&tab=documents`;
+    }
+
+    /**
+     * Resolve a node's variantIDs (int[] from the BOM join) to their variant
+     * names, comma separated. Falls back to the raw id when a variant is
+     * unknown, so no entry is silently lost.
+     */
+    variantNames(variantIDs) {
+        if (!variantIDs || variantIDs.length == 0) return '';
+
+        const names = variantIDs.map(id => {
+            const found = (this.variantList || []).find(v => v.id == id);
+            return found ? found.name : id;
+        });
+
+        return names.join(', ');
     }
 
     /**

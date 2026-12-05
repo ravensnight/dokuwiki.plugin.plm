@@ -30,6 +30,13 @@ class Revision  {
 
     async setup() {
 
+        // Initial tab from the URL (e.g. the BOM pane's "Manage documents"
+        // link opens the editor directly on the Documents tab). Only known
+        // tab values are honored; anything else keeps the default.
+        if (this.context && (this.context['tab'] === 'documents' || this.context['tab'] === 'structure')) {
+            this.tab = this.context['tab'];
+        }
+
         if (this.statusList == null) {
             var api = new Api('content/status');
             this.statusList = await api.all();

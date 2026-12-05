@@ -1242,6 +1242,33 @@ Relevant starting points (verified 2026-12-04):
   which `Parts` previously mistook for a scalar id) and auto-selects the part
   in `setup()`.
 
+**UI refinements (2026-12-05, after first verification):**
+- **Compact, panel-style pane:** `.bom-details` is now a card (light background,
+  1px border, 6px radius, subtle shadow, inner padding) so the pane reads as a
+  single panel. Inside, every `.section` gained a flex `.section-header` row
+  (uppercase small-caps `h4` + optional action link on the right) and the tables
+  were tightened (cell padding 8px/16px → 4px/8px, smaller th, light table
+  background) to cut the vertical footprint.
+- **Persistent tree selection:** `BomControl` records
+  `selectedNodeId` in `setNodeDetails()`; `bomnode.html` marks the node with
+  class `node-selected`, styled orange/bold/underlined (same selection color
+  as the ItemContainer tables). The rule is scoped to
+  `.node-selected > .name .anchor` — a bare descendant selector would have
+  highlighted the whole subtree of a selected assembly, because child nodes
+  are nested inside the selected node's own `.subnode-list`.
+- **Variant names instead of IDs:** `BomControl.init()` additionally fetches
+  all variants (`content/variants` → `variantList`); the "Usage in BOM" section
+  now shows `variantNames(nodeDetails.variantIDs)` (comma-joined names, raw id
+  as fallback for unknown ids).
+- **Links moved into their sections:** the old "Links" section was removed.
+  The Part Editor link sits in the Part section header, the Revision Editor in
+  the Revision section header, and a new "Manage" link (icon
+  `fa-cloud-upload`) in the Documents section header opens the revision
+  editor directly on the Documents tab — `revisionDocsUrl()` appends
+  `&tab=documents`, forwarded by `PlmManager.viewParams`
+  (`'revision': ['revisionId', 'tab']`) and honored by `Revision.setup()`
+  (only the known values `documents`/`structure` are accepted).
+
 ### 15.2 Task 2 — Revision logo
 
 Goal: part revisions shall provide the possibility to **attach a logo**

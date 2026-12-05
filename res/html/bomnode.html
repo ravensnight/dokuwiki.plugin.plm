@@ -1,4 +1,4 @@
-<div class="node">
+<div :class="{ 'node': true, 'node-selected': control.selectedNodeId == revision.id }">
     <div class="name">
         <template x-if="isComposite == true" >
             <div class="icons" >

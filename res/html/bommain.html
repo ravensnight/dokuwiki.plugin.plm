@@ -27,7 +27,12 @@
 
                 <!-- 1. Part data (plm_part row) -->
                 <div class="section part" >
-                    <h4>Part</h4>
+                    <div class="section-header">
+                        <h4>Part</h4>
+                        <template x-if="partEditUrl(nodeDetails.part_id)">
+                            <a class="section-link" :href="partEditUrl(nodeDetails.part_id)"><i class="fa fa-edit"></i>Part Editor</a>
+                        </template>
+                    </div>
                     <table>
                         <tbody>
                             <tr>
@@ -52,7 +57,12 @@
 
                 <!-- 2. Revision data (plm_part_revision row) -->
                 <div class="section revision">
-                    <h4>Revision</h4>
+                    <div class="section-header">
+                        <h4>Revision</h4>
+                        <template x-if="revisionEditUrl(nodeDetails.id)">
+                            <a class="section-link" :href="revisionEditUrl(nodeDetails.id)"><i class="fa fa-edit"></i>Revision Editor</a>
+                        </template>
+                    </div>
                     <table>
                         <tbody>
                             <tr>
@@ -76,8 +86,10 @@
                 </div>
 
                 <!-- 3. BOM join data (quantity / designators / variantIDs) -->
-                <div class="section bom" x-show="nodeDetails.quantity != null || nodeDetails.designators">
-                    <h4>Usage in BOM</h4>
+                <div class="section bom" x-show="nodeDetails.quantity != null || nodeDetails.designators || (nodeDetails.variantIDs && nodeDetails.variantIDs.length > 0)">
+                    <div class="section-header">
+                        <h4>Usage in BOM</h4>
+                    </div>
                     <table>
                         <tbody>
                             <template x-if="nodeDetails.quantity != null">
@@ -94,8 +106,8 @@
                             </template>
                             <template x-if="nodeDetails.variantIDs && nodeDetails.variantIDs.length > 0">
                                 <tr>
-                                    <th>Variant-IDs</th>
-                                    <td x-text="nodeDetails.variantIDs"></td>
+                                    <th>Variants</th>
+                                    <td x-text="variantNames(nodeDetails.variantIDs)"></td>
                                 </tr>
                             </template>
                         </tbody>
@@ -104,7 +116,9 @@
 
                 <!-- 4. Manufacturer data (plm_manufacturer_part rows, MPN-scoped suppliers) -->
                 <div class="section manufacturers" x-show="detail.loading == false">
-                    <h4>Manufacturers</h4>
+                    <div class="section-header">
+                        <h4>Manufacturers</h4>
+                    </div>
                     <template x-if="detail.manufacturers && detail.manufacturers.length > 0">
                         <div x-for="m in detail.manufacturers" :key="m.id">
                             <table>
@@ -151,7 +165,12 @@
 
                 <!-- 5. Documents for the revision -->
                 <div class="section documents" x-show="detail.loading == false">
-                    <h4>Documents</h4>
+                    <div class="section-header">
+                        <h4>Documents</h4>
+                        <template x-if="revisionDocsUrl(nodeDetails.id)">
+                            <a class="section-link" :href="revisionDocsUrl(nodeDetails.id)"><i class="fa fa-cloud-upload"></i>Manage</a>
+                        </template>
+                    </div>
                     <template x-if="detail.documents && detail.documents.length > 0">
                         <table>
                             <tbody>
@@ -176,23 +195,6 @@
                     <template x-if="!detail.documents || detail.documents.length == 0">
                         <p class="empty">No documents available.</p>
                     </template>
-                </div>
-
-                <!-- 6. Editor links -->
-                <div class="section links">
-                    <h4>Links</h4>
-                    <ul>
-                        <template x-if="partEditUrl(nodeDetails.part_id)">
-                            <li>
-                                <a :href="partEditUrl(nodeDetails.part_id)"><i class="fa fa-edit"></i>Open Part Editor</a>
-                            </li>
-                        </template>
-                        <template x-if="revisionEditUrl(nodeDetails.id)">
-                            <li>
-                                <a :href="revisionEditUrl(nodeDetails.id)"><i class="fa fa-edit"></i>Open Revision Editor</a>
-                            </li>
-                        </template>
-                    </ul>
                 </div>
             </div>
         </template>
