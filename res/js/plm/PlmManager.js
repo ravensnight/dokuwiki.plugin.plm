@@ -17,7 +17,7 @@ class PlmManager extends Application {
         // Extend this map to forward additional parameters for a view.
         this.viewParams = {
             'revision': ['revisionId', 'tab'],
-            'parts': ['partId']
+            'parts': ['partId', 'tab']
         };
     }
 

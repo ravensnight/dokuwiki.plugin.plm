@@ -89,6 +89,17 @@ class Parts {
             const part = this.parts.items && this.parts.items[0];
             if (part) {
                 await this.selectPart(part, null);
+
+                // Initial tab from the URL (e.g. the BOM pane's "Manage" link
+                // opens the part directly on the Manufacturers tab). Applied
+                // after selectPart(), which resets the tab on a new part. Only
+                // known tab values are honored; setTab() additionally guards
+                // the Suppliers tab (it needs a selected MPN).
+                if (this.context['tab'] === 'revisions' ||
+                    this.context['tab'] === 'manufacturers' ||
+                    this.context['tab'] === 'suppliers') {
+                    await this.setTab(this.context['tab']);
+                }
             }
         } else {
             await this.parts.loadItems(true);

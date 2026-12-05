@@ -118,6 +118,9 @@
                 <div class="section manufacturers" x-show="detail.loading == false">
                     <div class="section-header">
                         <h4>Manufacturers</h4>
+                        <template x-if="partManuUrl(nodeDetails.part_id)">
+                            <a class="section-link" :href="partManuUrl(nodeDetails.part_id)"><i class="fa fa-industry"></i>Manage</a>
+                        </template>
                     </div>
                     <template x-if="detail.manufacturers && detail.manufacturers.length > 0">
                         <div x-for="m in detail.manufacturers" :key="m.id">

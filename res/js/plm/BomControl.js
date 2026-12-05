@@ -153,6 +153,16 @@ class BomControl extends Application {
     }
 
     /**
+     * URL to the parts view already on the Manufacturers tab, so the
+     * manufacturer/supplier "manage" link from the BOM pane lands directly
+     * on the MPN/SPN maintenance (suppliers are edited there per MPN row).
+     */
+    partManuUrl(partId) {
+        if (this.adminPage == null || partId == null) return null;
+        return `doku.php?id=${this.adminPage}&view=parts&partId=${partId}&tab=manufacturers`;
+    }
+
+    /**
      * URL to the admin SPA revision editor for the given revision.
      */
     revisionEditUrl(revisionId) {

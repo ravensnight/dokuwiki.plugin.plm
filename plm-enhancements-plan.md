@@ -1268,6 +1268,15 @@ Relevant starting points (verified 2026-12-04):
   `&tab=documents`, forwarded by `PlmManager.viewParams`
   (`'revision': ['revisionId', 'tab']`) and honored by `Revision.setup()`
   (only the known values `documents`/`structure` are accepted).
+- **Manufacturers/Suppliers manage link (2026-12-05):** a "Manage" link
+  (icon `fa-industry`) in the Manufacturers section header opens the part
+  editor directly on the Manufacturers tab — `partManuUrl()` appends
+  `&tab=manufacturers`; `PlmManager.viewParams['parts']` now forwards
+  `['partId', 'tab']` and `Parts.setup()` applies the tab after the
+  auto-selected part reset (known values `revisions`/`manufacturers`/
+  `suppliers`, with `setTab()` still guarding the MPN-scoped Suppliers
+  tab). Suppliers stay managed per MPN row in that tab, per the data
+  model.
 
 ### 15.2 Task 2 — Revision logo
 
