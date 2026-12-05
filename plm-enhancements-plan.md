@@ -25,7 +25,12 @@
 > action in the UI; rows are retired via the existing `active` (Activity Status) flag, which blocks
 > them from dropdowns and renders them struck through. A follow-up bug fix on the same day made
 > re-activation work (the enum `update()` methods compared the string select value strictly). Both
-> implemented 2026-12-04; pending user verification.
+> implemented 2026-12-04; **verified 2026-12-05 — Round 4 closed.**
+>
+> **Round 5 (§14): Parts "Sourcing" — Manufacturers (MPN) + Suppliers (SPN).** Implemented 2026-12-04
+> (commit `beb558c`): per-part Manufacturer/Supplier tabs with MPN/SPN link rows, client-side scoping
+> of suppliers to the selected MPN, and the broken "Is Manufacturer" column removed. **Verified
+> 2026-12-05 — Round 5 closed.**
 
 ---
 
@@ -784,11 +789,11 @@ working (see §10.3 #2). **All four tasks implemented and accepted 2026-12-04** 
 
 ---
 
-## 13. Round 4 — Master Data enhancements (implemented 2026-12-04)
+## 13. Round 4 — Master Data enhancements (implemented 2026-12-04, **verified 2026-12-05 — closed**)
 
 Two enhancement requests for the **Master Data** view (`res/html/masterdata.html` +
-`res/js/plm/Masterdata.js`). Round 3 is closed; both Round-4 tasks are implemented (pending
-user verification).
+`res/js/plm/Masterdata.js`). Round 3 is closed; both Round-4 tasks are implemented and
+**verified 2026-12-05 — Round 4 closed.**
 
 ### 13.1 Task 1 — Tab-ify the masterdata section — ✅ IMPLEMENTED (2026-12-04)
 
@@ -934,9 +939,10 @@ desired, then editing.
 
 ---
 
-## 14. Round 5 — Parts "Sourcing": Manufacturers (MPN) + Suppliers (SPN)
+## 14. Round 5 — Parts "Sourcing": Manufacturers (MPN) + Suppliers (SPN) (**implemented 2026-12-04, verified 2026-12-05 — closed**)
 
-Task noted 2026-12-04. The Parts page Sourcing area must let the user assign, per part:
+Task noted 2026-12-04; implemented 2026-12-04 (commit `beb558c`); **verified 2026-12-05 — Round 5 closed.**
+The Parts page Sourcing area must let the user assign, per part:
 
 - one or more **Manufacturers** (Companies of type **MAN** or **BOT**), each carrying a
   **MPN** (Manufacturer Part Number), and
