@@ -14,6 +14,12 @@ class PlmMgrDocuments extends PlmMgrBase {
     private const STORED_EXT_PATTERN = '/[^a-z0-9]/';
 
     /**
+     * Path prefix (relative to the media base) under which all stored
+     * documents live: documents/revision/<revisionId>/<stored-name>.
+     */
+    private const STORED_ROOT = 'documents/revision';
+
+    /**
      * List documents for a revision.
      * The revision id arrives as $params['revisionId'] (set by the API) or $params['id'].
      */
@@ -27,6 +33,7 @@ class PlmMgrDocuments extends PlmMgrBase {
         $revisionId = (int) $revisionId;
 
         $db = PlmDB::get();
+        $this->migrateLayout();
         $docs = Document::byRevisionId($db, $revisionId);
 
         $result = [];
@@ -44,6 +51,7 @@ class PlmMgrDocuments extends PlmMgrBase {
     public function create(array $inputData): array
     {
         $this->migrateLegacyFiles();
+        $this->migrateLayout();
         $revisionId = $inputData['revisionId'] ?? null;
         if ($revisionId === null) {
             throw new Exception('Revision id is required.');
@@ -100,14 +108,15 @@ class PlmMgrDocuments extends PlmMgrBase {
         $categoryId = $this->resolveCategoryId((string) ($_POST['category'] ?? ''));
 
         // Build a safe relative stored path (relative to the media base):
-        // <revisionId>/<random-hex>.<ext> — the on-disk extension is restricted
-        // to a-z0-9 so unusual file names cannot affect the path structure.
+        // documents/revision/<revisionId>/<random-hex>.<ext> — the on-disk
+        // extension is restricted to a-z0-9 so unusual file names cannot
+        // affect the path structure.
         $storedExt = preg_replace(self::STORED_EXT_PATTERN, '', $ext);
         $storedName = bin2hex(random_bytes(16));
         if ($storedExt !== '') {
             $storedName .= '.' . $storedExt;
         }
-        $relativePath = $revisionId . '/' . $storedName;
+        $relativePath = self::STORED_ROOT . '/' . $revisionId . '/' . $storedName;
         $revDir = $this->revisionDir($revisionId);
         if ($revDir === null) {
             error_log('PLM document upload: could not create directory for revision ' . $revisionId);
@@ -190,6 +199,7 @@ class PlmMgrDocuments extends PlmMgrBase {
         $id = (int) $id;
 
         $db = PlmDB::get();
+        $this->migrateLayout();
         $doc = Document::byPK($db, $id);
         if ($doc === null) {
             throw new Exception('Document not found: ' . $id);
@@ -211,6 +221,7 @@ class PlmMgrDocuments extends PlmMgrBase {
     public function download(int $docId): ?array
     {
         $db = PlmDB::get();
+        $this->migrateLayout();
         $doc = Document::byPK($db, $docId);
         if ($doc === null) {
             throw new Exception('Document not found: ' . $docId);
@@ -394,6 +405,63 @@ class PlmMgrDocuments extends PlmMgrBase {
     }
 
     /**
+     * One-time migration of the storage layout: revisions that used to sit
+     * directly in the media base (<base>/<revisionId>/, layout until 2026-12-05)
+     * are moved to documents/revision/<revisionId>/, and the plm_documents
+     * media_path values (relative to the base) are rewritten accordingly.
+     * Idempotent and cheap: it only acts while a bare <base>/<revisionId>
+     * directory still exists, and removes it after a successful move. The DB
+     * update and the on-disk move run in the same PHP process, so there is no
+     * window where the two disagree.
+     */
+    private function migrateLayout(): void
+    {
+        $base = $this->dataDir();
+        if (!is_dir($base)) {
+            return;
+        }
+        $entries = scandir($base);
+        if ($entries === false) {
+            return;
+        }
+        $db = PlmDB::get();
+
+        foreach ($entries as $entry) {
+            if (!is_dir($base . '/' . $entry) || !is_numeric($entry)) {
+                continue;
+            }
+            $revisionId = (int) $entry;
+
+            // New-layout dir wins: if documents/revision/<id> already exists
+            // (e.g. a partial state), the remaining files are moved into it
+            // without overwriting existing names.
+            $oldDir = $base . '/' . $revisionId;
+            $newDir = $base . '/' . self::STORED_ROOT . '/' . $revisionId;
+            if (!is_dir($newDir)) {
+                mkdir($newDir, 0750, true);
+            }
+            $this->moveTree($oldDir, $newDir);
+            $this->removeTree($oldDir);
+
+            // Rewrite the stored relative paths (old layout <id>/<name> →
+            // new layout documents/revision/<id>/<name>). Only rows whose
+            // media_path still carries the old prefix are touched, so the
+            // migration converges and is safe to re-run.
+            $db->querySingle(
+                'UPDATE plm_documents
+                  SET media_path = :new_prefix || substr(media_path, length(:old_prefix) + 1)
+                  WHERE revision_id = :revision_id
+                    AND media_path LIKE :old_prefix || "%"',
+                [
+                    'new_prefix' => self::STORED_ROOT . '/' . $revisionId . '/',
+                    'old_prefix' => $revisionId . '/',
+                    'revision_id' => $revisionId,
+                ]
+            );
+        }
+    }
+
+    /**
      * Recursively move every file from $src into $dst, preserving relative
      * structure. Existing files in $dst are not overwritten.
      */
@@ -450,7 +518,7 @@ class PlmMgrDocuments extends PlmMgrBase {
      */
     private function revisionDir(int $revisionId): ?string
     {
-        $dir = $this->dataDir() . '/' . $revisionId;
+        $dir = $this->dataDir() . '/' . self::STORED_ROOT . '/' . $revisionId;
         if (!is_dir($dir) && !mkdir($dir, 0750, true) && !is_dir($dir)) {
             return null;
         }

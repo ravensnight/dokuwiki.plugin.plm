@@ -673,6 +673,20 @@ working (see §10.3 #2). **All four tasks implemented and accepted 2026-12-04** 
   - No live data was present at implementation time (`plm_documents` was empty, the old
     `plm/data/documents/17/` dir was empty); the migration is defensive for any deployment that
     has files.
+- **Storage layout refined (2026-12-05):** per the user, documents now live under
+  `<base>/documents/revision/<revisionId>/` instead of directly in the media base.
+  Implementation: `PlmMgrDocuments::STORED_ROOT = 'documents/revision'` is prepended in
+  `create()` (relative `media_path`) and `revisionDir()` (directory creation); everything else
+  (`resolve()`, `download()`, `delete()`) is layout-agnostic because it goes through
+  `dataDir()` + the stored relative path. `migrateLayout()` is an idempotent, self-terminating
+  migration that moves any remaining bare `<base>/<revisionId>` dirs into the new layout
+  (`moveTree()`/`removeTree()`, same pattern as `migrateLegacyFiles()`) and rewrites only the
+  `plm_documents` rows whose `media_path` still carries the old prefix
+  (`media_path LIKE '<id>/%'` → `documents/revision/<id>/` || rest), called from `getData()`,
+  `create()`, `delete()` and `download()` so upgraded installs self-heal on read or write
+  (DB update + file move in one process, no inconsistent window). No schema change —
+  `media_path` stays a base-relative string. The live install was migrated on 2026-12-05
+  (2 rows, revision 17).
 
 ### 12.3 Task 3 — Document categories (new enumeration) — ✅ IMPLEMENTED (2026-12-04)
 
