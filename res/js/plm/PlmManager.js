@@ -16,7 +16,8 @@ class PlmManager extends Application {
         // URL parameters to forward to the view controller, keyed by view name.
         // Extend this map to forward additional parameters for a view.
         this.viewParams = {
-            'revision': ['revisionId']
+            'revision': ['revisionId'],
+            'parts': ['partId']
         };
     }
 

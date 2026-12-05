@@ -1,7 +1,8 @@
 class Parts {
 
-    constructor(appControl, partId) {
+    constructor(appControl, context) {
         this.appControl = appControl;
+        this.context = context;
         this.categories = null;
         this.statusList = null;
         this.parts = null;
@@ -11,7 +12,7 @@ class Parts {
         this.companies = null;
         this.revisions = null;
         this.childList = null;
-        this.partId = partId;
+        this.partId = context ? context['partId'] : null;
         this.partSelected = null;
         this.selectedMpn = null;
         this.tab = 'revisions';
@@ -81,6 +82,14 @@ class Parts {
 
         if (this.partId != null) {
             await this.parts.loadFiltered({ 'partId' : this.partId });
+
+            // Focus the requested part so the detail panel (revisions, MPN/SPN
+            // tabs) is shown immediately, as the BOM pane's "Open Part Editor"
+            // link expects.
+            const part = this.parts.items && this.parts.items[0];
+            if (part) {
+                await this.selectPart(part, null);
+            }
         } else {
             await this.parts.loadItems(true);
         }

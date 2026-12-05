@@ -11,6 +11,7 @@ class BomControl extends Application {
         this.variant = null;
         this.partNode = null;
         this.nodeDetails = null;
+        this.detail = { loading: false, manufacturers: null, documents: null };
         this.nodeApi = new Api('content/versions');
         this.categories = null;
         this.statusList = null;
@@ -52,9 +53,152 @@ class BomControl extends Application {
         return this.variant == null ? null : this.variant.id;
     }
 
+    /**
+     * Set the currently selected BOM node and fetch the detail data for its
+     * part revision.
+     *
+     * The node payload already carries the part row (prefixed `part_*`) and the
+     * revision row, plus the BOM join fields (quantity, designators, variantIDs).
+     * What it does not carry is the manufacturer/supplier links and the uploaded
+     * documents, so those are fetched by id into `this.detail`.
+     */
     async setNodeDetails(node) {
-        // this.nodeDetails = await this.nodeApi.get(nodeId);
         this.nodeDetails = node;
+
+        this.detail = {
+            loading: true,
+            manufacturers: null,
+            documents: null
+        };
+
+        try {
+            const [manufacturers, documents] = await Promise.all([
+                this.fetchManufacturers(node.part_id),
+                this.fetchDocuments(node.id)
+            ]);
+
+            this.detail = {
+                loading: false,
+                manufacturers: manufacturers,
+                documents: documents
+            };
+        } catch (e) {
+            this.detail = {
+                loading: false,
+                manufacturers: null,
+                documents: null
+            };
+        }
+    }
+
+    /**
+     * Fetch the manufacturer part rows for a part. Each row carries its own
+     * supplier rows (fetched per MPN) under the `suppliers` key.
+     */
+    async fetchManufacturers(partId) {
+        if (partId == null) return [];
+
+        var api = new Api('content/partmanu');
+        const manufacturers = await api.all({ 'partId': partId });
+        if (manufacturers == null) return [];
+
+        await Promise.all(manufacturers.map(async (m) => {
+            m.suppliers = await this.fetchSuppliers(m.id);
+        }));
+
+        return manufacturers;
+    }
+
+    /**
+     * Fetch the supplier part rows for a single manufacturer part (MPN) row.
+     */
+    async fetchSuppliers(mpnId) {
+        if (mpnId == null) return [];
+
+        var api = new Api('content/partsup');
+        const suppliers = await api.all({ 'mpnId': mpnId });
+        return suppliers == null ? [] : suppliers;
+    }
+
+    /**
+     * Fetch the uploaded documents for a revision. The list route is path-based
+     * (documents/<revisionId>), matching how the Revision view loads its own
+     * document list.
+     */
+    async fetchDocuments(revisionId) {
+        if (revisionId == null) return [];
+
+        var api = new Api(`documents/${revisionId}`);
+        const documents = await api.all();
+        return documents == null ? [] : documents;
+    }
+
+    /**
+     * URL to the admin SPA parts view focused on the given part.
+     */
+    partEditUrl(partId) {
+        if (this.adminPage == null || partId == null) return null;
+        return `doku.php?id=${this.adminPage}&view=parts&partId=${partId}`;
+    }
+
+    /**
+     * URL to the admin SPA revision editor for the given revision.
+     */
+    revisionEditUrl(revisionId) {
+        if (this.adminPage == null || revisionId == null) return null;
+        return `doku.php?id=${this.adminPage}&view=revision&revisionId=${revisionId}`;
+    }
+
+    /**
+     * Download URL for an uploaded document.
+     */
+    documentUrl(doc) {
+        if (this.nodeDetails == null || doc == null) return '#';
+        return new Api('documents').downloadUrl(this.nodeDetails.id, doc.id);
+    }
+
+    isDocumentPdf(doc) {
+        return this.isDocType(doc, ['application/pdf'], ['pdf']);
+    }
+
+    isDocumentDoc(doc) {
+        return this.isDocType(doc, [
+            'application/msword',
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        ], ['doc', 'docx']);
+    }
+
+    isDocumentXls(doc) {
+        return this.isDocType(doc, [
+            'application/vnd.ms-excel',
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        ], ['xls', 'xlsx']);
+    }
+
+    isDocType(doc, mimes, exts) {
+        if (doc == null) return false;
+        const mime = (doc.mimeType || '').toLowerCase();
+        if (mimes.includes(mime)) return true;
+
+        const name = (doc.fileName || '').toLowerCase();
+        const dot = name.lastIndexOf('.');
+        if (dot >= 0 && exts.includes(name.substring(dot + 1))) return true;
+
+        return false;
+    }
+
+    documentIcon(doc) {
+        if (this.isDocumentPdf(doc)) return '<i class="fa fa-file-pdf doc-icon doc-icon-pdf"></i>';
+        if (this.isDocumentDoc(doc)) return '<i class="fa fa-file-word doc-icon doc-icon-doc"></i>';
+        if (this.isDocumentXls(doc)) return '<i class="fa fa-file-excel doc-icon doc-icon-xls"></i>';
+        return '<i class="fa fa-file doc-icon doc-icon-generic"></i>';
+    }
+
+    formatFileSize(bytes) {
+        if (bytes == null) return '';
+        if (bytes < 1024) return `${bytes} B`;
+        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
     }
 
     async isComposite(categoryId) {
@@ -64,18 +208,18 @@ class BomControl extends Application {
         return found.composite;
     }
 
-    async getCategoryName(categoryId) {
+    getCategoryName(categoryId) {
         if (this.categories == null) return categoryId;
 
         const found = this.categories.find(entry => entry.id == categoryId);
-        return found.name;
+        return found ? found.name : categoryId;
     }
 
-    async getStatusName(statusId) {
+    getStatusName(statusId) {
         if (this.statusList == null) return statusId;
 
         const found = this.statusList.find(entry => entry.id == statusId);
-        return found.name;
+        return found ? found.name : statusId;
     }
 
 }

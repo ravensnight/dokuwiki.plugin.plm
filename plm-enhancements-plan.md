@@ -31,6 +31,14 @@
 > (commit `beb558c`): per-part Manufacturer/Supplier tabs with MPN/SPN link rows, client-side scoping
 > of suppliers to the selected MPN, and the broken "Is Manufacturer" column removed. **Verified
 > 2026-12-05 — Round 5 closed.**
+>
+> **Round 6 (§15): Task 1 (BOM detail side pane) implemented 2026-12-05 (uncommitted at the
+> time of writing):** the side pane in `bommain.html` now stacks five sections — Part,
+> Revision, Usage-in-BOM (the BOM-join-only fields), Manufacturers (with per-MPN nested
+> supplier rows) and Documents — fetched in `BomControl.setNodeDetails()` (part + revision
+> fields already in the node payload; MPN/SPN/documents fetched by id in parallel). New
+> "Open Part Editor" link (admin page `view=parts&partId=…`, part auto-focused); the
+> existing "Open Revision Editor" link kept.
 
 ---
 
@@ -1149,10 +1157,10 @@ These are the only edits to the two DAOs.
 | `res/js/plm/Parts.js` | rebuild Sourcing area; drop `isPartManufacturer`/`manufacturerSelect` |
 | `res/html/parts.html` | two tabs (Manufacturers/Suppliers); fix doubled `x-data`; drop "Is Manufacturer" |
 
-## 15. Round 6 — BOM detail pane, revision logo, ItemContainer focus-edit (noted 2026-12-04, **no implementation started**)
+## 15. Round 6 — BOM detail pane, revision logo, ItemContainer focus-edit (noted 2026-12-04; **Task 1 implemented 2026-12-05**)
 
-Marker only: the tasks below were written down for the next round; nothing has been
-implemented for them yet.
+Marker: the tasks below were written down for the next round. Task 1 (§15.1) is
+implemented (2026-12-05, uncommitted); Tasks 2 and 3 have not been started yet.
 
 Working-tree note (uncommitted at the time of writing, to be committed with this
 section or as separate housekeeping):
@@ -1166,7 +1174,7 @@ section or as separate housekeeping):
   removed. The backend `content/companies` route is unchanged (still used by the
   sub-tab and by `Parts.js`).
 
-### 15.1 Task 1 — Professional BOM detail side pane for a part revision
+### 15.1 Task 1 — Professional BOM detail side pane for a part revision — **implemented 2026-12-05 (uncommitted)**
 
 Goal: the **BOM Details** view on the BOM macro page (`res/html/bommain.html`) shall
 show **all details available for a part revision** in the (already started) side
@@ -1207,6 +1215,32 @@ Relevant starting points (verified 2026-12-04):
   the existing revision one) or inline in the pane, and how BOM join-only data
   (quantity, designators, variantIDs) is displayed alongside the part/revision
   data.
+
+**Implementation decisions (2026-12-05):**
+- Data source: the part and revision master data are already in the node payload
+  (`buildRevisionData` prefixes part fields `part_id`/`part_ipn`/
+  `part_description`/`part_categoryId` and carries the revision's `id`/
+  `revisionTag`/`statusId`/`reference`), so no extra fetch is needed for them.
+  The BOM-join-only fields (quantity, designators, variantIDs) live only in the
+  node payload. Therefore `setNodeDetails()` fetches *only* the three pieces
+  that are not in the payload — manufacturers
+  (`content/partmanu?partId=…`), suppliers per MPN (`content/partsup?mpnId=…`)
+  and documents (`documents/<revisionId>`) — in parallel, into a `detail`
+  state object `{ loading, manufacturers, documents }`; the pane keeps
+  `nodeDetails` for part/revision/BOM-join data.
+- Layout: five stacked `.section` blocks (Part / Revision / Usage in BOM /
+  Manufacturers / Documents), not accordions. The "Usage in BOM" block holds
+  the BOM-join-only fields (quantity, designators, variantIDs) and is hidden
+  when the node is the top-level part. Suppliers are rendered as a nested
+  `.supplier-block` under each manufacturer row (matching the MPN-scoped data
+  model from Round 5). Empty states use an italic `.empty` note.
+- Editors: both editors open in the admin SPA, mirroring the existing revision
+  link. A new **"Open Part Editor"** link targets
+  `doku.php?id=<admin-page>&view=parts&partId=…`. To make that link focus the
+  part, `PlmManager.viewParams` gained `'parts': ['partId']` and `Parts` was
+  changed to read `context['partId']` (the SPA passes the whole context object,
+  which `Parts` previously mistook for a scalar id) and auto-selects the part
+  in `setup()`.
 
 ### 15.2 Task 2 — Revision logo
 
