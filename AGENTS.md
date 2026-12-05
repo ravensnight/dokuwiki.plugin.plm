@@ -143,7 +143,7 @@ Migration facts (verified, SQList `SQLiteDB::applyMigrations`):
 - The **live DB file is `data/meta/plmdb.sqlite3`** (from `$conf['metadir']`), *not* `db/`. `db/` only holds the `update*.sql` + `latest.version` migration files; `PlmDB::init()` passes `DOKU_PLUGIN.'plm/db'` as the *schema dir*, not the DB file location.
 - Migrations are **version-gated**: `applyMigrations()` only runs when `currentDbVersion() < latestDbVersion()`. `currentDbVersion()` is read from the `opts` table (`dbversion`); `latestDbVersion()` from `db/latest.version`. Bumping `latest.version` to N does **not** re-apply migration N if the DB is already recorded at N.
 - The SQL in each `update%04d.sql` is split by `dokuwiki\plugin\sqlite\Tools::SQLstring2array()` (a small state machine that handles `--` comments, `'...'` strings, and `;` statement separators). Keep statements `;`-terminated and free of embedded semicolons in strings.
-- **If a migration leaves the DB at version N with a missing/partial table, it will NOT be re-applied automatically** (both versions read as N). Diagnose with a scratch-DB replay of the `update` file, then apply the SQL directly to `data/meta/plmdb.sqlite3` (additively) and reconcile `dbversion`. This exact incident happened for v2 / `plm_documents` on 2026-12-01 (see `revision-upload-plan.md` §10.2).
+- **If a migration leaves the DB at version N with a missing/partial table, it will NOT be re-applied automatically** (both versions read as N). Diagnose with a scratch-DB replay of the `update` file, then apply the SQL directly to `data/meta/plmdb.sqlite3` (additively) and reconcile `dbversion`. This exact incident happened for v2 / `plm_documents` on 2026-12-01 (see `plm-enhancements-plan.md` §10.2).
 
 ### 3.6 SPA rendering flow (verified)
 
@@ -194,7 +194,7 @@ The upload section in `res/html/revision.html` is **fully wired** (front-end + b
 - **Schema:** `plm_documents` (`db/update0002.sql` creates the table; `db/update0003.sql` adds the name column; `db/update0004.sql` adds `category_id`): `id`, `revision_id` (FK → `plm_part_revision(id)` ON DELETE CASCADE), `media_path`, `file_name`, `mime_type`, `size`, `uploaded_by`, `created_at`, `category_id` (nullable FK → `plm_document_categories(id)` ON UPDATE CASCADE ON DELETE SET NULL, added 2026-12-04). The on-disk name under `media_path` is a random hex id; the **original upload name** is kept in the `file_name` column (added v3, 2026-12-02). `Document::fileName()` returns `$file_name` when set, else falls back to `basename(media_path)` for legacy v2 rows where `file_name` is NULL.
 - **Response shape** (from `PlmMgrDocuments::transform`): `{ id, revisionId, fileName, mimeType, size, created, uploadedBy, categoryId, categoryName, url }` — the on-disk path is **never** exposed; legacy rows return NULL for both category fields.
 
-Full plan, design decisions, the v2 migration incident, and the (then) open issues: see `revision-upload-plan.md` (§10 = implementation status; §10.3 = open issues still to be filled in by the user).
+Full plan, design decisions, the v2 migration incident, and the (then) open issues: see `plm-enhancements-plan.md` (§10 = implementation status; §10.3 = open issues still to be filled in by the user).
 
 ---
 
