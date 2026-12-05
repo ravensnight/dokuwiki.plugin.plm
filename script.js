@@ -15,7 +15,6 @@ loadScript('plm/ItemContainer.js');
 loadScript('plm/Revision.js');
 loadScript('plm/Parts.js');
 loadScript('plm/Products.js');
-loadScript('plm/Companies.js');
 loadScript('plm/Masterdata.js');
 loadScript('plm/Application.js');
 loadScript('plm/BomNode.js');

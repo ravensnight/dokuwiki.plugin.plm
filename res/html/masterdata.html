@@ -5,6 +5,7 @@
         <button :class="{ 'selected': tab == 'categories' }" @click="setTab('categories')">Categories</button>
         <button :class="{ 'selected': tab == 'status' }" @click="setTab('status')">Status</button>
         <button :class="{ 'selected': tab == 'companyTypes' }" @click="setTab('companyTypes')">Company Types</button>
+        <button :class="{ 'selected': tab == 'companies' }" @click="setTab('companies')">Companies</button>
         <button :class="{ 'selected': tab == 'documentCategories' }" @click="setTab('documentCategories')">Document Categories</button>
     </nav>
 
@@ -23,6 +24,12 @@
     <template x-if="companyTypes">
         <div x-show="tab == 'companyTypes'" class="tabcontent">
             <section x-data="companyTypes" x-html="html()"></section>
+        </div>
+    </template>
+
+    <template x-if="companies">
+        <div x-show="tab == 'companies'" class="tabcontent">
+            <section x-data="companies" x-html="html()"></section>
         </div>
     </template>
 

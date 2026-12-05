@@ -1143,3 +1143,120 @@ These are the only edits to the two DAOs.
 | `res/js/plm/Parts.js` | rebuild Sourcing area; drop `isPartManufacturer`/`manufacturerSelect` |
 | `res/html/parts.html` | two tabs (Manufacturers/Suppliers); fix doubled `x-data`; drop "Is Manufacturer" |
 
+## 15. Round 6 — BOM detail pane, revision logo, ItemContainer focus-edit (noted 2026-12-04, **no implementation started**)
+
+Marker only: the tasks below were written down for the next round; nothing has been
+implemented for them yet.
+
+Working-tree note (uncommitted at the time of writing, to be committed with this
+section or as separate housekeeping):
+- `ItemContainer.js`: the editor now closes after a successful save/submit
+  (`doSubmit` sets `editing = false` after `save()`); on a failed save the editor
+  stays open.
+- The **Companies** view was moved into Master Data as a sub-tab: the container is
+  built in `Masterdata.js` (reusing `companyTypes.items` for the type dropdown),
+  `masterdata.html` gained the sub-tab, the main nav button, the `PlmManager`
+  `companies` case, `script.js` entry, `Companies.js` and `companies.html` were
+  removed. The backend `content/companies` route is unchanged (still used by the
+  sub-tab and by `Parts.js`).
+
+### 15.1 Task 1 — Professional BOM detail side pane for a part revision
+
+Goal: the **BOM Details** view on the BOM macro page (`res/html/bommain.html`) shall
+show **all details available for a part revision** in the (already started) side
+pane. Sections to show:
+
+1. **Part data** — ipn, description, category, … (the `plm_part` row of the
+   revision's part).
+2. **Revision data** — revisionTag, status, reference, dates, … (the
+   `plm_part_revision` row).
+3. **Manufacturer data** — the `plm_manufacturer_part` rows for the part (MPN per
+   manufacturer, company name).
+4. **Supplier data** — the `plm_supplier_part` rows scoped to the MPN rows
+   (SPN per supplier, company name).
+5. **Documents** — the uploaded documents of the revision (section already
+   present in the pane, backed by `nodeDetails.documents`).
+
+In addition, **editing the revision or the part shall be possible**, as currently
+done for the revision only (today: a "Open Revision Editor" link to the admin
+page, `view=revision&revisionId=…`). The part-editing path does not exist yet.
+
+Relevant starting points (verified 2026-12-04):
+- `bommain.html`: side pane is `<div class="bom-details">` rendered when
+  `nodeDetails != null`; currently a flat "Node Details" table (Revision-ID,
+  Name, Revision Tag, IPN, Part-ID, Category, Status, Quantity, Designators,
+  Variant-IDs), a **Documents** section (`nodeDetails.documents` → `doc.url`/
+  `doc.title`), and a **Links** section (revision editor link).
+- `BomControl.js`: `setNodeDetails(node)` receives the node from the
+  `@node-details` custom event fired by the BOM tree (`BomNode`); helpers
+  `getCategoryName`/`getStatusName` resolve enum names; `adminPage` from
+  `config['admin-page']`.
+- The node payload currently only carries the BOM join data (part_ipn,
+  part_description, part_id, part_categoryId, statusId, quantity, designators,
+  variantIDs, documents) — the pane needs the full part and revision rows plus
+  the MPN/SPN links, so the detail data source (event payload vs. fetching by
+  revision id) is a design decision to make in the planning phase.
+- Open questions: layout of the five sections (accordions vs. stacked blocks),
+  whether the part/revision editors open in the admin page (new view links, like
+  the existing revision one) or inline in the pane, and how BOM join-only data
+  (quantity, designators, variantIDs) is displayed alongside the part/revision
+  data.
+
+### 15.2 Task 2 — Revision logo
+
+Goal: part revisions shall provide the possibility to **attach a logo**
+(similar to documents). When the revision is selected in the BOM tree, the logo
+shall be shown in the details box (the side pane from Task 1).
+
+Relevant starting points (verified 2026-12-04):
+- "Similar to documents" should reuse the document-upload pattern: files stored
+  under the plugin media dir `<wiki>/data/media/plm/…`, metadata in a DB table,
+  random hex on-disk name, original name kept, download served only through the
+  authed + traversal-guarded API route (see §9/§10 for the document mechanism).
+- Design decision to take: a dedicated `plm_revision_logo`/logo column vs.
+  reusing `plm_documents` with a flag/type (one logo per revision implies
+  replace-on-reupload semantics, unlike the multi-document list).
+- The BOM pane display then needs the logo URL in the node details (ties into
+  Task 1's data source).
+
+### 15.3 Task 3 — ItemContainer focus-edit mode
+
+Goal: enhance `ItemContainer` so that when an item is selected (via the **edit**
+action or via a selectable column), the **table shrinks to the selected row
+only**, so the editor appears directly underneath the selected item. A
+**Return/Back/List/Cancel** button returns to the whole table view. In that case
+**any selection is taken away** so that custom editors or anything else driven by
+the selection disappears. **Create/Submit** in the edit view automatically
+returns to the list view.
+
+Relevant starting points (verified 2026-12-04):
+- `ItemContainer.html`: the table always renders all rows
+  (`x-for="i in items"`, softFilter only); the editor (`x-if="current &&
+  editing"`) renders **after** the whole table. Focus mode needs rows filtered
+  to the selected item (e.g. an additional `focused` flag alongside
+  `softFilter`) and the editor positioned directly under the visible row.
+- `ItemContainer.js`: `doSelect(item, field)` sets `current` + `editing = false`
+  and fires `selectCallback(item, field)`; `doEdit(item)`/`doCreate()` set
+  `editing = true` and fire `selectCallback(null, null)`; `doSubmit('cancel')`
+  calls `doSelect(null)` (fires `selectCallback(null, null)`). Returning to list
+  view must clear `current`/`editing` **and** route through the null-select path
+  so custom editors (e.g. the revision documents panel opened by a select
+  callback) close with it.
+- Already in the working tree: after a successful save/submit the editor closes
+  (`editing = false` in `doSubmit`) — combined with focus mode, a submit must
+  return the table to full list view (not stay on the shrunk single row).
+- Interaction to watch: `selectManufacturer(item, field)` in `Parts.js` and the
+  revision select callback rely on the select callback contract; the new
+  Back/Cancel clearing behavior must not break the MPN→suppliers scoping from
+  Round 5 (`selectManufacturer(null)` is a deliberate no-op there).
+
+### 15.4 Planning notes (to fill in the next round)
+
+- Task order suggestion: 15.3 (shared infrastructure) → 15.1 (pane, uses the
+  Round 5 MPN/SPN services read-only) → 15.2 (logo, needs a schema decision).
+- No DB migration exists yet for any of the three tasks; Task 2 will need one
+  (`db/update0005.sql` or later, following the version-gating rules in
+  AGENTS.md §3.5).
+- Style: the pane/sections should reuse existing `.section`/table styles from
+  `07-plugin-plm.scss`; verify against the SCSS before adding new classes.
+

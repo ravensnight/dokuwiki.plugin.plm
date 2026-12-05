@@ -4,6 +4,7 @@ class Masterdata {
         this.categories = null;
         this.status = null;
         this.companyTypes = null;
+        this.companies = null;
         this.documentCategories = null;
         this.tab = 'categories';
     }
@@ -163,6 +164,54 @@ class Masterdata {
         );
 
         await this.companyTypes.loadItems();
+
+        /** Load companies */
+        // A company carries a type (typeId, a companyTypes row). The default
+        // type for a new company is the first *active* type, matching the
+        // dropdown (which offers only active types).
+        const activeTypes = this.companyTypes.items
+            .filter(e => (e.active === undefined) ? true : e.active);
+        const defaultTypeId = activeTypes.length ? activeTypes[0].id : null;
+
+        this.companies = new ItemContainer(
+            'content/companies',
+            {
+                'title': 'Company',
+                'select': null,
+                'actions': null,
+                'fields': [
+                    {
+                        'name': 'id',
+                        'label': 'ID',
+                        'editable': false,
+                    },
+                    {
+                        'name': 'name',
+                        'label': 'Name',
+                        'editable': true,
+                    },
+                    {
+                        'name': 'description',
+                        'label': 'Description',
+                        'editable': true,
+                    },
+                    {
+                        'name': 'typeId',
+                        'label': 'Type ID',
+                        'editable': true,
+                        'choice': this.companyTypes.items,
+                    }
+                ]
+            },
+            {
+                "id": null,
+                "name": '',
+                "description": '',
+                "typeId": defaultTypeId
+            }
+        );
+
+        await this.companies.loadItems();
 
         /** Load document categories */
         // Explicit edit-only `actions` (no delete): enum rows are retired via

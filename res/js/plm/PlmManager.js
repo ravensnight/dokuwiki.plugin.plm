@@ -88,10 +88,6 @@ class PlmManager extends Application {
                 res = new Masterdata();
                 break;
 
-            case 'companies':
-                res = new Companies();
-                break;
-
             default:
                 throw new Error("No controller define for view: " + view);
 

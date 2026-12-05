@@ -204,6 +204,11 @@ class ItemContainer extends PageFragment {
             case 'save':
             case 'submit':
                 this.current = await this.save();
+                // A successful save closes the editor (mirrors doSelect: keep the
+                // saved row as the current/selected row, clear the editing flag).
+                // If save() throws (e.g. a duplicate rejected by the backend) this
+                // line is never reached and the editor stays open for correction.
+                this.editing = false;
                 return;
 
 
