@@ -174,7 +174,7 @@ Migration facts (verified, SQList `SQLiteDB::applyMigrations`):
 
 ### 3.8 REST API routing (verified)
 
-- All API requests go through `PlmMgrService::getSubService(name)`; the registered sub-service names are: `parts`, `versions`, `products`, `variants`, `companies`, `status`, `companytypes`, `categories`, `bom`, `documents`, `documentcategories` (plus `pages`, served by `PagesApi`, for fragments).
+- All API requests go through `PlmMgrService::getSubService(name)`; the registered sub-service names are: `parts`, `versions`, `products`, `variants`, `companies`, `status`, `companytypes`, `categories`, `bom`, `documents`, `documentcategories`, `revisionlogo` (added 2026-12-05) (plus `pages`, served by `PagesApi`, for fragments).
 - The `documentcategories` sub-service (`src/service/PlmMgrDocumentCategories.php`, added 2026-12-04, enum of the `plm_document_categories` table) backs the **Master Data → Document Categories** table (full CRUD via the generic `content/documentcategories` route → `ContentApi`, no dedicated API class) and feeds the per-category drop canvases on the Revision upload area. A document's category is stored on `plm_documents.category_id` (nullable FK → `plm_document_categories(id)`, `ON DELETE SET NULL`).
 - The `documents` sub-service (`src/service/PlmMgrDocuments.php`, added 2026-12-01) backs the Revision "Documents" tab: it lists uploads for a revision, stores new uploads (multipart `file` field) under the plugin data dir, edits a document's name/category, deletes row + file, and serves a traversal-guarded download. Routes are handled by `src/api/DocumentsApi.php` (`case 'documents'` in `AbstractApi::handleRequest`):
   - `GET    documents/<revisionId>` → list (role: reader)
@@ -183,6 +183,17 @@ Migration facts (verified, SQList `SQLiteDB::applyMigrations`):
   - `DELETE documents/<revisionId>/<docId>` → delete (role: author)
   - `GET    documents/<revisionId>/<docId>/download` → stream bytes (role: reader)
 - Adding a future sub-service means a new `src/service/PlmMgr*` class, a `case` in `PlmMgrService`, persistence in `src/persist`, a schema script in `db/update*.sql`, a `case` in `AbstractApi::handleRequest`, and the `require_once` lines in `init.php`.
+
+### 3.10 Revision "Logo" (implemented 2026-12-05)
+
+Per-revision logo, mirroring the document-upload pattern: dedicated `plm_revision_logo` table (`db/update0005.sql`, one row per revision, replace-on-reupload), files under the media base `<wiki>/data/media/plm/logos/revision/<revisionId>/<random-hex>.<ext>` (image extensions only), bytes served **only** via the authed + traversal-guarded `logo/…` routes in `src/api/LogoApi.php`:
+
+- `GET    logo/<revisionId>` → object or `null` (role: reader)
+- `POST   logo/<revisionId>` → upload/replace (role: author); multipart `file`
+- `DELETE logo/<revisionId>` → delete row + file (role: author)
+- `GET    logo/<revisionId>/download` → inline image bytes (role: reader)
+
+Front-end: the Revision view manages the logo in a dedicated **"Logo" tab** (tab order **Documents, Logo, Children**; Documents is the default; the `tab` URL param honors `documents`/`logo`/`structure`). In the BOM detail pane (`bommain.html`) the logo image sits in the panel header, **top right** (`.details-header`), with a default "profile image" placeholder (`fa-user` glyph — the wiki ships **Font Awesome 4.5.0**, so 4.7+ icons like `fa-user-circle-o` do not exist) when none is attached; the pane no longer flickers on node selection (previous content stays, dimmed via the `switching` class, until the new fetch resolves — `BomControl.setNodeDetails()` + generation counter). The same `db/update0005.sql` also drops the unused `plm_part_revision.reference` column — **do not re-add it**. Full details: `plm-enhancements-plan.md` §15.
 
 ### 3.9 Revision "Documents" tab (implemented 2026-12-01)
 

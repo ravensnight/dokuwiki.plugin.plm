@@ -47,6 +47,14 @@
 > traversal-guarded `logo/…` API. The unused `reference` column was dropped from the
 > revision object (DB via `db/update0005.sql`, PHP, all UI) — no data at risk, every
 > existing row held an empty string.
+>
+> **Task 2 UI follow-ups (2026-12-05, same day):** the logo is managed in its own
+> "Logo" tab in the Revision view (Documents / Logo / Children, Documents default;
+> `tab` param honors `logo`). In the BOM detail pane the logo sits in the panel
+> header, top right — a default "profile image" placeholder (`fa-user` glyph,
+> FA 4.5.0) when none is attached — and selecting another tree node no longer
+> flickers the pane: the previous content stays on screen (dimmed via a
+> `switching` class) until the new data is ready, then swaps atomically.
 
 ---
 
@@ -1179,10 +1187,11 @@ These are the only edits to the two DAOs.
 | `res/js/plm/Parts.js` | rebuild Sourcing area; drop `isPartManufacturer`/`manufacturerSelect` |
 | `res/html/parts.html` | two tabs (Manufacturers/Suppliers); fix doubled `x-data`; drop "Is Manufacturer" |
 
-## 15. Round 6 — BOM detail pane, revision logo, ItemContainer focus-edit (noted 2026-12-04; **Task 1 implemented 2026-12-05**)
+## 15. Round 6 — BOM detail pane, revision logo, ItemContainer focus-edit (noted 2026-12-04; **Tasks 1 + 2 implemented 2026-12-05**)
 
-Marker: the tasks below were written down for the next round. Task 1 (§15.1) is
-implemented (2026-12-05, uncommitted); Tasks 2 and 3 have not been started yet.
+Marker: the tasks below were written down for the next round. Task 1 (§15.1) and
+Task 2 (§15.2) are implemented (2026-12-05, committed); Task 3 (§15.3) has not
+been started yet.
 
 Working-tree note (uncommitted at the time of writing, to be committed with this
 section or as separate housekeeping):
@@ -1212,8 +1221,10 @@ pane. Sections to show:
    (SPN per supplier, company name).
 5. **Documents** — the uploaded documents of the revision (section already
    present in the pane, backed by `nodeDetails.documents`).
-   (Task 2 later added a **Logo** section right after the Revision section,
-   shown when the revision has an attached logo.)
+   (Task 2 added the **Logo** display: a "Logo" section with the file-name
+   caption + Manage link, shown when a logo is attached; the logo *image*
+   itself sits in the panel header, top right — see the 2026-12-05 UI
+   follow-up at the end of this section.)
 
 In addition, **editing the revision or the part shall be possible**, as currently
 done for the revision only (today: a "Open Revision Editor" link to the admin
@@ -1301,6 +1312,23 @@ Relevant starting points (verified 2026-12-04):
   `suppliers`, with `setTab()` still guarding the MPN-scoped Suppliers
   tab). Suppliers stay managed per MPN row in that tab, per the data
   model.
+ - **Smooth node switching, no flicker (2026-12-05, plugin `20f747e`):**
+   selecting another tree node used to blank the pane — `setNodeDetails()`
+   set `detail.loading = true` immediately, the `x-show="detail.loading
+   == false"` guards hid every section, the pane collapsed to its header,
+   then re-expanded when the fetch finished (the visible flicker). Now
+   `setNodeDetails()` keeps the previous node's content on screen: it sets a
+   `switching` flag (rendered as the `switching` class on `.bom-details`,
+   dimmed to `opacity: 0.55` with a 0.15s transition in
+   `07-plugin-plm.scss`) and fetches the detail object in a new
+   `fetchDetail()`; only when it resolves are `nodeDetails`/`detail`/
+   `switching` updated together, so the swap is atomic. A generation
+   counter (`this._gen`) discards stale responses if another node is clicked
+   mid-fetch; a fetch failure degrades to an empty detail (previous
+   behavior) and the pane still switches. The `detail.loading` state and all
+   its `x-show` guards (incl. the "Loading details…" paragraph) are gone;
+   Manufacturers/Documents are always rendered, showing their "no data" rows
+   when empty.
 
 ### 15.2 Task 2 — Revision logo — **implemented 2026-12-05**
 
@@ -1343,13 +1371,22 @@ shall be shown in the details box (the side pane from Task 1).
   "Replace…" (attached state, with a preview `<img>`, file name,
   size/uploader/date meta, and Remove). `BomControl.setNodeDetails()` fetches
   the logo in the existing `Promise.all` (a logo failure is swallowed to `null`
-  so it cannot take the pane down) and the BOM pane shows a "Logo" section with
-  the image when one is attached (hidden otherwise); its "Manage" link points
-  at the editor with `&tab=logo` via a new `revisionLogoUrl()` helper.
-- Styles added to `07-plugin-plm.scss` (`.bom-logo*`, `.logo-caption` in the
-  BOM pane; `.cat-canvas.logo-canvas`, `.logo-attached`, `.logo-preview*`,
-  `.logo-meta`, `.logo-actions`, `.btn-remove-logo` in the Logo tab); CSS
-  rebuilt with the synthhead-tools compile script.
+  so it cannot take the pane down). In the BOM detail pane the logo **image**
+  sits in the panel header, top right (`.details-header` flex row: part
+  description left, logo right) — with an `@error` fallback that drops to the
+  placeholder if the bytes fail. When **no** logo is attached, a default
+  "profile image" placeholder is shown: a bordered box with a `fa-user` glyph
+  (the wiki ships Font Awesome **4.5.0**, so `fa-user-circle-o` from 4.7+ is
+  **not available** — verified against `lib/styles/font-awesome`), linking to
+  the editor's Logo tab via `revisionLogoUrl()`. A residual "Logo" section
+  under the Revision section holds only the file-name caption (download link)
+  + Manage link; the image is not duplicated there.
+- Styles added to `07-plugin-plm.scss` (`.details-header`, `.bom-logo-link` /
+  `.bom-logo` (96×72 header box), `.bom-logo-default` placeholder,
+  `.logo-caption` (caption link) in the BOM pane; `.cat-canvas.logo-canvas`,
+  `.logo-attached`, `.logo-preview*`, `.logo-meta`, `.logo-actions`,
+  `.btn-remove-logo` in the Logo tab); CSS rebuilt with the synthhead-tools
+  compile script.
 
 **Reference column removed** (same change): the `reference` field was dropped
 from the revision object entirely — `db/update0005.sql` (`ALTER TABLE
