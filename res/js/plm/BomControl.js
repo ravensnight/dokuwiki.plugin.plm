@@ -12,7 +12,8 @@ class BomControl extends Application {
         this.partNode = null;
         this.nodeDetails = null;
         this.selectedNodeId = null;
-        this.detail = { loading: false, manufacturers: null, documents: null, logo: null };
+        this.switching = false;
+        this.detail = { manufacturers: null, documents: null, logo: null };
         this.nodeApi = new Api('content/versions');
         this.categories = null;
         this.statusList = null;
@@ -69,41 +70,58 @@ class BomControl extends Application {
      * revision row, plus the BOM join fields (quantity, designators, variantIDs).
      * What it does not carry is the manufacturer/supplier links and the uploaded
      * documents, so those are fetched by id into `this.detail`.
+     *
+     * To keep the pane smooth when switching between nodes, the previous node's
+     * content is kept visible (dimmed via `switching`) until the new data is
+     * ready, then swapped atomically. A generation counter discards stale
+     * responses if the user clicks another node before the current fetch
+     * finishes. If the fetch itself fails, the pane still switches to the new
+     * node and degrades to an empty detail (same as before this change).
      */
     async setNodeDetails(node) {
-        this.nodeDetails = node;
-        // Remember the selected revision so the tree entry can be styled
-        // (focus on a link would be lost on any click away).
+        // Remember the selection so the tree entry can be styled (focus on a
+        // link would be lost on any click away).
         this.selectedNodeId = node.id;
+        // Keep the previous content on screen, dimmed, while the new data
+        // loads; the swap below reveals the new node in one step.
+        this.switching = true;
+        this._gen = (this._gen || 0) + 1;
+        const gen = this._gen;
 
-        this.detail = {
-            loading: true,
-            manufacturers: null,
-            documents: null,
-            logo: null
-        };
-
+        let detail = null;
         try {
-            const [manufacturers, documents, logo] = await Promise.all([
-                this.fetchManufacturers(node.part_id),
-                this.fetchDocuments(node.id),
-                this.fetchLogo(node.id)
-            ]);
-
-            this.detail = {
-                loading: false,
-                manufacturers: manufacturers,
-                documents: documents,
-                logo: logo
-            };
+            detail = await this.fetchDetail(node);
         } catch (e) {
-            this.detail = {
-                loading: false,
-                manufacturers: null,
-                documents: null,
-                logo: null
-            };
+            detail = null; // degrade to an empty detail (see below)
         }
+        if (gen !== this._gen) return; // a newer selection superseded this one
+
+        this.nodeDetails = node;
+        this.detail = detail == null
+            ? { manufacturers: null, documents: null, logo: null }
+            : detail;
+        this.switching = false;
+    }
+
+    /**
+     * Fetch the manufacturer/supplier links, uploaded documents and logo for a
+     * revision. Resolves to a complete detail object; a missing or failing logo
+     * degrades to null so one problem cannot blank the pane. May reject if a
+     * fetch fails outright, which setNodeDetails() handles by degrading to an
+     * empty detail.
+     */
+    async fetchDetail(node) {
+        const [manufacturers, documents, logo] = await Promise.all([
+            this.fetchManufacturers(node.part_id),
+            this.fetchDocuments(node.id),
+            this.fetchLogo(node.id)
+        ]);
+
+        return {
+            manufacturers: manufacturers,
+            documents: documents,
+            logo: logo
+        };
     }
 
     /**
