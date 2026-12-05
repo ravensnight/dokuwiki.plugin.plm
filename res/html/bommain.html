@@ -21,7 +21,27 @@
         <!-- Details for the selected node; data is fetched by id in setNodeDetails() -->
         <template x-if="nodeDetails != null">
             <div class="bom-details">
-                <h3 x-text="nodeDetails.part_description"></h3>
+                <div class="details-header">
+                    <h3 x-text="nodeDetails.part_description"></h3>
+
+                    <!-- Revision logo in the top right; a default
+                         "profile image" placeholder when none is attached. -->
+                    <template x-if="detail.logo != null">
+                        <a class="bom-logo-link" :href="detail.logo.url" target="_blank" :title="detail.logo.fileName">
+                            <img class="bom-logo" :src="detail.logo.url" :alt="detail.logo.fileName" @error="detail.logo = null">
+                        </a>
+                    </template>
+                    <template x-if="detail.logo == null">
+                        <span class="bom-logo-default" :title="revisionLogoUrl(nodeDetails.id) || 'No logo attached'">
+                            <template x-if="revisionLogoUrl(nodeDetails.id)">
+                                <a :href="revisionLogoUrl(nodeDetails.id)"><i class="fa fa-user"></i></a>
+                            </template>
+                            <template x-if="!revisionLogoUrl(nodeDetails.id)">
+                                <i class="fa fa-user"></i>
+                            </template>
+                        </span>
+                    </template>
+                </div>
 
                 <p x-show="detail.loading == true">Loading details…</p>
 
@@ -81,7 +101,8 @@
                     </table>
                 </div>
 
-                <!-- 2b. Attached logo for the revision -->
+                <!-- 2b. Attached logo meta for the revision (the image
+                     itself is shown in the panel header, top right) -->
                 <div class="section logo" x-show="detail.loading == false && detail.logo != null">
                     <div class="section-header">
                         <h4>Logo</h4>
@@ -89,10 +110,7 @@
                             <a class="section-link" :href="revisionLogoUrl(nodeDetails.id)"><i class="fa fa-image"></i>Manage</a>
                         </template>
                     </div>
-                    <a class="bom-logo-link" :href="detail.logo.url" target="_blank">
-                        <img class="bom-logo" :src="detail.logo.url" :alt="detail.logo.fileName">
-                    </a>
-                    <p class="logo-caption" x-text="detail.logo.fileName"></p>
+                    <a class="logo-caption" :href="detail.logo.url" target="_blank" x-text="detail.logo.fileName"></a>
                 </div>
 
                 <!-- 3. BOM join data (quantity / designators / variantIDs) -->
