@@ -160,7 +160,6 @@ class Parts {
         const defaults = {
             "id" : null,
             "revisionTag" : '',
-            "reference" : '',
             "statusId": this.firstActiveId(this.statusList),
             "partId" : part.id
         };
@@ -191,11 +190,6 @@ class Parts {
                             "label": "Status",
                             "editable": true,
                             "choice": this.statusList,
-                        },
-                        {
-                            "name": "reference",
-                            "label": "Reference",
-                            "editable": true,
                         },
                         {
                             "name": "part_id",

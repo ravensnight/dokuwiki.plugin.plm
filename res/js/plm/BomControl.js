@@ -12,7 +12,7 @@ class BomControl extends Application {
         this.partNode = null;
         this.nodeDetails = null;
         this.selectedNodeId = null;
-        this.detail = { loading: false, manufacturers: null, documents: null };
+        this.detail = { loading: false, manufacturers: null, documents: null, logo: null };
         this.nodeApi = new Api('content/versions');
         this.categories = null;
         this.statusList = null;
@@ -79,25 +79,29 @@ class BomControl extends Application {
         this.detail = {
             loading: true,
             manufacturers: null,
-            documents: null
+            documents: null,
+            logo: null
         };
 
         try {
-            const [manufacturers, documents] = await Promise.all([
+            const [manufacturers, documents, logo] = await Promise.all([
                 this.fetchManufacturers(node.part_id),
-                this.fetchDocuments(node.id)
+                this.fetchDocuments(node.id),
+                this.fetchLogo(node.id)
             ]);
 
             this.detail = {
                 loading: false,
                 manufacturers: manufacturers,
-                documents: documents
+                documents: documents,
+                logo: logo
             };
         } catch (e) {
             this.detail = {
                 loading: false,
                 manufacturers: null,
-                documents: null
+                documents: null,
+                logo: null
             };
         }
     }
@@ -142,6 +146,24 @@ class BomControl extends Application {
         var api = new Api(`documents/${revisionId}`);
         const documents = await api.all();
         return documents == null ? [] : documents;
+    }
+
+    /**
+     * Fetch the attached logo for a revision (or null when none is set).
+     * The logo route returns a JSON null for "no logo", so the result is
+     * the metadata object or null. A fetch failure is treated as no logo
+     * so a logo problem cannot take the whole detail pane down.
+     */
+    async fetchLogo(revisionId) {
+        if (revisionId == null) return null;
+
+        var api = new Api(`logo/${revisionId}`);
+        try {
+            const logo = await api.all();
+            return logo == null ? null : logo;
+        } catch (e) {
+            return null;
+        }
     }
 
     /**

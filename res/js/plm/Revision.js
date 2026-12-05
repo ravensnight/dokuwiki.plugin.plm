@@ -26,6 +26,13 @@ class Revision  {
         this.activeUpload = null;  // { fileName, progress } for the progress bar
         this.uploadError = null;
         this.dragCat = {};         // per-category drag highlight { catId: { over, depth } }
+
+        // Revision logo state
+        this.logo = null;          // { id, fileName, size, uploadedBy, created, url } | null
+        this.logoLoading = false;
+        this.logoFile = null;      // File chosen via the file picker
+        this.logoUploading = false;
+        this.logoError = null;
     }
 
     async setup() {
@@ -66,7 +73,8 @@ class Revision  {
 
         if (this.revision) {            
 
-            // load attached documents
+            // load attached logo + documents
+            await this.loadLogo();
             this.docList = this.buildDocumentList();
             await this.docList.loadItems(true);
 
@@ -147,11 +155,6 @@ class Revision  {
                         "select" : true,
                         "value": (item) => { return item.quantity > 0 ? 'true' : 'false'; },
                         "html": (item) => { return (item.quantity > 0) ? "<i class='fa fa-check-square-o' >" : "<i class='fa fa-square-o' >"; }
-                    },
-                    {
-                        "name": "reference",
-                        "label": "Reference",
-                        "hidden": true
                     },
                     {
                         "name": "designators",
@@ -544,6 +547,87 @@ class Revision  {
     getDocumentUrl(doc) {
         if ((this.revision == null) || (doc == null)) return '#';
         return new Api('documents').downloadUrl(this.revision.id, doc.id);
+    }
+
+    // ------------------------------------------------------------------
+    // Revision logo
+    // ------------------------------------------------------------------
+
+    /**
+     * Fetch the attached logo for this revision (or null). A 404-free design:
+     * the route returns a JSON null when no logo is set, so any non-null
+     * result is the logo metadata.
+     */
+    async loadLogo() {
+        if (this.revision == null) {
+            this.logo = null;
+            return;
+        }
+        this.logoLoading = true;
+        try {
+            var api = new Api(`logo/${this.revision.id}`);
+            this.logo = await api.all();
+        } catch (e) {
+            this.logo = null;
+        }
+        this.logoLoading = false;
+    }
+
+    onLogoChosen($event) {
+        const input = $event.target;
+        if (input.files && input.files.length > 0) {
+            this.logoFile = input.files[0];
+            this.logoError = null;
+        }
+        input.value = '';
+    }
+
+    onLogoDragOver($event) {
+        $event.preventDefault();
+    }
+
+    onLogoDrop($event) {
+        $event.preventDefault();
+        const files = ($event.dataTransfer != null) ? $event.dataTransfer.files : null;
+        if (files && files.length > 0) {
+            this.logoFile = files[0];
+            this.logoError = null;
+        }
+    }
+
+    async uploadLogo($event) {
+        if ($event && $event.preventDefault) $event.preventDefault();
+
+        if ((this.revision == null) || this.logoUploading || (this.logoFile == null)) return;
+
+        this.logoUploading = true;
+        this.logoError = null;
+
+        try {
+            var api = new Api(`logo/${this.revision.id}`);
+            this.logo = await api.upload(this.logoFile, null, null);
+            this.logoFile = null;
+        } catch (e) {
+            this.logoError = e.message;
+        }
+        this.logoUploading = false;
+    }
+
+    async deleteLogo() {
+        if ((this.revision == null) || (this.logo == null)) return;
+
+        if (!confirm('Remove the logo from this revision? The stored image and its record will be deleted.')) {
+            return;
+        }
+
+        try {
+            var api = new Api('logo');
+            await api.delete(this.revision.id);
+            this.logo = null;
+            this.logoError = null;
+        } catch (e) {
+            this.logoError = e.message;
+        }
     }
 
     isDocumentPdf(doc) {

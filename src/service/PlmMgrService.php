@@ -78,6 +78,10 @@ class PlmMgrService {
                     $this->registry[$name] = new PlmMgrBOM();
                     break;
 
+                case 'revisionlogo':
+                    $this->registry[$name] = new PlmMgrRevisionLogo();
+                    break;
+
                 default:
                     throw new Exception("SubService not defined: " . $name);
             }
@@ -140,5 +144,15 @@ class PlmMgrService {
         /** @var PlmMgrDocuments $subService */
         $subService = $this->getSubService('documents');
         return $subService->download($docId);
+    }
+
+    /**
+     * Download the stored revision logo as a streamable response payload.
+     * @return array{headers: array<string,string>, body: string}
+     */
+    public function downloadLogo(int $revisionId) : array {
+        /** @var PlmMgrRevisionLogo $subService */
+        $subService = $this->getSubService('revisionlogo');
+        return $subService->download($revisionId);
     }
 }

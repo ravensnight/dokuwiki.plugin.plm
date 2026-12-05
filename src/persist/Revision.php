@@ -3,21 +3,18 @@
 class Revision extends DbObject {
 
     public string $revisionTag;
-    public ?string $reference;
     public int $partId;
     public int $statusId;
 
     public function assign(array $fields) {
         $this->revisionTag = $fields['revision_tag'];
-        $this->reference = $fields['reference'];
         $this->partId = $fields['part_id'];
         $this->statusId = $fields['status_id'];
     }
 
-    public static function createNew(Part $part, Status $status, string $revisionTag, ?string $reference = null) : self {
+    public static function createNew(Part $part, Status $status, string $revisionTag) : self {
         return new self([
             'revision_tag' => $revisionTag,
-            'reference' => $reference,
             'part_id' => $part->pk,
             'status_id' => $status->pk
         ]);
@@ -151,11 +148,10 @@ class Revision extends DbObject {
     {
         if (empty($this->pk)) {
             // Create new part version - get a new ID and insert
-            $q = "INSERT INTO plm_part_revision (revision_tag, reference, part_id, status_id) VALUES (:revision_tag, :reference, :part_id, :status_id)";
+            $q = "INSERT INTO plm_part_revision (revision_tag, part_id, status_id) VALUES (:revision_tag, :part_id, :status_id)";
 
             $db->querySingle($q, [
                 'revision_tag' => $this->revisionTag,
-                'reference' => $this->reference,
                 'part_id' => $this->partId,
                 'status_id' => $this->statusId
             ]);
@@ -164,12 +160,11 @@ class Revision extends DbObject {
             $this->pk = $db->lastInsertedId('plm_part_revision');
         } else {
             // Update existing part version
-            $q = "UPDATE plm_part_revision SET revision_tag = :revision_tag, reference = :reference, part_id = :part_id, status_id = :status_id WHERE id = :id";
+            $q = "UPDATE plm_part_revision SET revision_tag = :revision_tag, part_id = :part_id, status_id = :status_id WHERE id = :id";
 
             $db->querySingle($q, [
                 'id' => $this->pk,
                 'revision_tag' => $this->revisionTag,
-                'reference' => $this->reference,
                 'part_id' => $this->partId,
                 'status_id' => $this->statusId
             ]);

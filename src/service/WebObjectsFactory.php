@@ -18,7 +18,6 @@ class WebObjectsFactory {
         $res = [
             "id" => $rev->pk,
             "revisionTag" => $rev->revisionTag,
-            "reference" => $rev->reference,
             "statusId" => $rev->statusId,
         ];
 

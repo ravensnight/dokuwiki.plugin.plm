@@ -32,13 +32,21 @@
 > of suppliers to the selected MPN, and the broken "Is Manufacturer" column removed. **Verified
 > 2026-12-05 — Round 5 closed.**
 >
-> **Round 6 (§15): Task 1 (BOM detail side pane) implemented 2026-12-05 (uncommitted at the
-> time of writing):** the side pane in `bommain.html` now stacks five sections — Part,
-> Revision, Usage-in-BOM (the BOM-join-only fields), Manufacturers (with per-MPN nested
-> supplier rows) and Documents — fetched in `BomControl.setNodeDetails()` (part + revision
-> fields already in the node payload; MPN/SPN/documents fetched by id in parallel). New
-> "Open Part Editor" link (admin page `view=parts&partId=…`, part auto-focused); the
-> existing "Open Revision Editor" link kept.
+> **Round 6 (§15): Task 1 (BOM detail side pane) implemented and committed 2026-12-05**
+> (plugin commit `085f0bb`, pushed): the side pane in `bommain.html` now stacks five
+> sections — Part, Revision, Usage-in-BOM (the BOM-join-only fields), Manufacturers (with
+> per-MPN nested supplier rows) and Documents — fetched in `BomControl.setNodeDetails()`
+> (part + revision fields already in the node payload; MPN/SPN/documents fetched by id in
+> parallel). New "Open Part Editor" link (admin page `view=parts&partId=…`, part
+> auto-focused); the existing "Open Revision Editor" link kept.
+>
+> **Task 2 (revision logo) implemented 2026-12-05** (§15.2): a per-revision logo is
+> attachable in the Revision view and shown in the BOM detail side pane. Dedicated
+> `plm_revision_logo` table (one row per revision, replace-on-reupload), files under
+> `data/media/plm/logos/revision/<revisionId>/`, served only via the authed +
+> traversal-guarded `logo/…` API. The unused `reference` column was dropped from the
+> revision object (DB via `db/update0005.sql`, PHP, all UI) — no data at risk, every
+> existing row held an empty string.
 
 ---
 
@@ -1188,7 +1196,7 @@ section or as separate housekeeping):
   removed. The backend `content/companies` route is unchanged (still used by the
   sub-tab and by `Parts.js`).
 
-### 15.1 Task 1 — Professional BOM detail side pane for a part revision — **implemented 2026-12-05 (uncommitted)**
+### 15.1 Task 1 — Professional BOM detail side pane for a part revision — **implemented 2026-12-05 (committed `085f0bb`, pushed)**
 
 Goal: the **BOM Details** view on the BOM macro page (`res/html/bommain.html`) shall
 show **all details available for a part revision** in the (already started) side
@@ -1196,14 +1204,16 @@ pane. Sections to show:
 
 1. **Part data** — ipn, description, category, … (the `plm_part` row of the
    revision's part).
-2. **Revision data** — revisionTag, status, reference, dates, … (the
-   `plm_part_revision` row).
+2. **Revision data** — revisionTag, status, revision ID, … (the
+   `plm_part_revision` row; the `reference` column was dropped in Task 2).
 3. **Manufacturer data** — the `plm_manufacturer_part` rows for the part (MPN per
    manufacturer, company name).
 4. **Supplier data** — the `plm_supplier_part` rows scoped to the MPN rows
    (SPN per supplier, company name).
 5. **Documents** — the uploaded documents of the revision (section already
    present in the pane, backed by `nodeDetails.documents`).
+   (Task 2 later added a **Logo** section right after the Revision section,
+   shown when the revision has an attached logo.)
 
 In addition, **editing the revision or the part shall be possible**, as currently
 done for the revision only (today: a "Open Revision Editor" link to the admin
@@ -1292,22 +1302,62 @@ Relevant starting points (verified 2026-12-04):
   tab). Suppliers stay managed per MPN row in that tab, per the data
   model.
 
-### 15.2 Task 2 — Revision logo
+### 15.2 Task 2 — Revision logo — **implemented 2026-12-05**
 
 Goal: part revisions shall provide the possibility to **attach a logo**
 (similar to documents). When the revision is selected in the BOM tree, the logo
 shall be shown in the details box (the side pane from Task 1).
 
-Relevant starting points (verified 2026-12-04):
-- "Similar to documents" should reuse the document-upload pattern: files stored
-  under the plugin media dir `<wiki>/data/media/plm/…`, metadata in a DB table,
-  random hex on-disk name, original name kept, download served only through the
-  authed + traversal-guarded API route (see §9/§10 for the document mechanism).
-- Design decision to take: a dedicated `plm_revision_logo`/logo column vs.
-  reusing `plm_documents` with a flag/type (one logo per revision implies
-  replace-on-reupload semantics, unlike the multi-document list).
-- The BOM pane display then needs the logo URL in the node details (ties into
-  Task 1's data source).
+**Design decisions taken:**
+- **Dedicated `plm_revision_logo` table** (not reusing `plm_documents`): one row
+  per revision (`revision_id` UNIQUE, `ON DELETE CASCADE`), replace-on-reupload
+  semantics. Reusing `plm_documents` would need a type/flag + uniqueness hack and
+  would pollute the per-revision document list with the logo.
+- **Mirrors the document-upload pattern**: files under the DokuWiki media folder
+  `<wiki>/data/media/plm/logos/revision/<revisionId>/<random-hex>.<ext>`; only
+  metadata + the relative `media_path` stored; the original upload name kept in
+  `file_name`; bytes served only through the authed + traversal-guarded download
+  route (never a direct URL). Only image extensions accepted
+  (png/jpg/jpeg/gif/webp/svg/bmp, MIME map drives the `Content-Type`); 5 MB
+  fallback cap. No `migrateLayout` — brand-new layout.
+
+**Implementation:**
+- `db/update0005.sql`: creates `plm_revision_logo` and drops the now-unused
+  `reference` column (see below). Bumped `db/latest.version` 4→5; migration
+  applied to the live install (now at `dbversion=5`).
+- `src/persist/RevisionLogo.php` (DAO: `byPK`, `byRevisionId`, `createNew`,
+  `fileName()`, `save`, `delete`), `src/service/PlmMgrRevisionLogo.php`
+  (`getData`/`create`/`delete` + `download()` returning `{headers, body}` with a
+  traversal-guarded `resolve()`, image-only validation, replace-on-reupload),
+  `src/api/LogoApi.php` (route `logo/…`: `GET logo/<id>` reader → object or
+  `null`, `POST logo/<id>` author multipart `file`, `DELETE logo/<id>` author,
+  `GET logo/<id>/download` reader → inline image bytes; `PUT` →
+  methodNotAllowed). Wired into `PlmMgrService` (`case 'revisionlogo'`,
+  `downloadLogo()`), `AbstractApi::handleRequest` (`case 'logo'`), and `init.php`.
+- **Front-end:** the Revision view (`revision.html` + `Revision.js`) gained a
+  **Logo** section under the revision details table: a single always-present
+  hidden file input drives both "Choose Image…" (no-logo state, with a drag-drop
+  canvas) and "Replace…" (attached state, with a preview `<img>`, file name,
+  size/uploader/date meta, and Remove). `BomControl.setNodeDetails()` fetches
+  the logo in the existing `Promise.all` (a logo failure is swallowed to `null`
+  so it cannot take the pane down) and the BOM pane shows a "Logo" section with
+  the image when one is attached (hidden otherwise).
+- Styles added to `07-plugin-plm.scss` (`.bom-logo*`, `.logo-caption` in the
+  BOM pane; `.logo-section`, `.cat-canvas.logo-canvas`, `.logo-attached`,
+  `.logo-preview*`, `.logo-meta`, `.logo-actions`, `.btn-remove-logo` in the
+  Revision view); CSS rebuilt with the synthhead-tools compile script.
+
+**Reference column removed** (same change): the `reference` field was dropped
+from the revision object entirely — `db/update0005.sql` (`ALTER TABLE
+plm_part_revision DROP COLUMN reference`), `src/persist/Revision.php` (prop,
+`assign()`, `createNew()` arity, INSERT/UPDATE), `src/service/PlmMgrVersions.php`
+(no longer reads `reference`; `createNew` arity), `src/service/WebObjectsFactory.php`
+(`reference` key removed from `buildRevisionData`, which covers both the BOM node
+payload and the revision editor), and the UI (`revision.html` details table,
+`bommain.html` pane, `Parts.js` defaults + revisions container, `Revision.js`
+childList hidden field). `db/update0001.sql` left untouched (historical schema).
+Safe to drop: the live install had 28 revisions, 26 with `reference` non-NULL but
+**all empty strings** — no data lost.
 
 ### 15.3 Task 3 — ItemContainer focus-edit mode
 
@@ -1342,11 +1392,12 @@ Relevant starting points (verified 2026-12-04):
 
 ### 15.4 Planning notes (to fill in the next round)
 
-- Task order suggestion: 15.3 (shared infrastructure) → 15.1 (pane, uses the
-  Round 5 MPN/SPN services read-only) → 15.2 (logo, needs a schema decision).
-- No DB migration exists yet for any of the three tasks; Task 2 will need one
-  (`db/update0005.sql` or later, following the version-gating rules in
-  AGENTS.md §3.5).
-- Style: the pane/sections should reuse existing `.section`/table styles from
-  `07-plugin-plm.scss`; verify against the SCSS before adding new classes.
+- Remaining: **Task 3 (ItemContainer focus-edit, §15.3)** — the only Round 6
+  task not yet implemented.
+- DB migrations: Task 2 consumed `db/update0005.sql` (logo table + `reference`
+  column drop, applied to the live install, `dbversion=5`). The next task will
+  need `db/update0006.sql`, following the version-gating rules in AGENTS.md §3.5.
+- Style: the pane/sections reuse the `.section`/table styles from
+  `07-plugin-plm.scss`; new logo styles were added in the same change and the
+  CSS rebuilt with the synthhead-tools compile script.
 

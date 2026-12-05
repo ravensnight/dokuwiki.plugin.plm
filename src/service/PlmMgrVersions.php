@@ -110,10 +110,6 @@ class PlmMgrVersions extends PlmMgrBase {
             $v->revisionTag = $inputData['revisionTag'];
         }
 
-        if (isset($inputData['reference'])) {
-            $v->reference = $inputData['reference'];
-        }
-
         // Save the updated version
         $v->save($db);
 
@@ -141,7 +137,7 @@ class PlmMgrVersions extends PlmMgrBase {
         }
         $revisionTag = $inputData['revisionTag'];
 
-        $createdVersion = Revision::createNew($part, $stat, $revisionTag, $inputData['reference']);
+        $createdVersion = Revision::createNew($part, $stat, $revisionTag);
         $createdVersion->save($db);
 
         return WebObjectsFactory::buildRevisionData($createdVersion);
