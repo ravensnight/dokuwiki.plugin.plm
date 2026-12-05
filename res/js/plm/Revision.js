@@ -16,7 +16,7 @@ class Revision  {
         this.variantList = null;
         this.selectedChild = null;
         this.selectedCategory = null;
-        this.tab = 'structure'
+        this.tab = 'documents'
 
         // Document / upload state
         this.selectedFiles = [];   // [{ file, name, type, size, categoryId, status, progress, error }]
@@ -40,7 +40,7 @@ class Revision  {
         // Initial tab from the URL (e.g. the BOM pane's "Manage documents"
         // link opens the editor directly on the Documents tab). Only known
         // tab values are honored; anything else keeps the default.
-        if (this.context && (this.context['tab'] === 'documents' || this.context['tab'] === 'structure')) {
+        if (this.context && ['documents', 'logo', 'structure'].includes(this.context['tab'])) {
             this.tab = this.context['tab'];
         }
 

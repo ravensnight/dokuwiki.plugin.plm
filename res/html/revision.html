@@ -42,88 +42,10 @@
                 </tbody>
             </table>
 
-            <!-- Revision logo -->
-            <div class="logo-section">
-                <h3><i class="fa fa-image"></i> Logo</h3>
-
-                <!-- Single hidden file input, always present so both the
-                     "Choose Image" and "Replace…" buttons can drive it. -->
-                <input
-                    type="file"
-                    id="logoInput"
-                    x-ref="logoInput"
-                    @change="onLogoChosen($event)"
-                    accept="image/png, image/jpeg, image/gif, image/webp, image/svg+xml, image/bmp"
-                    class="file-input-hidden"
-                >
-
-                <template x-if="logoLoading">
-                    <p class="info">Loading logo&hellip;</p>
-                </template>
-
-                <!-- Attached logo -->
-                <template x-if="!logoLoading && (logo != null)">
-                    <div class="logo-attached">
-                        <a class="logo-preview-link" :href="logo.url" target="_blank">
-                            <img class="logo-preview" :src="logo.url" :alt="logo.fileName">
-                        </a>
-                        <div class="logo-meta">
-                            <a :href="logo.url" target="_blank" class="logo-name" x-text="logo.fileName"></a>
-                            <span class="logo-sub" x-text="`${formatFileSize(logo.size)} &middot; uploaded by ${logo.uploadedBy || '—'} on ${formatDate(logo.created)}`"></span>
-                        </div>
-                        <div class="logo-actions">
-                            <button type="button" @click="$refs.logoInput.click()" class="btn-file-choose">
-                                <i class="fa fa-refresh"></i> Replace&hellip;
-                            </button>
-                            <button type="button" @click="deleteLogo()" class="btn-remove-logo">
-                                <i class="fa fa-trash-o"></i> Remove
-                            </button>
-                        </div>
-                    </div>
-                </template>
-
-                <!-- No logo attached: upload form -->
-                <template x-if="!logoLoading && (logo == null)">
-                    <form enctype="multipart/form-data" class="upload-form" @submit.prevent="uploadLogo($event)">
-                        <div
-                            class="cat-canvas logo-canvas"
-                            @dragover.prevent="onLogoDragOver($event)"
-                            @drop.prevent="onLogoDrop($event)"
-                        >
-                            <template x-if="logoFile == null">
-                                <span>
-                                    <i class="fa fa-image cat-canvas-icon"></i><br>
-                                    Drag an image here, or
-                                </span>
-                            </template>
-                            <template x-if="logoFile != null">
-                                <span x-text="`Selected: ${logoFile.name}`"></span>
-                            </template>
-                        </div>
-
-                        <div class="file-drop-content">
-                            <button type="button" @click="$refs.logoInput.click()" class="btn-file-choose">
-                                <i class="fa fa-folder-open"></i> Choose Image&hellip;
-                            </button>
-                        </div>
-
-                        <div x-show="logoError" class="upload-error-box">
-                            <i class="fa fa-exclamation-triangle"></i> <span x-text="logoError"></span>
-                        </div>
-
-                        <div class="upload-actions">
-                            <button type="submit" :disabled="logoUploading || logoFile == null" class="btn-primary btn-upload">
-                                <i class="fa fa-cloud-upload"></i>
-                                <span x-text="logoUploading ? 'Uploading…' : 'Upload Logo'"></span>
-                            </button>
-                        </div>
-                    </form>
-                </template>
-            </div>
-
             <nav class="navigation">
-                <button :class="{ 'selected' : tab == 'structure' }" @click="setTab('structure')">Children</button>
                 <button :class="{ 'selected' : tab == 'documents' }" @click="setTab('documents')">Documents</button>
+                <button :class="{ 'selected' : tab == 'logo' }" @click="setTab('logo')">Logo</button>
+                <button :class="{ 'selected' : tab == 'structure' }" @click="setTab('structure')">Children</button>
             </nav>
 
         </section>
@@ -293,6 +215,85 @@
                 </div>
             </template>
         </div>
+    </section>
+
+    <!-- Logo tab -->
+    <section class="logo-container" x-show="(tab == 'logo') && (revision != null)">
+        <h3><i class="fa fa-image"></i> Revision Logo</h3>
+
+        <!-- Single hidden file input, always present so both the
+             "Choose Image" and "Replace…" buttons can drive it. -->
+        <input
+            type="file"
+            id="logoInput"
+            x-ref="logoInput"
+            @change="onLogoChosen($event)"
+            accept="image/png, image/jpeg, image/gif, image/webp, image/svg+xml, image/bmp"
+            class="file-input-hidden"
+        >
+
+        <template x-if="logoLoading">
+            <p class="info">Loading logo&hellip;</p>
+        </template>
+
+        <!-- Attached logo -->
+        <template x-if="!logoLoading && (logo != null)">
+            <div class="logo-attached">
+                <a class="logo-preview-link" :href="logo.url" target="_blank">
+                    <img class="logo-preview" :src="logo.url" :alt="logo.fileName">
+                </a>
+                <div class="logo-meta">
+                    <a :href="logo.url" target="_blank" class="logo-name" x-text="logo.fileName"></a>
+                    <span class="logo-sub" x-text="`${formatFileSize(logo.size)} &middot; uploaded by ${logo.uploadedBy || '—'} on ${formatDate(logo.created)}`"></span>
+                </div>
+                <div class="logo-actions">
+                    <button type="button" @click="$refs.logoInput.click()" class="btn-file-choose">
+                        <i class="fa fa-refresh"></i> Replace&hellip;
+                    </button>
+                    <button type="button" @click="deleteLogo()" class="btn-remove-logo">
+                        <i class="fa fa-trash-o"></i> Remove
+                    </button>
+                </div>
+            </div>
+        </template>
+
+        <!-- No logo attached: upload form -->
+        <template x-if="!logoLoading && (logo == null)">
+            <form enctype="multipart/form-data" class="upload-form" @submit.prevent="uploadLogo($event)">
+                <div
+                    class="cat-canvas logo-canvas"
+                    @dragover.prevent="onLogoDragOver($event)"
+                    @drop.prevent="onLogoDrop($event)"
+                >
+                    <template x-if="logoFile == null">
+                        <span>
+                            <i class="fa fa-image cat-canvas-icon"></i><br>
+                            Drag an image here, or
+                        </span>
+                    </template>
+                    <template x-if="logoFile != null">
+                        <span x-text="`Selected: ${logoFile.name}`"></span>
+                    </template>
+                </div>
+
+                <div class="file-drop-content">
+                    <button type="button" @click="$refs.logoInput.click()" class="btn-file-choose">
+                        <i class="fa fa-folder-open"></i> Choose Image&hellip;
+                    </button>
+                </div>
+
+                <div x-show="logoError" class="upload-error-box">
+                    <i class="fa fa-exclamation-triangle"></i> <span x-text="logoError"></span>
+                </div>
+
+                <div class="upload-actions">
+                    <button type="submit" :disabled="logoUploading || logoFile == null" class="btn-primary btn-upload">
+                        <i class="fa fa-cloud-upload"></i>
+                        <span x-text="logoUploading ? 'Uploading…' : 'Upload Logo'"></span>
+                    </button>
+                </div>
+            </form>
+        </template>
     </section>
 
 </div>

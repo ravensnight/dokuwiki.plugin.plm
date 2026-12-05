@@ -202,6 +202,15 @@ class BomControl extends Application {
     }
 
     /**
+     * URL to the revision editor already switched to the Logo tab, so the
+     * logo "Manage" link lands directly on the logo upload area.
+     */
+    revisionLogoUrl(revisionId) {
+        if (this.adminPage == null || revisionId == null) return null;
+        return `doku.php?id=${this.adminPage}&view=revision&revisionId=${revisionId}&tab=logo`;
+    }
+
+    /**
      * Resolve a node's variantIDs (int[] from the BOM join) to their variant
      * names, comma separated. Falls back to the raw id when a variant is
      * unknown, so no entry is silently lost.

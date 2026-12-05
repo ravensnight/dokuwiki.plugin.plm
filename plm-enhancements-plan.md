@@ -1334,18 +1334,22 @@ shall be shown in the details box (the side pane from Task 1).
   `GET logo/<id>/download` reader → inline image bytes; `PUT` →
   methodNotAllowed). Wired into `PlmMgrService` (`case 'revisionlogo'`,
   `downloadLogo()`), `AbstractApi::handleRequest` (`case 'logo'`), and `init.php`.
-- **Front-end:** the Revision view (`revision.html` + `Revision.js`) gained a
-  **Logo** section under the revision details table: a single always-present
-  hidden file input drives both "Choose Image…" (no-logo state, with a drag-drop
-  canvas) and "Replace…" (attached state, with a preview `<img>`, file name,
+- **Front-end:** the Revision view (`revision.html` + `Revision.js`) treats the
+  logo as a **dedicated "Logo" tab** in the top navigation, alongside Documents
+  and Children. Tab order is **Documents, Logo, Children**, and **Documents is
+  the default tab** (was Children/structure); the `tab` URL param now also
+  honors `logo`. The Logo tab holds a single always-present hidden file input
+  driving both "Choose Image…" (no-logo state, with a drag-drop canvas) and
+  "Replace…" (attached state, with a preview `<img>`, file name,
   size/uploader/date meta, and Remove). `BomControl.setNodeDetails()` fetches
   the logo in the existing `Promise.all` (a logo failure is swallowed to `null`
   so it cannot take the pane down) and the BOM pane shows a "Logo" section with
-  the image when one is attached (hidden otherwise).
+  the image when one is attached (hidden otherwise); its "Manage" link points
+  at the editor with `&tab=logo` via a new `revisionLogoUrl()` helper.
 - Styles added to `07-plugin-plm.scss` (`.bom-logo*`, `.logo-caption` in the
-  BOM pane; `.logo-section`, `.cat-canvas.logo-canvas`, `.logo-attached`,
-  `.logo-preview*`, `.logo-meta`, `.logo-actions`, `.btn-remove-logo` in the
-  Revision view); CSS rebuilt with the synthhead-tools compile script.
+  BOM pane; `.cat-canvas.logo-canvas`, `.logo-attached`, `.logo-preview*`,
+  `.logo-meta`, `.logo-actions`, `.btn-remove-logo` in the Logo tab); CSS
+  rebuilt with the synthhead-tools compile script.
 
 **Reference column removed** (same change): the `reference` field was dropped
 from the revision object entirely — `db/update0005.sql` (`ALTER TABLE

@@ -85,8 +85,8 @@
                 <div class="section logo" x-show="detail.loading == false && detail.logo != null">
                     <div class="section-header">
                         <h4>Logo</h4>
-                        <template x-if="revisionEditUrl(nodeDetails.id)">
-                            <a class="section-link" :href="revisionEditUrl(nodeDetails.id)"><i class="fa fa-image"></i>Manage</a>
+                        <template x-if="revisionLogoUrl(nodeDetails.id)">
+                            <a class="section-link" :href="revisionLogoUrl(nodeDetails.id)"><i class="fa fa-image"></i>Manage</a>
                         </template>
                     </div>
                     <a class="bom-logo-link" :href="detail.logo.url" target="_blank">
