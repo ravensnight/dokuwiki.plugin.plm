@@ -152,6 +152,16 @@ class ItemContainer extends PageFragment {
         this.selectCallback(item, field);
     }
 
+    /**
+     * Leave focus/edit mode without changing data: clears the selection and
+     * restores the full table. Routed through the null-select path so custom
+     * editors or other selection-driven UI close with it (the callback receives
+     * null, which existing consumers treat as "selection cleared").
+     */
+    async doBack() {
+        await this.doSelect(null, null);
+    }
+
     async itemAction(item, action) {
         if ((item == null) || (action == null)) return;
 
@@ -203,11 +213,13 @@ class ItemContainer extends PageFragment {
 
             case 'save':
             case 'submit':
-                this.current = await this.save();
-                // A successful save closes the editor (mirrors doSelect: keep the
-                // saved row as the current/selected row, clear the editing flag).
-                // If save() throws (e.g. a duplicate rejected by the backend) this
-                // line is never reached and the editor stays open for correction.
+                // save() throws when the backend rejects (e.g. duplicate), in
+                // which case the editor stays open for correction. A successful
+                // save closes the editor and returns to the full table view:
+                // clearing current (not just editing) exits focus mode; the
+                // refresh inside save() already reloaded the rows.
+                await this.save();
+                this.current = null;
                 this.editing = false;
                 return;
 

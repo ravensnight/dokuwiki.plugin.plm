@@ -18,7 +18,10 @@
             </tr>
         </thead>
         <template x-for="i in items" :key="i.id">
-            <tr :class="(current && current.id === i.id) ? 'selected' : ''" x-show="(metadata['softFilter'] == null) || (metadata.softFilter(i) == true)">
+            <!-- Focus/edit mode: a non-null current (edit action, create, or a
+                 selectable column) shrinks the table to the current row only,
+                 so the editor sits directly beneath the selected item. -->
+            <tr :class="(current && current.id === i.id) ? 'selected' : ''" x-show="(current == null || (current.id === i.id)) && ((metadata['softFilter'] == null) || (metadata.softFilter(i) == true))">
                 <template x-for="f in metadata.fields" :key="f.name">
                     <template x-if="!f.hidden">
                         <td :class="f.name">
@@ -52,8 +55,17 @@
     </table>
 </template>
 
-<!-- New button for current table -->
-<template x-if="(defaultData != null) && !current" >
+<!-- Focus/edit mode without an open editor: a row was selected via a
+     selectable column. "Back to list" restores the full table and clears the
+     selection — routed through doSelect(null) so the null-select path fires
+     and selection-driven custom editors close with it. -->
+<template x-if="current != null && !editing">
+    <button class="back-list" @click.prevent="doBack()">Back to list</button>
+</template>
+
+<!-- New button for current table (hidden while a row is selected: the table
+     is then shrunk to that row, which would make the button misleading) -->
+<template x-if="(defaultData != null) && (current == null)" >
     <button @click.prevent="doCreate()" x-text="`Create new item`"></button>
 </template>
 

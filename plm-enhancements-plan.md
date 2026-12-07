@@ -1187,11 +1187,12 @@ These are the only edits to the two DAOs.
 | `res/js/plm/Parts.js` | rebuild Sourcing area; drop `isPartManufacturer`/`manufacturerSelect` |
 | `res/html/parts.html` | two tabs (Manufacturers/Suppliers); fix doubled `x-data`; drop "Is Manufacturer" |
 
-## 15. Round 6 — BOM detail pane, revision logo, ItemContainer focus-edit (noted 2026-12-04; **Tasks 1 + 2 implemented 2026-12-05**)
+## 15. Round 6 — BOM detail pane, revision logo, ItemContainer focus-edit (noted 2026-12-04; **Tasks 1 + 2 implemented 2026-12-05; Task 3 re-implemented 2026-12-07**)
 
 Marker: the tasks below were written down for the next round. Task 1 (§15.1) and
-Task 2 (§15.2) are implemented (2026-12-05, committed); Task 3 (§15.3) has not
-been started yet.
+Task 2 (§15.2) are implemented (2026-12-05, committed); Task 3 (§15.3) was
+attempted, rolled back (2026-12-07), and re-implemented the same day with the
+settled design documented in §15.3.
 
 Working-tree note (uncommitted at the time of writing, to be committed with this
 section or as separate housekeeping):
@@ -1410,34 +1411,83 @@ only**, so the editor appears directly underneath the selected item. A
 the selection disappears. **Create/Submit** in the edit view automatically
 returns to the list view.
 
-Relevant starting points (verified 2026-12-04):
-- `ItemContainer.html`: the table always renders all rows
-  (`x-for="i in items"`, softFilter only); the editor (`x-if="current &&
-  editing"`) renders **after** the whole table. Focus mode needs rows filtered
-  to the selected item (e.g. an additional `focused` flag alongside
-  `softFilter`) and the editor positioned directly under the visible row.
-- `ItemContainer.js`: `doSelect(item, field)` sets `current` + `editing = false`
-  and fires `selectCallback(item, field)`; `doEdit(item)`/`doCreate()` set
-  `editing = true` and fire `selectCallback(null, null)`; `doSubmit('cancel')`
-  calls `doSelect(null)` (fires `selectCallback(null, null)`). Returning to list
-  view must clear `current`/`editing` **and** route through the null-select path
-  so custom editors (e.g. the revision documents panel opened by a select
-  callback) close with it.
-- Already in the working tree: after a successful save/submit the editor closes
-  (`editing = false` in `doSubmit`) — combined with focus mode, a submit must
-  return the table to full list view (not stay on the shrunk single row).
-- Interaction to watch: `selectManufacturer(item, field)` in `Parts.js` and the
-  revision select callback rely on the select callback contract; the new
-  Back/Cancel clearing behavior must not break the MPN→suppliers scoping from
-  Round 5 (`selectManufacturer(null)` is a deliberate no-op there).
+#### Design (settled 2026-12-07 after the first attempt was rolled back)
+
+The first attempt (extra `focused` flag + separate `doBack()` state bookkeeping
+in every state-mutating path) was rolled back (both repos reset to `0ae318a`
+/ wiki baseline; patch preserved in the session log) because it broke all
+table rendering. The rework keeps it minimal: **`current` is the focus
+indicator** — a non-null `current` means "focus/edit mode", no second flag.
+
+- **Row filter (`ItemContainer.html`):** each row's `x-show` becomes
+  `(current == null || (current.id === i.id)) && softFilter(i)`. This works for
+  all three ways `current` is set:
+  - edit action (`doEdit` → `itemAction` sets `current` to the row) → row
+    visible, editor directly beneath it;
+  - selectable column (`doSelect(item, field)`) → row shrinks, and — new — a
+    **Back to list** button (`x-if="current != null && !editing"`) restores the
+    full table;
+  - **Create** (`doCreate` sets `current` from `defaultData`, `id` null) →
+    no row matches, header + empty body, editor beneath. This is intentional:
+    a "create new item" button inside the single-row focus view would be
+    misleading, so the button is hidden while `current != null` (condition
+    `!current` tightened to `current == null`).
+- **Back button → `doBack()`** in `ItemContainer.js`, implemented as
+  `doSelect(null, null)`: clears `current`/`editing` **and** fires
+  `selectCallback(null, null)`, so selection-driven custom editors close with
+  it (contract: null = "selection cleared" — `selectManufacturer(null)` in
+  `Parts.js` is a deliberate no-op, `editVariants(null)` clears the variant
+  panel, `selectPart(null)` clears the details pane; all verified safe).
+- **Editor Cancel** already routes through `doSelect(null)` (unchanged).
+- **Submit/Create success:** `doSubmit('save'/'submit')` now does
+  `await this.save(); this.current = null; this.editing = false;` — a successful
+  save returns to the full list (the old "keep saved row as current" comment
+  is replaced); a backend rejection throws in `save()`, so `current` stays set
+  and the editor remains open for correction. `save()`'s internal
+  `loadItems(true)` refresh keeps the reloaded rows in sync.
+- **No consumer conflicts** (all 15 containers audited): the only
+  cross-view state reads of `.current` are `Parts.doFilter` /
+  `Revision.childFilter` (both call `doSelect(null, null)` when the category
+  radio hides the current row — identical to the null-select path, so
+  `selectedMpn`/variant-panel state keeps working) and
+  `selectVariantEntry` (reads `childList.current`, which is unchanged by this
+  feature). `loadFiltered()` already clears `current`/`editing` on hard-filter
+  changes.
+
+Styling: the "Back to list" button was first styled as a standalone
+`.plm-app .plm-module .back-list` rule (flat, blue hover) — but the
+`border-bottom: 0px` copied from `.navigation button` left it with no bottom
+edge (in `.navigation` the container, not the buttons, draws the blue line).
+Fix (2026-12-07, second round): a **shared** `.plm-app .plm-module button`
+rule now styles **every non-navigation PLM button** identically — flat
+`$textcolor_light` background, gray (`$textcolor_darker`) border on
+left/top/right, **blue** (`$logo_color_blue`) bottom border, blue text + all
+borders on `:hover`/`:focus` — covering Back to list, Create new item, the
+editor buttons (Cancel/Clear/Submit/Create) and the revision upload buttons
+(`.btn-file-choose`, `.btn-upload`, `.btn-remove`, `.btn-remove-logo`), whose
+old individual border/color/hover rules were removed (only layout: padding,
+margins, `:disabled` remain). The tab buttons keep their borderless tab look:
+`.navigation button` now sets explicit `border: 0` (more specific than the
+shared rule) since the container's blue line is the tab's bottom edge. The
+readthedokus theme base button is flat (no gradient), so no
+`background-image` override is needed. `conf/userall.css` rebuilt with the
+synthhead-tools compile script. No DB migration needed for this task.
+
+Implementation (2026-12-07): `res/html/ItemContainer.html` (row `x-show`,
+back button, create-button condition), `res/js/plm/ItemContainer.js` (`doBack()`,
+save-success clearing), SCSS/CSS as above. `node --check` passes; fragment and
+JS verified byte-identical on the live Apache vhost.
+
 
 ### 15.4 Planning notes (to fill in the next round)
 
-- Remaining: **Task 3 (ItemContainer focus-edit, §15.3)** — the only Round 6
-  task not yet implemented.
-- DB migrations: Task 2 consumed `db/update0005.sql` (logo table + `reference`
-  column drop, applied to the live install, `dbversion=5`). The next task will
-  need `db/update0006.sql`, following the version-gating rules in AGENTS.md §3.5.
+- Round 6 is now complete on paper: **Task 3 (ItemContainer focus-edit, §15.3)**
+  was re-implemented 2026-12-07 after the rolled-back first attempt; it needs
+  browser verification and a commit.
+- DB migrations: Task 3 needs **no** migration (pure front-end). The next
+  feature that touches the schema will use `db/update0006.sql` — `latest.version`
+  and the live install currently sit at `dbversion=5` (Task 2's
+  `update0005.sql`), following the version-gating rules in AGENTS.md §3.5.
 - Style: the pane/sections reuse the `.section`/table styles from
   `07-plugin-plm.scss`; new logo styles were added in the same change and the
   CSS rebuilt with the synthhead-tools compile script.
