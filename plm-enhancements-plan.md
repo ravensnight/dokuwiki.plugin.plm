@@ -49,12 +49,18 @@
 > existing row held an empty string.
 >
 > **Task 2 UI follow-ups (2026-12-05, same day):** the logo is managed in its own
-> "Logo" tab in the Revision view (Documents / Logo / Children, Documents default;
-> `tab` param honors `logo`). In the BOM detail pane the logo sits in the panel
+> "Logo" tab in the Revision view (Documents / Children / Logo — Logo was moved
+> from second to last on 2026-12-06, `0ae318a`; Documents default; `tab` param
+> honors `logo`). In the BOM detail pane the logo sits in the panel
 > header, top right — a default "profile image" placeholder (`fa-user` glyph,
 > FA 4.5.0) when none is attached — and selecting another tree node no longer
 > flickers the pane: the previous content stays on screen (dimmed via a
 > `switching` class) until the new data is ready, then swaps atomically.
+>
+> **Task 3 (ItemContainer focus-edit) committed 2026-12-08** (plugin `2ba32f2`,
+> wiki `dbadb77`, both pushed): re-implemented 2026-12-07 (design in §15.3) and
+> committed together with the user-adopted button-conformity styling, whose
+> final state as committed is documented in §15.3.
 
 ---
 
@@ -1187,15 +1193,16 @@ These are the only edits to the two DAOs.
 | `res/js/plm/Parts.js` | rebuild Sourcing area; drop `isPartManufacturer`/`manufacturerSelect` |
 | `res/html/parts.html` | two tabs (Manufacturers/Suppliers); fix doubled `x-data`; drop "Is Manufacturer" |
 
-## 15. Round 6 — BOM detail pane, revision logo, ItemContainer focus-edit (noted 2026-12-04; **Tasks 1 + 2 implemented 2026-12-05; Task 3 re-implemented 2026-12-07**)
+## 15. Round 6 — BOM detail pane, revision logo, ItemContainer focus-edit (noted 2026-12-04; **Tasks 1 + 2 implemented 2026-12-05; Task 3 re-implemented 2026-12-07, committed 2026-12-08**)
 
 Marker: the tasks below were written down for the next round. Task 1 (§15.1) and
 Task 2 (§15.2) are implemented (2026-12-05, committed); Task 3 (§15.3) was
-attempted, rolled back (2026-12-07), and re-implemented the same day with the
-settled design documented in §15.3.
+attempted, rolled back (2026-12-07), re-implemented the same day with the
+settled design documented in §15.3, and committed 2026-12-08 (`2ba32f2`)
+together with the user-adopted button styling.
 
-Working-tree note (uncommitted at the time of writing, to be committed with this
-section or as separate housekeeping):
+Working-tree note (uncommitted at the time of writing — since committed in
+`8f5e221`, which also added the Round 6 plan section and the Companies sub-tab):
 - `ItemContainer.js`: the editor now closes after a successful save/submit
   (`doSubmit` sets `editing = false` after `save()`); on a failed save the editor
   stays open.
@@ -1365,9 +1372,11 @@ shall be shown in the details box (the side pane from Task 1).
   `downloadLogo()`), `AbstractApi::handleRequest` (`case 'logo'`), and `init.php`.
 - **Front-end:** the Revision view (`revision.html` + `Revision.js`) treats the
   logo as a **dedicated "Logo" tab** in the top navigation, alongside Documents
-  and Children. Tab order is **Documents, Logo, Children**, and **Documents is
-  the default tab** (was Children/structure); the `tab` URL param now also
-  honors `logo`. The Logo tab holds a single always-present hidden file input
+  and Children. **Documents is the default tab** (was Children/structure); the
+  `tab` URL param now also honors `logo`. The tab order was later re-sequenced
+  to **Documents, Children, Logo** (Logo last) — 2026-12-06, plugin `0ae318a`;
+  only the button order in `revision.html`'s nav changed, the `tab` param
+  handling is untouched. The Logo tab holds a single always-present hidden file input
   driving both "Choose Image…" (no-logo state, with a drag-drop canvas) and
   "Replace…" (attached state, with a preview `<img>`, file name,
   size/uploader/date meta, and Remove). `BomControl.setNodeDetails()` fetches
@@ -1454,36 +1463,64 @@ indicator** — a non-null `current` means "focus/edit mode", no second flag.
   feature). `loadFiltered()` already clears `current`/`editing` on hard-filter
   changes.
 
-Styling: the "Back to list" button was first styled as a standalone
-`.plm-app .plm-module .back-list` rule (flat, blue hover) — but the
-`border-bottom: 0px` copied from `.navigation button` left it with no bottom
-edge (in `.navigation` the container, not the buttons, draws the blue line).
-Fix (2026-12-07, second round): a **shared** `.plm-app .plm-module button`
-rule now styles **every non-navigation PLM button** identically — flat
-`$textcolor_light` background, gray (`$textcolor_darker`) border on
-left/top/right, **blue** (`$logo_color_blue`) bottom border, blue text + all
-borders on `:hover`/`:focus` — covering Back to list, Create new item, the
-editor buttons (Cancel/Clear/Submit/Create) and the revision upload buttons
-(`.btn-file-choose`, `.btn-upload`, `.btn-remove`, `.btn-remove-logo`), whose
-old individual border/color/hover rules were removed (only layout: padding,
-margins, `:disabled` remain). The tab buttons keep their borderless tab look:
-`.navigation button` now sets explicit `border: 0` (more specific than the
-shared rule) since the container's blue line is the tab's bottom edge. The
-readthedokus theme base button is flat (no gradient), so no
-`background-image` override is needed. `conf/userall.css` rebuilt with the
-synthhead-tools compile script. No DB migration needed for this task.
+Styling history (two rounds on 2026-12-07, then user-adopted):
+1. The "Back to list" button was first styled as a standalone
+   `.plm-app .plm-module .back-list` rule (flat, blue hover) — but the
+   `border-bottom: 0px` copied from `.navigation button` left it with no bottom
+   edge (in `.navigation` the container, not the buttons, draws the blue line).
+2. Round 2: a **shared** `.plm-app .plm-module button` rule styled **every
+   non-navigation PLM button** identically — flat `$textcolor_light` background
+   and blue (`$logo_color_blue`) text + borders on `:hover`/`:focus` — covering
+   Back to list, Create new item, the editor buttons (Cancel/Clear/Submit/
+   Create) and the revision upload buttons (`.btn-file-choose`, `.btn-upload`,
+   `.btn-remove`, `.btn-remove-logo`), whose old individual border/color/hover
+   rules were removed (only layout: padding, margins, `:disabled` remain).
+3. **Final state as committed (2026-12-08, wiki `dbadb77`):** the user adopted
+   the approach with two refinements —
+   - the base border is **uniform 1px `$textcolor_darker` (gray) on all four
+     sides** (no blue bottom border in the base state; the blue bottom accent
+     from round 2 was dropped);
+   - `.navigation button` now sets `border: 0 !important` (not a plain
+     `border: 0`): `.plm-app .navigation button` and `.plm-app .plm-module
+     button` have the **same specificity (0,3,1)**, and the shared rule comes
+     later in the compiled CSS, so the tab exception only wins via
+     `!important` — without it, the tabs would have gained a gray border;
+   - the tab buttons' `&:focus` was split out from `&:active, &:focus` and now
+     resets color/background to the flat tab look (`!important`), so the
+     shared rule's blue `:focus` state does not leak onto tabs.
+   The tabs' flat look otherwise keeps working because the `.navigation`
+   container's blue underline remains the tab row's bottom edge. The
+   readthedokus theme base button is flat (no gradient), so no
+   `background-image` override is needed. No DB migration needed for this
+   task.
 
 Implementation (2026-12-07): `res/html/ItemContainer.html` (row `x-show`,
 back button, create-button condition), `res/js/plm/ItemContainer.js` (`doBack()`,
 save-success clearing), SCSS/CSS as above. `node --check` passes; fragment and
 JS verified byte-identical on the live Apache vhost.
 
+**Committed 2026-12-08** (pushed, wiki commit rewritten same day): plugin
+`2ba32f2` (fragment, JS, and this plan's §15.3/§15.4 write-up) + wiki
+`dbadb77` (submodule bump, `scss/userall/07-plugin-plm.scss` as adopted above,
+`conf/userall.css` rebuilt with the synthhead-tools compile script). The wiki
+commit originally also contained two live test uploads under
+`data/media/plm/documents/revision/17/` — committed by accident because
+`data/media/` was not gitignored — and was rewritten (force-pushed, same
+message, hash `ecf72af`) to drop them; `data/media/plm/` was added to
+`.gitignore` (`b05bea0`) so PLM uploads are never tracked again. The
+documents themselves remain on disk and in `plm_documents` (app data, still
+downloadable).
+
 
 ### 15.4 Planning notes (to fill in the next round)
 
-- Round 6 is now complete on paper: **Task 3 (ItemContainer focus-edit, §15.3)**
-  was re-implemented 2026-12-07 after the rolled-back first attempt; it needs
-  browser verification and a commit.
+- **Round 6 is complete and committed (2026-12-08):** Task 3 (ItemContainer
+  focus-edit, §15.3) was re-implemented 2026-12-07 after the rolled-back first
+  attempt, verified in the browser, and committed 2026-12-08 (plugin `2ba32f2`,
+  wiki `dbadb77`) together with the user-adopted button-conformity styling
+  (final state documented in §15.3). Also shipped with it: the Revision tab
+  order re-sequencing (Documents, Children, Logo — `0ae318a`). All Round 6
+  tasks (1–3) are implemented, committed and pushed.
 - DB migrations: Task 3 needs **no** migration (pure front-end). The next
   feature that touches the schema will use `db/update0006.sql` — `latest.version`
   and the live install currently sit at `dbversion=5` (Task 2's
