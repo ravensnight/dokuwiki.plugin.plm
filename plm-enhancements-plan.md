@@ -1748,6 +1748,13 @@ Deviations from the plan above:
   fragment (no CSS rule referenced it); the `.node-selected` scoping moved from
   the old `.name .anchor` to `> .node-row` (same subtree-nesting reason the
   plan already noted).
+- **Subtree visibility is `x-show`, not a `:class` toggle:** the first
+  implementation bound `.subnode-visible` via `:class` and hid the list in
+  CSS (`display: none` until that class was present). That object binding does
+  not apply in the `x-html`-injected fragment, so every sub-node list stayed
+  hidden and the tree collapsed to only the root row. The shipped fragment
+  uses `x-show="control.searching ? searchVisible : open"` (the directive that
+  already worked in this fragment) and no CSS hides the list by default.
 
 Verification (per §16.4): `node --check` clean on `BomNode.js` /
 `BomControl.js`; all new rules scoped under `.plm-bom`; FA glyphs limited to
