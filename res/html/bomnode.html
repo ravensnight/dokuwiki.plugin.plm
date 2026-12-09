@@ -43,7 +43,7 @@
         <span>No children in this variant</span>
     </div>
 
-    <div class="subnode-list" :class="{ 'subnode-visible': control.searching ? searchVisible : open }">
+    <div class="subnode-list" x-show="control.searching ? searchVisible : open">
         <template x-for="sn in subnodes" :key="sn.revision ? sn.revision.id : null">
             <div class="subnode">
                 <div x-data="sn" x-html="html()"></div>
