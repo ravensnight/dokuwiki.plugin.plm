@@ -10,11 +10,47 @@
         </template>
 
         <template x-if="loading == false">
-            <div class="bom-tree">
-                <p x-text="`Variant: ${variant.name}`"></p>
-                <div x-data='partNode'>
-                    <div x-html="html()"></div>
-                </div>               
+            <!-- BOM tree (Round 7): card with toolbar (search + expand/
+                 collapse), scrollable tree body and a part-count footer.
+                 The detail pane on the right is fed by @node-details from
+                 the node rows below. -->
+            <div class="bom-tree-card">
+                <div class="bom-tree-toolbar">
+                    <div class="bom-tree-title">
+                        <i class="fa fa-sitemap"></i>
+                        <div>
+                            <h3>Bill of Materials</h3>
+                            <span class="bom-tree-variant" x-text="`Variant: ${variant.name}`"></span>
+                        </div>
+                    </div>
+                    <div class="bom-tree-actions">
+                        <div class="bom-search">
+                            <i class="fa fa-search"></i>
+                            <input type="text" placeholder="Filter by name or IPN…"
+                                   x-model="searchQuery" @input="setSearch(searchQuery)">
+                            <a class="bom-search-clear" href="#" @click.prevent="setSearch('')" x-show="searchQuery != ''">
+                                <i class="fa fa-times"></i>
+                            </a>
+                        </div>
+                        <a class="bom-tree-btn" href="#" @click.prevent="expandAll()" title="Expand all">
+                            <i class="fa fa-search-plus"></i>
+                        </a>
+                        <a class="bom-tree-btn" href="#" @click.prevent="collapseAll()" title="Collapse all">
+                            <i class="fa fa-search-minus"></i>
+                        </a>
+                        <a class="bom-tree-btn" href="#" @click.prevent="toggleAll()" title="Expand / collapse">
+                            <i class="fa fa-compress"></i>
+                        </a>
+                    </div>
+                </div>
+                <div class="bom-tree">
+                    <div x-data='partNode'>
+                        <div x-html="html()"></div>
+                    </div>
+                </div>
+                <div class="bom-tree-foot">
+                    <span x-text="`${partCount()} parts in tree`"></span>
+                </div>
             </div>
         </template>                
 

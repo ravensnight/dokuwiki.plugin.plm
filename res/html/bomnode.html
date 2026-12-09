@@ -1,34 +1,52 @@
-<div :class="{ 'node': true, 'node-selected': control.selectedNodeId == revision.id }">
-    <div class="name">
-        <template x-if="isComposite == true" >
-            <div class="icons" >
-                <a class="toggle" href="#" @click.prevent="openClose()" >
-                    <i x-show="open" class='fa fa-angle-down' ></i>
-                    <i x-show="!open" class='fa fa-angle-right' ></i>
+<div :class="{ 'node': true, 'node-root': isRoot, 'node-selected': control.selectedNodeId == revision.id }">
+    <div class="node-row" :class="{ 'node-search-hit': searchHit, 'node-search-dim': control.searching && !searchVisible }">
+        <div class="node-toggle">
+            <template x-if="isComposite == true">
+                <a class="node-chevron" href="#" @click.prevent="openClose()" :title="open ? 'Collapse' : 'Expand'">
+                    <i class="fa fa-angle-down" :class="{ 'rotated': !open }"></i>
                 </a>
-                <i class='fa fa-gears' />
-            </div>
+            </template>
+            <template x-if="isComposite == false">
+                <span class="node-chevron-spacer"></span>
+            </template>
+        </div>
+        <i :class="isComposite
+                ? 'fa fa-folder node-type node-type-assembly'
+                : 'fa fa-cube node-type node-type-component'"
+           :title="isComposite ? 'Assembly' : 'Component'"></i>
+        <span class="node-label">
+            <!-- x-show (not x-if) and inside the label: the badge keeps the
+                 name+IPN column identical across rows (the root row is the
+                 only one that shows the pill). -->
+            <span class="node-badge" x-show="isRoot">TOP</span>
+            <a class="node-name" href="#" @click.prevent="$dispatch('node-details', revision)"
+               x-text="revision.part_description"></a>
+            <span class="node-ipn" x-text="revision.part_ipn"></span>
+        </span>
+        <template x-if="revision.quantity != null && revision.quantity != 0">
+            <span class="node-meta">
+                <span class="qty-pill" x-text="`${revision.quantity}×`"></span>
+                <template x-if="revision.designators">
+                    <span class="node-designators" x-text="revision.designators"></span>
+                </template>
+            </span>
         </template>
-        <template x-if="isComposite == false" >
-            <div class="icons" >        
-                <span class="spacer" ></span>
-                <i class='fa fa-gear' />
-            </div>
-        </template>
-        <template x-if="revision.quantity != null" >
-            <a class="anchor" href="#" @click.prevent="$dispatch('node-details', revision)" x-text="`${revision.part_description} (${revision.quantity}x)`"></a>
-        </template>
-        <template x-if="revision.quantity == null" >
-            <a class="anchor" href="#" @click.prevent="$dispatch('node-details', revision)" x-text="revision.part_description" ></a>
-        </template>
-    </div>
-    <div class="attribute-list">
     </div>
 
-    <div class="subnode-list" x-show="open" >
-        <template x-for="sn in subnodes" >
-            <div class="subnode" >
-                <div x-data="sn" x-html="html()" ></div>
+    <div class="node-status" x-show="childLoading == true">
+        <i class="fa fa-spinner fa-spin"></i>
+        <span>Loading children…</span>
+    </div>
+
+    <div class="node-empty" x-show="open && !childLoading && subnodes != null && subnodes.length == 0">
+        <i class="fa fa-leaf"></i>
+        <span>No children in this variant</span>
+    </div>
+
+    <div class="subnode-list" :class="{ 'subnode-visible': control.searching ? searchVisible : open }">
+        <template x-for="sn in subnodes" :key="sn.revision ? sn.revision.id : null">
+            <div class="subnode">
+                <div x-data="sn" x-html="html()"></div>
             </div>
         </template>
     </div>

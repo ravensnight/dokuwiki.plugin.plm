@@ -1512,7 +1512,7 @@ documents themselves remain on disk and in `plm_documents` (app data, still
 downloadable).
 
 
-### 15.4 Planning notes (to fill in the next round)
+### 15.4 Planning notes (to fill in the next round) 
 
 - **Round 6 is complete and committed (2026-12-08):** Task 3 (ItemContainer
   focus-edit, §15.3) was re-implemented 2026-12-07 after the rolled-back first
@@ -1528,4 +1528,231 @@ downloadable).
 - Style: the pane/sections reuse the `.section`/table styles from
   `07-plugin-plm.scss`; new logo styles were added in the same change and the
   CSS rebuilt with the synthhead-tools compile script.
+
+---
+
+## 16. Round 7 — Professional BOM tree design (noted 2026-12-09)
+
+The detail pane (Round 6) is settled, but the **tree half** of the BOM view is
+still a bare list: plain links, no rows, no indentation structure, no depth
+affordance. Goal: a professional, "bill-of-material"-grade tree that matches
+the detail pane's card design language.
+
+### 16.1 Current design (verified 2026-12-09, plugin at `506b085`)
+
+- `bommain.html`: the tree column is a `<div class="bom-tree">` (floated
+  `width: 60%`) holding a bare `Variant: <name>` paragraph and the root
+  `<div x-data="partNode">`. The detail pane floats the other 40%.
+- `bomnode.html` (recursive fragment, one per node):
+  - `.name` row: a `.icons` pair — a `.toggle` link (`fa-angle-down` /
+    `fa-angle-right`, only for composites) + a type glyph (`fa-gears`
+    composite / `fa-gear` leaf — both FA5-era names that *do* exist in the
+    shipped FA 4.5.0 css), or a 16px `.spacer` for leaves — then one
+    `<a class="anchor">` with the part description and, for children, a
+    trailing ` (2x)` suffix.
+  - `.subnode-list` indented 15px (CSS margin), each child wrapped in a
+    `.subnode` div; expanded by `x-show="open"`.
+- `BomNode.js`: state is `{ revision, subnodes, open, control, isComposite }`.
+  Lazy children: `acquireSubNodes()` fetches `content/bom/<revisionId>?variantId=…`
+  on first open. `openClose()` is **destructive**: collapsing sets
+  `subnodes = null`, so a collapse/re-expand refetches.
+- `BomControl.js`: `init()` loads categories, statuses, variants and the
+  variant's root revision (`content/variants?variantName=…` → `revisionId`)
+  into `partNode = new BomNode(true, this)` (root starts open). Selection
+  state `selectedNodeId` drives the `.node-selected` class (orange bold
+  underlined anchor). No expand-all / collapse-all, no search.
+- Node payload per child (verified `WebObjectsFactory::buildBOMNodeData`):
+  `id, revisionTag, statusId, part_id, part_ipn, part_description,
+  part_categoryId, parentId, quantity, designators, variantIDs`.
+- **Latent bug:** `BomNode.acquireSubNodes()` iterates the fetch result with
+  `for (var c of children)` — if the API ever returned `null` for a composite
+  (empty BOM), this throws. The root node is also created `open = true` before
+  its children load, so the root's `x-show="open"` shows an empty list until
+  the fetch lands.
+- Layout note: the tree and the detail pane sit side by side at 60/40. The
+  tree column has no inner scroll, so long BOMs stretch the page.
+- Styles live in `../scss/userall/07-plugin-plm.scss` (`.plm-bom .bom-tree …`),
+  compiled via `synthhead-tools/web/scss-compile.py` into `../conf/userall.css`.
+  Colors from `../scss/_colors.scss` (`$logo_color_blue #579DFF`,
+  `$logo_color_orange #ED830D`, `$page_background_*`, `$textcolor_*`).
+- Font Awesome is **4.5.0** (694 icons in `lib/styles/font-awesome`).
+  Verified available for this task: `fa-folder`, `fa-cube`, `fa-angle-right`,
+  `fa-angle-down`, `fa-spinner`, `fa-search`, `fa-search-plus`, `fa-search-minus`,
+  `fa-compress`, `fa-list-ul`, `fa-leaf`, `fa-tasks`, `fa-cog`, `fa-sitemap`,
+  `fa-inbox`. (Icon names must stay in this set — 4.7+ names like
+  `fa-folder-open` do not exist.)
+
+### 16.2 Options
+
+#### Option A — "Refined list" (keep the current DOM, restyle only)
+
+Keep the existing recursive `bomnode.html` DOM (`.name` / `.anchor` /
+`.icons` / `.subnode-list`) and upgrade it purely with CSS + a couple of
+class tweaks: row hover background, chevron toggle styling, a subtle
+per-depth left border (indent guide) via descendant selectors, a selected-row
+background instead of the orange underlined link.
+
+| Pros | Cons |
+|---|---|
+| Smallest possible diff (SCSS only, ~1 fragment tweak) | No row geometry → quantity stays glued to the text, no right-aligned meta, no badges |
+| Zero behavioral risk | No tree toolbar (expand/collapse-all, search, stats) without new markup |
+| | Still reads as a "nicer list" more than a professional BOM tree |
+
+#### Option B — "Professional BOM tree" (structured tree UI, lazy data kept) ✔ **chosen**
+
+Replace the tree half with a structured, app-grade tree while keeping the
+existing lazy data flow (`BomNode`, `content/bom/…`, variant-scoped children)
+and the Alpine provider pattern:
+
+**Visual design**
+- The tree lives in its own **card** (same card language as the detail pane:
+  light background, 1px border, 6px radius, subtle shadow) with a **toolbar
+  header**:
+  - left: `fa-sitemap` glyph + "Bill of Materials" title and a variant-name
+    subtitle line;
+  - right: a small **search box** (filter by description or IPN —
+    expand/highlight matches, hide non-matches; empty query restores) and
+    three flat icon buttons **Expand all** (`fa-search-plus`) /
+    **Collapse all** (`fa-search-minus`) / **Toggle** (`fa-compress`).
+- Each node is a **row** (grid: chevron | type glyph | name | right-aligned
+  meta):
+  - chevron in a 20×20 round hit area, rotating smoothly (CSS transform);
+  - type glyph: `fa-folder` (assembly, blue) / `fa-cube` (component, gray) —
+    replaces the FA5-era gear pair;
+  - name: description + a muted small **IPN** next to it (new data, already in
+    the payload — never rendered in the tree before);
+  - meta: a bordered pill with the quantity (`2×`) and a muted designators
+    line beneath it (`R1, R2`). The root part shows no meta (it is the
+    variant itself, quantity is `0`/null in the payload).
+- **Connectors:** every nested `.subnode-list` draws a 1px vertical left
+  line (border-left) + a 12px horizontal tick at each row (pseudo-element),
+  so depth is visible at a glance.
+- **Rows are full-width, single-line (ellipsis), hoverable** (light fill,
+  blue text); the selected node gets a **tinted blue row** (left accent bar,
+  blue text) instead of the orange underlined link — the detail pane is
+  always next to the tree, so the highlight only needs to be *findable*.
+  (Hover accent stays blue to match the app; orange is reserved for the
+  editor-table selection state used everywhere else.)
+- **Loading affordance:** while a node's children are being fetched, a
+  small centered `fa-spinner fa-spin` shows inside the indented area (new
+  `childLoading` flag on the node — the current UX silently shows nothing).
+- **Empty composites** show a muted italic "no children" note (guarded —
+  see 16.3/5).
+- **Root badge:** a small "TOP" pill on the root row (mirrors the "TOP"
+  column convention of classical BOM reports) and a part-count line in the
+  card footer ("N parts in tree" — counts rendered rows, live).
+- The tree card scrolls internally (max-height ≈ viewport, thin scrollbar)
+  instead of stretching the page; the 60/40 split is kept.
+
+**Behavior**
+- Expand/collapse stays **lazy** (no tree materialization): same
+  `acquireSubNodes()` on first open; collapsing now **caches** the children
+  (`open = false` only, `subnodes` kept) instead of dropping them, so a
+  re-expand is instant.
+- **Expand all:** DFS over `open == false` nodes, reusing `openClose()`;
+  **Collapse all:** `open = false` for every node except the root (DFS over
+  the cached structure).
+- **Search:** DFS match (description or `part_ipn`, case-insensitive); a
+  node is visible iff it or any descendant matches; all ancestors of a match
+  are expanded. While the query is non-empty, `BomControl` records
+  `searching = true`, `bomnode.html` switches the subtree visibility rule
+  from `open` to `searchVisible`, and matching rows get a yellow marker;
+  clearing the query restores `open`-based visibility without touching the
+  cached tree.
+- **Keyboard:** the anchor stays a link (Enter/Space native), Escape blurs.
+  (Optional future: ArrowUp/Down navigation — noted, not implemented.)
+
+| Pros | Cons |
+|---|---|
+| Reads as a professional BOM tree: rows, depth guides, meta pills, badges, toolbar | Bigger diff (fragment + JS + SCSS) |
+| Toolbar (search/expand/collapse) is the standard "pro tree" toolkit | Search/expand-all only ever see *loaded* nodes (lazy tree) — acceptable, documented |
+| Cached collapse + loading spinner fix two current rough edges | Selected-row color changes from orange underline to blue row tint (aesthetic decision, reversible) |
+| Keeps the architecture (providers, lazy `content/bom/…` fetches, Alpine v3) | |
+| All new classes added to `07-plugin-plm.scss`; no other PLM view is affected | |
+
+**Decision:** Option B (per user request "really professional and beautiful
+looking bill-of-material tree"; Option A left as the minimal fallback).
+Chosen 2026-12-09, **implemented 2026-12-09** (plugin commit `…`, wiki CSS
+rebuild) — see 16.5.
+
+### 16.3 Implementation plan (Option B)
+
+| # | File | Change |
+|---|---|---|
+| 1 | `res/html/bommain.html` | Replace the bare `.bom-tree` column with a `.bom-tree-card`: toolbar header (title, variant subtitle, search input, 3 toolbar buttons) + `.bom-tree` scroll area containing the root node provider + `.bom-tree-foot` (part count). Detail pane markup untouched. |
+| 2 | `res/html/bomnode.html` | New row structure: `.node-row` grid (`.node-toggle` chevron / `.node-type` glyph / `.node-label` (description + `.node-ipn`) / `.node-meta` (`.qty-pill` + `.node-designators`)); `.subnode-list` children; `.node-loading` spinner; `.node-empty` note. Visibility rule `x-show="control.searching ? searchVisible : open"`. Selected class stays `node-selected`. Root gets the `node-root` class + TOP badge. |
+| 3 | `res/js/plm/BomNode.js` | Add `childLoading`, `searchVisible`, `isRoot`, `depth`; collapse keeps `subnodes` (cache); `acquireSubNodes()` guards a `null` response (empty list, no throw); new `matchSearch(q)` (self/descendant, case-insensitive on description + `part_ipn`), `applySearch(q)` (expand ancestors of matches, mark `searchVisible`), `clearSearch()`, `toggleAll(open)`, `countNodes()`. |
+| 4 | `res/js/plm/BomControl.js` | Constructor: `searchQuery = ''`, `searching = false`. New methods `setSearch()` (debounce-less, runs `partNode.applySearch` / `clearSearch`), `expandAll()`, `collapseAll()`, `toggleAll()`, `partCount()` (root → `countNodes() - 1` + root = total, rendered by the footer). `init()` sets `partNode.isRoot = true`, `depth = 0` and propagates `depth` to children in `assign()` (via `BomNode`). `setNodeDetails()` unchanged. |
+| 5 | `scss/userall/07-plugin-plm.scss` | New `.bom-tree-card` block (toolbar, search box, toolbar buttons, footer) and full re-style of `.bom-tree` rows (grid rows, hover, selection, connectors, pills, badges, spinner, empty note, internal scroll). Old `.name/.anchor/.icons/.spacer` rules removed (they no longer exist in the fragment). Colors from `_colors.scss` only. |
+| 6 | `../conf/userall.css` | Rebuilt with `synthhead-tools/web/scss-compile.py` (never edited by hand). |
+
+Constraints honored: no backend / schema / migration change; no new JS file or
+provider; FA 4.5.0 icon set only; `bomnode.html` fragment still loaded once
+via `pages/bomnode`; recursion depth handled by the existing per-node
+`x-data` providers; `node-selected` scoping rule (`.node-selected > .node-row …`)
+replaces the old `.name .anchor` scoping (same subtree-nesting reason).
+
+Rollback: the change is self-contained in 5 files + the generated CSS; a
+revert of both commits restores the old tree exactly (no data/schema impact).
+
+### 16.4 Verification
+
+- `node --check` on `BomNode.js`, `BomControl.js`; fragment diff reviewed.
+- Manual (BOM page of a populated variant): rows render with chevron /
+  glyph / name / IPN / qty pill / designators; expand shows the spinner
+  briefly then the children with connector lines; collapse caches (re-expand
+  instant, no network); selection highlights the row (not the whole subtree);
+  detail pane still swaps smoothly on node click; Expand all / Collapse all
+  work; searching "R1" (description or IPN substring) filters + auto-expands,
+  matches are marked, clearing restores the previous expand state; empty
+  composite shows the "no children" note; part-count footer matches the
+  rendered rows; long BOM scrolls inside the card, detail pane stays put.
+- Other PLM views (admin, masterdata, parts, revision) unaffected — the
+  SCSS rules are scoped under `.plm-bom`.
+
+### 16.5 Implementation status
+
+**Implemented 2026-12-09** (plugin repo + wiki CSS rebuild). Fragment,
+`BomNode.js`, `BomControl.js` and the `07-plugin-plm.scss` tree rules were
+shipped together; `conf/userall.css` regenerated with
+`synthhead-tools/web/scss-compile.py`.
+
+Deviations from the plan above:
+
+- **Grid columns:** the plan sketched "chevron | type glyph | name |
+  right-aligned meta". The shipped row is `chevron | glyph | label | meta`
+  where the **label** column is a flex line holding the **TOP badge (root
+  only) + name + IPN**. Keeping the badge inside the label column (instead of
+  a dedicated grid column) is what keeps the grid column-aligned across every
+  row — a standalone badge column would collapse to `auto` on non-root rows
+  and shift the name column. The badge uses `x-show` (not `x-if`) so the
+  flex line stays structurally identical on all rows.
+- **Empty composite:** `acquireSubNodes()` now stores `[]` (not `null`) when
+  the API returns `null` for a composite, so the `.node-empty` "no children in
+  this variant" note renders (the §16.3/5 guard). Previously it stored `null`
+  and the note's `subnodes.length == 0` test could not fire.
+- **`depth` is set but unused for rendering:** per the plan every node carries
+  `depth` (root 0, +1 per level, propagated in `acquireSubNodes()`), but the
+  shipped indentation is pure CSS nesting (each `.subnode-list` indents its
+  own level), so no per-node depth padding is applied. The field is kept as a
+  documented hook for depth-dependent styling, not dead state left by accident.
+- **Search "dim" vs. hide:** while a search is active, a node whose *row* is
+  rendered (because its parent is on the path to a match) but which neither
+  matches nor contains a match is **dimmed** (`.node-search-dim`) rather than
+  removed, so a match stays visible in its neighborhood. The hard-hiding the
+  plan described is applied at the *subtree* level (`.subnode-list` is shown
+  only when `searchVisible`), so non-matching *branches* do disappear. This is
+  the natural consequence of controlling visibility per-`subnode-list` and
+  reads better than isolating a bare match.
+- **Misc:** dropped an unused `node-toggle-active` class binding from the
+  fragment (no CSS rule referenced it); the `.node-selected` scoping moved from
+  the old `.name .anchor` to `> .node-row` (same subtree-nesting reason the
+  plan already noted).
+
+Verification (per §16.4): `node --check` clean on `BomNode.js` /
+`BomControl.js`; all new rules scoped under `.plm-bom`; FA glyphs limited to
+the shipped 4.5.0 set (`fa-sitemap`, `fa-search`, `fa-times`,
+`fa-search-plus`, `fa-search-minus`, `fa-compress`, `fa-angle-down`,
+`fa-folder`, `fa-cube`, `fa-spinner`, `fa-leaf`). Manual browser pass on a
+populated variant still to be confirmed by the user before closing Round 7.
 

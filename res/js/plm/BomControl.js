@@ -20,6 +20,12 @@ class BomControl extends Application {
         this.variantList = null;
         this.adminPage = null;
 
+        // Tree toolbar state (Round 7): the search query and whether a search
+        // is currently active (the node fragments switch their subtree
+        // visibility rule from open to searchVisible while true).
+        this.searchQuery = '';
+        this.searching = false;
+
     }
 
     /** initialize */
@@ -50,6 +56,8 @@ class BomControl extends Application {
         if (this.variant != null) {
 
             this.partNode = new BomNode(true, this);
+            this.partNode.isRoot = true; // TOP badge, no qty meta
+            this.partNode.depth = 0;
             await this.partNode.load(this.variant.revisionId);
         }
 
@@ -60,6 +68,58 @@ class BomControl extends Application {
 
     getVariantId() {
         return this.variant == null ? null : this.variant.id;
+    }
+
+    /**
+     * Tree toolbar (Round 7): run or clear the tree search. While active,
+     * node fragments render their subtree visibility from searchVisible
+     * instead of open, and every visible ancestor of a match is revealed —
+     * the previous expand state is snapshotted per node so clearing the
+     * query restores the tree exactly as it was.
+     */
+    setSearch(value) {
+        this.searchQuery = (value == null) ? '' : String(value).trim();
+
+        if (this.partNode == null) return;
+
+        if (this.searchQuery.length == 0) {
+            this.partNode.clearSearch();
+            this.searching = false;
+            return;
+        }
+
+        if (!this.searching) {
+            this.partNode.saveSearchState();
+        }
+        this.partNode.applySearch(this.searchQuery);
+        this.searching = true;
+    }
+
+    /** "Expand all" — opens every loaded node in the tree. */
+    expandAll() {
+        if (this.partNode != null) this.partNode.toggleAll(true);
+    }
+
+    /** "Collapse all" — collapses every loaded node except the root. */
+    collapseAll() {
+        if (this.partNode == null) return;
+        this.partNode.open = true; // the root stays open (it is the top part)
+        if (this.partNode.subnodes != null) {
+            this.partNode.subnodes.forEach(n => n.toggleAll(false));
+        }
+    }
+
+    /** "Toggle" — expands when any non-root node is collapsed, else collapses. */
+    toggleAll() {
+        if (this.partNode == null) return;
+        var anyOpen = (this.partNode.subnodes || []).some(n => n.open);
+        (anyOpen ? this.collapseAll() : this.expandAll());
+    }
+
+    /** Total parts rendered in the tree (all loaded nodes incl. the root). */
+    partCount() {
+        if (this.partNode == null) return 0;
+        return this.partNode.countNodes();
     }
 
     /**
