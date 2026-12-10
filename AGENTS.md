@@ -10,6 +10,10 @@ The plugin extends DokuWiki and must follow its plugin architecture, lifecycle, 
 
 The existing source code is the primary reference for the actual implementation.
 
+The plugin's living enhancement plan is `.agents/plans/plm-enhancements-plan.md`
+(rounds 1–7b) — the source of truth for in-flight work. Future per-round plan
+files live in the same `.agents/plans/` directory.
+
 ---
 
 ## 2. General Agent Instructions
@@ -143,7 +147,7 @@ Migration facts (verified, SQList `SQLiteDB::applyMigrations`):
 - The **live DB file is `data/meta/plmdb.sqlite3`** (from `$conf['metadir']`), *not* `db/`. `db/` only holds the `update*.sql` + `latest.version` migration files; `PlmDB::init()` passes `DOKU_PLUGIN.'plm/db'` as the *schema dir*, not the DB file location.
 - Migrations are **version-gated**: `applyMigrations()` only runs when `currentDbVersion() < latestDbVersion()`. `currentDbVersion()` is read from the `opts` table (`dbversion`); `latestDbVersion()` from `db/latest.version`. Bumping `latest.version` to N does **not** re-apply migration N if the DB is already recorded at N.
 - The SQL in each `update%04d.sql` is split by `dokuwiki\plugin\sqlite\Tools::SQLstring2array()` (a small state machine that handles `--` comments, `'...'` strings, and `;` statement separators). Keep statements `;`-terminated and free of embedded semicolons in strings.
-- **If a migration leaves the DB at version N with a missing/partial table, it will NOT be re-applied automatically** (both versions read as N). Diagnose with a scratch-DB replay of the `update` file, then apply the SQL directly to `data/meta/plmdb.sqlite3` (additively) and reconcile `dbversion`. This exact incident happened for v2 / `plm_documents` on 2026-12-01 (see `plm-enhancements-plan.md` §10.2).
+- **If a migration leaves the DB at version N with a missing/partial table, it will NOT be re-applied automatically** (both versions read as N). Diagnose with a scratch-DB replay of the `update` file, then apply the SQL directly to `data/meta/plmdb.sqlite3` (additively) and reconcile `dbversion`. This exact incident happened for v2 / `plm_documents` on 2026-12-01 (see `.agents/plans/plm-enhancements-plan.md` §10.2).
 
 ### 3.6 SPA rendering flow (verified)
 
@@ -174,7 +178,8 @@ Migration facts (verified, SQList `SQLiteDB::applyMigrations`):
 
 ### 3.8 REST API routing (verified)
 
-- All API requests go through `PlmMgrService::getSubService(name)`; the registered sub-service names are: `parts`, `versions`, `products`, `variants`, `companies`, `status`, `companytypes`, `categories`, `bom`, `documents`, `documentcategories`, `revisionlogo` (added 2026-12-05) (plus `pages`, served by `PagesApi`, for fragments).
+- All API requests go through `PlmMgrService::getSubService(name)`; the registered sub-service names are: `parts`, `versions`, `products`, `variants`, `companies`, `status`, `companytypes`, `categories`, `documents`, `documentcategories`, `partmanu`, `partsup`, `bom`, `revisionlogo` (added 2026-12-05) (plus `pages`, served by `PagesApi`, for fragments). `partmanu` (`PlmMgrPartManufacturer`) and `partsup` (`PlmMgrPartSupplier`) were added in Round 5 (2026-12-04, `beb558c`) for the MPN-scoped
+manufacturer/supplier management.
 - The `documentcategories` sub-service (`src/service/PlmMgrDocumentCategories.php`, added 2026-12-04, enum of the `plm_document_categories` table) backs the **Master Data → Document Categories** table (full CRUD via the generic `content/documentcategories` route → `ContentApi`, no dedicated API class) and feeds the per-category drop canvases on the Revision upload area. A document's category is stored on `plm_documents.category_id` (nullable FK → `plm_document_categories(id)`, `ON DELETE SET NULL`).
 - The `documents` sub-service (`src/service/PlmMgrDocuments.php`, added 2026-12-01) backs the Revision "Documents" tab: it lists uploads for a revision, stores new uploads (multipart `file` field) under the plugin data dir, edits a document's name/category, deletes row + file, and serves a traversal-guarded download. Routes are handled by `src/api/DocumentsApi.php` (`case 'documents'` in `AbstractApi::handleRequest`):
   - `GET    documents/<revisionId>` → list (role: reader)
@@ -190,11 +195,11 @@ The upload section in `res/html/revision.html` is **fully wired** (front-end + b
 
 - **Front-end:** state + handlers live on the **`Revision` controller** (`res/js/plm/Revision.js`) — `selectedFiles` (per file: `categoryId` assigned on arrival), `uploading`, `activeUpload`, `docCategories`, `dragCat` (per-canvas drag highlight), plus `onFileChosen`, `addFiles(files, categoryId)`, `defaultCategoryId()`, `categoryName()`, the per-canvas handlers `onCatDragEnter/Over/Leave/Drop`, `removeFile`, `uploadFiles`, `editDocument`, `getDocumentUrl`, `isDocumentPdf/Doc/Xls`, `getFileTypeName`, `formatFileSize`. The **upload area** renders **one small drop canvas per document category** (`.cat-canvas-list` / `.cat-canvas` in `revision.html`, styled in `07-plugin-plm.scss`): dropping a file on a canvas assigns that category; the file picker (Choose File) assigns the default category (the row named `Other`). The old single `.file-drop-zone` is **gone** — do not reintroduce it. The pending-file preview table and the **attached-documents table** both show a Category column. `docList` is a `docList` `ItemContainer` built by `buildDocumentList()`: **edit + delete** actions — edit (icon `fa fa-pencil-square-o`, callback `editDocument` delegating to `this.docList.doEdit(item)`) opens the shared editor for the two editable fields `fileName` (free text) and `categoryId` (dropdown from `docCategories`); delete (callback `deleteDocument()`) removes row + file. Fields: name (download link + type icon via `html`; editable) / type / categoryId (display name via `html`; editable dropdown) / size / uploadedBy / uploaded-on, plus `formatDate()` and `escapeHtml()` helpers. Saving the editor issues `PUT documents/<revisionId>/<docId>` (`DocumentsApi::handleUpdate` → `PlmMgrDocuments::update()`). The fragment renders it exactly like `childList` (`<div x-data="docList" x-html="html()">`); the old `<ul class="doc-list">`, the `documents` array, the `uploadArea()` / `documentUpload()` providers and the `$wireModel` magic are **gone** — do not reintroduce them.
 - **Upload transport:** `res/js/plm/Api.js::upload(file, onProgress, category)` uses **XHR** (not `fetch`) so real upload progress percent is available; the file is sent as `multipart/form-data` under the field name **`file`**, with the optional **`category`** field (omitted when null). Sequential single-file uploads (one request per file) to match the per-row status UI.
-- **Backend:** `src/service/PlmMgrDocuments.php` (sub-service `documents`). Stored files live on the filesystem under the DokuWiki media folder `<wiki>/data/media/plm` (resolved from `$conf['mediadir']` via `fullpath()`, created on demand), named `documents/revision/<revisionId>/<bin2hex(random_bytes(16))>.<ext>` (layout introduced 2026-12-05 via `STORED_ROOT`; see `plm-enhancements-plan.md` §12.2). Only metadata + the **relative** `media_path` are stored in `plm_documents` (relative to the media base, so the base can move without a DB migration). Files are **never served from a direct URL** — `data/` is denied by `data/.htaccess`, and the download route (`.../<docId>/download`) is the only byte-serving route, authed + traversal-guarded (`str_starts_with($resolved, $dataDir)`). Two self-terminating, idempotent migrations run at the top of the data paths: `migrateLegacyFiles()` (legacy `DOKU_PLUGIN.'plm/data/documents'` → media base, run from `create()`) and `migrateLayout()` (bare `<base>/<revisionId>/` dirs → `documents/revision/<revisionId>/` + `media_path` rewrite, run from `getData()`/`create()`/`delete()`/`download()`).
+- **Backend:** `src/service/PlmMgrDocuments.php` (sub-service `documents`). Stored files live on the filesystem under the DokuWiki media folder `<wiki>/data/media/plm` (resolved from `$conf['mediadir']` via `fullpath()`, created on demand), named `documents/revision/<revisionId>/<bin2hex(random_bytes(16))>.<ext>` (layout introduced 2026-12-05 via `STORED_ROOT`; see `.agents/plans/plm-enhancements-plan.md` §12.2). Only metadata + the **relative** `media_path` are stored in `plm_documents` (relative to the media base, so the base can move without a DB migration). Files are **never served from a direct URL** — `data/` is denied by `data/.htaccess`, and the download route (`.../<docId>/download`) is the only byte-serving route, authed + traversal-guarded (`str_starts_with($resolved, $dataDir)`). Two self-terminating, idempotent migrations run at the top of the data paths: `migrateLegacyFiles()` (legacy `DOKU_PLUGIN.'plm/data/documents'` → media base, run from `create()`) and `migrateLayout()` (bare `<base>/<revisionId>/` dirs → `documents/revision/<revisionId>/` + `media_path` rewrite, run from `getData()`/`create()`/`delete()`/`download()`).
 - **Schema:** `plm_documents` (`db/update0002.sql` creates the table; `db/update0003.sql` adds the name column; `db/update0004.sql` adds `category_id`): `id`, `revision_id` (FK → `plm_part_revision(id)` ON DELETE CASCADE), `media_path`, `file_name`, `mime_type`, `size`, `uploaded_by`, `created_at`, `category_id` (nullable FK → `plm_document_categories(id)` ON UPDATE CASCADE ON DELETE SET NULL, added 2026-12-04). The on-disk name under `media_path` is a random hex id; the **original upload name** is kept in the `file_name` column (added v3, 2026-12-02). `Document::fileName()` returns `$file_name` when set, else falls back to `basename(media_path)` for legacy v2 rows where `file_name` is NULL.
 - **Response shape** (from `PlmMgrDocuments::transform`): `{ id, revisionId, fileName, mimeType, size, created, uploadedBy, categoryId, categoryName, url }` — the on-disk path is **never** exposed; legacy rows return NULL for both category fields.
 
-Full plan, design decisions, the v2 migration incident, and the (then) open issues: see `plm-enhancements-plan.md` (§10 = implementation status; §10.3 = open issues still to be filled in by the user).
+Full plan, design decisions, the v2 migration incident, and the (then) open issues: see `.agents/plans/plm-enhancements-plan.md` (§10 = implementation status; §10.3 = open issues still to be filled in by the user).
 
 ### 3.10 Revision "Logo" (implemented 2026-12-05)
 
@@ -205,36 +210,43 @@ Per-revision logo, mirroring the document-upload pattern: dedicated `plm_revisio
 - `DELETE logo/<revisionId>` → delete row + file (role: author)
 - `GET    logo/<revisionId>/download` → inline image bytes (role: reader)
 
-Front-end: the Revision view manages the logo in a dedicated **"Logo" tab** (tab order **Documents, Children, Logo** — re-sequenced 2026-12-06, plugin `0ae318a`; Documents is the default; the `tab` URL param honors `documents`/`logo`/`structure`). In the BOM detail pane (`bommain.html`) the logo image sits in the panel header, **top right** (`.details-header`), with a default "profile image" placeholder (`fa-user` glyph — the wiki ships **Font Awesome 4.5.0**, so 4.7+ icons like `fa-user-circle-o` do not exist) when none is attached; the pane no longer flickers on node selection (previous content stays, dimmed via the `switching` class, until the new fetch resolves — `BomControl.setNodeDetails()` + generation counter). The same `db/update0005.sql` also drops the unused `plm_part_revision.reference` column — **do not re-add it**. Full details: `plm-enhancements-plan.md` §15.
+Front-end: the Revision view manages the logo in a dedicated **"Logo" tab** (tab order **Documents, Children, Logo** — re-sequenced 2026-12-06, plugin `0ae318a`; Documents is the default; the `tab` URL param honors `documents`/`logo`/`structure`). In the BOM detail pane (`bommain.html`) the logo image sits in the panel header, **top right** (`.details-header`), with a default "profile image" placeholder (`fa-user` glyph — the wiki ships **Font Awesome 4.5.0**, so 4.7+ icons like `fa-user-circle-o` do not exist) when none is attached; the pane no longer flickers on node selection (previous content stays, dimmed via the `switching` class, until the new fetch resolves — `BomControl.setNodeDetails()` + generation counter). The same `db/update0005.sql` also drops the unused `plm_part_revision.reference` column — **do not re-add it**. Full details: `.agents/plans/plm-enhancements-plan.md` §15.
+
+### 3.11 BOM view — tree card (Round 7/7b, implemented 2026-12-09/10)
+
+The BOM view (`PlmBom2` macro, `bommain.html`) is a two-column float layout:
+
+- **Tree card (left, `.bom-tree-card`, 58%):** toolbar header (left: `fa-sitemap` glyph + "Bill of Materials" title + variant-name subtitle; right: search box with `fa-search` / `fa-times` clear, and three flat icon buttons **Expand all** `fa-search-plus` / **Collapse all** `fa-search-minus` / **Toggle** `fa-compress`), a tree body (`.bom-tree`) and a part-count footer (`.bom-tree-foot`, "N parts in tree", live). **Card chrome (Round 7b):** transparent background, thin blue border `rgba($logo_color_blue, 0.35)`, no shadow, 2% right gutter (`margin: 0 2% 20px 0`). **No internal scroll** — the card grows with the tree and the page scrolls.
+- **Detail pane (right, `.bom-details`, 40%):** see §3.10 for the logo header; per-section cards for part / revision / logo / usage-in-BOM / manufacturers / documents, fed by `@node-details` from the tree rows.
+- **Node rows (`.bomnode.html`, recursive fragment, served once via `pages/bomnode`):** grid row `chevron | type glyph | label | meta`. Chevron `fa-angle-down` (only for composites); type glyph **`fa-sitemap` (assembly) / `fa-file-o` (component), both blue** (Round 7b — replaced the `fa-folder`/`fa-cube` pair, which also existed in 4.5.0; icon names must stay in the shipped FA 4.5.0 set). Label: optional **TOP badge** (root row only) + description + muted IPN. Meta: **orange quantity pill** (`.qty-pill`, Round 7b) + muted designators line; the root part shows no meta (quantity is `0`/null in the payload). While children load, a centered `fa-spinner fa-spin` "Loading children…" note; an empty composite shows an italic `fa-leaf` "No children in this variant" note. **Row states (Round 7b):** hover = orange tint (0.08) + orange name; selection = orange tint (0.14) + orange underlined name + **orange left accent bar** (`$logo_color_orange` — the working-tree edit briefly kept the bar blue, the approved Option B of Round 7b unified it).
+- **Subtree visibility:** `x-show="control.searching ? searchVisible : open"` — **not** a `:class` toggle (`:class` state bindings do not reliably apply in the `x-html`-injected fragment; see `.agents/plans/plm-enhancements-plan.md` §16.5). Search: description/IPN substring match, matches + ancestors visible, non-matching siblings dimmed (`.node-search-dim`); the open/close state is snapshotted when a search starts and restored on clear.
+- **Data flow:** lazy, unchanged — `BomNode.acquireSubNodes()` fetches `content/bom/<revisionId>?variantId=…` on first open, a `null` response is guarded as an empty list, collapsing caches `subnodes` (re-expand is instant). `BomControl` holds toolbar state (`searchQuery`, `searching`) and `expandAll`/`collapseAll`/`toggleAll`/`partCount`.
+- **Design tokens:** all in `scss/userall/07-plugin-plm.scss` (`.plm-bom` scope, top-level `margin-bottom: 15px`); colors only from `_colors.scss` (`$logo_color_blue` for card border / toolbar / type glyphs / TOP badge, `$logo_color_orange` for hover / selection / quantity pill).
+- Full history and decisions: `.agents/plans/plm-enhancements-plan.md` **§16 (Round 7)** and **§17 (Round 7b)**.
 
 ---
 
 ## 4. JavaScript Class Architecture
 
-### 4.1 Core Classes
+### 4.1 Controller / Service Classes (verified)
+
+The controller/provider files that exist in `./res/js/plm` are:
 
 | Class | Responsibility |
 |---|---|
-| `PageFragment` | Abstract interface defining the contract for page fragments that can render HTML content |
-| `ItemContainer` | Manages containers for PLM items, including CRUD operations |
+| `PlmManager` | SPA controller: loads views, injects fragments |
+| `Application` | Base class for controllers (`loadHtml`, `init`) |
+| `Parts`, `Products`, `Companies`, `Masterdata`, `Revision` | Per-view controllers |
+| `BomControl`, `BomNode` | BOM tree (toolbar state + per-node state) |
+| `ItemContainer` | Container building block (item lists, CRUD) |
+| `Api` | Thin REST client |
+| `init.js` | Registers Alpine providers via `Alpine.data(...)` |
 
-### 4.2 Service Classes
-
-| Class | Responsibility |
-|---|---|
-| `AppControl` | Application control functionality |
-| `BOMControl` | BOM (Business Object Model) control functionality |
-| `PartDetails` | Version management functionality |
-| `Masterdata` | Master data management functionality |
-| `Part` | Part management functionality |
-| `Product` | Product management functionality |
-| `Company` | Company management functionality |
-
-### 4.3 Utility Classes
+### 4.2 Utility Classes
 
 | Class | Responsibility |
 |---|---|
-| `Page` | Page loading and rendering utilities |
+| `PageFragment` | Abstract interface for page fragments that can render HTML content |
 
 Important rules:
 
@@ -243,20 +255,6 @@ Important rules:
 - Avoid unnecessary global variables and shared mutable state.
 - Keep business logic separate from presentation where the existing architecture allows it.
 - Check whether existing classes already provide the required functionality before adding new methods or classes.
-
-### 4.4 JS class names — current state (verified)
-
-The class table in section 4.2 is **out of date**. The controller/provider files that actually exist in `./res/js/plm` are:
-
-- `PlmManager` — the SPA controller (loads views, injects fragments).
-- `Application` — base class for controllers (`loadHtml`, `init`).
-- `Parts`, `Products`, `Companies`, `Masterdata`, `Revision` — per-view controllers.
-- `BomControl`, `BomNode` — BOM tree.
-- `ItemContainer`, `PageFragment` — reusable building blocks.
-- `Api` — thin REST client.
-- `init.js` — registers Alpine providers via `Alpine.data(...)`.
-
-Update the 4.2 table to match before relying on it.
 
 ---
 
@@ -384,4 +382,6 @@ Validate data according to its expected type, format, and business meaning.
 - Prevent path traversal.
 - Restrict filesystem operations to explicitly intended locations.
 - Never execute untrusted input as shell commands, PHP code, or SQL.
-- Never expose
+- Never expose internal paths, credentials, or sensitive information in API responses.
+- All file uploads are stored under the DokuWiki media base (see §3.9/§3.10); on-disk names are random hex ids, and bytes are served only via authed + traversal-guarded download routes (`str_starts_with($resolved, $dataDir)`), never from a direct URL.
+- Resolve upload extensions against an explicit allow-list (e.g. image extensions for the logo, document types for uploads) before writing to disk.

@@ -61,6 +61,13 @@
 > wiki `dbadb77`, both pushed): re-implemented 2026-12-07 (design in §15.3) and
 > committed together with the user-adopted button-conformity styling, whose
 > final state as committed is documented in §15.3.
+>
+> **Round 7 (§16): implemented 2026-12-09** — professional BOM tree (plugin
+> commits `8d272b9` + `5749cdc` + `d756b91`; wiki commits `10a3eaf` + `2f8b0bd`
+> + `4d1c76c`, CSS rebuild). **Round 7b (§17): noted
+> 2026-12-10** — the user's design tweaks of the shipped tree (sitemap/file-o
+> glyphs, orange hover/selection, transparent border-only card, page-level
+> scroll) recorded as the new spec; doc sync + orange accent bar approved.
 
 ---
 
@@ -137,7 +144,7 @@ progress UI in `revision.html` must work.
 ### 3.6 CSS — already done
 Per AGENTS.md §3.9, all upload-related classes (`file-input-hidden`, `file-drop-zone`,
 `upload-*`, `status-badge`, `progress-*`, `doc-*`, `empty-state`, `explanation`) are already
-styled in `../scss/userall/07-plugin-plm.scss`. **No SCSS / CSS build work is needed** for this
+styled in the wiki-level `scss/userall/07-plugin-plm.scss`. **No SCSS / CSS build work is needed** for this
 task. The fragment markup's class names are fine; only the JS/PHP wiring is missing.
 
 ---
@@ -787,8 +794,8 @@ working (see §10.3 #2). **All four tasks implemented and accepted 2026-12-04** 
     emphasized on hover/drag-over. `Api.upload()` accepts an optional `category`
     argument (omitted from the FormData when null). The pending-file preview table
     and the attached-documents table both show a Category column.
-  - **SCSS:** `.cat-canvas-list` / `.cat-canvas` (incl. `.drag-over`) added to
-    `../scss/userall/07-plugin-plm.scss`; `conf/userall.css` rebuilt with the
+  - **SCSS:** `.cat-canvas-list` / `.cat-canvas` (incl. `.drag-over`) added to the
+    wiki-level `scss/userall/07-plugin-plm.scss`; `conf/userall.css` rebuilt with the
     official `synthhead-tools/web/scss-compile.py` (diff = only the new canvas
     rules; the old `.file-drop-zone` rules were removed with the zone).
   - **Task 4 (§12.4)** — editable name + category in the documents table — implemented
@@ -1571,9 +1578,9 @@ the detail pane's card design language.
   the fetch lands.
 - Layout note: the tree and the detail pane sit side by side at 60/40. The
   tree column has no inner scroll, so long BOMs stretch the page.
-- Styles live in `../scss/userall/07-plugin-plm.scss` (`.plm-bom .bom-tree …`),
-  compiled via `synthhead-tools/web/scss-compile.py` into `../conf/userall.css`.
-  Colors from `../scss/_colors.scss` (`$logo_color_blue #579DFF`,
+- Styles live in the wiki-level `scss/userall/07-plugin-plm.scss` (`.plm-bom .bom-tree …`),
+  compiled via `synthhead-tools/web/scss-compile.py` into the wiki's `conf/userall.css`.
+  Colors from the wiki-level `scss/_colors.scss` (`$logo_color_blue #579DFF`,
   `$logo_color_orange #ED830D`, `$page_background_*`, `$textcolor_*`).
 - Font Awesome is **4.5.0** (694 icons in `lib/styles/font-awesome`).
   Verified available for this task: `fa-folder`, `fa-cube`, `fa-angle-right`,
@@ -1608,6 +1615,8 @@ and the Alpine provider pattern:
 - The tree lives in its own **card** (same card language as the detail pane:
   light background, 1px border, 6px radius, subtle shadow) with a **toolbar
   header**:
+  *(→ §17: card chrome adjusted — transparent background, thin blue border,
+  no shadow. Shipped Round 7b.)*
   - left: `fa-sitemap` glyph + "Bill of Materials" title and a variant-name
     subtitle line;
   - right: a small **search box** (filter by description or IPN —
@@ -1618,7 +1627,8 @@ and the Alpine provider pattern:
   meta):
   - chevron in a 20×20 round hit area, rotating smoothly (CSS transform);
   - type glyph: `fa-folder` (assembly, blue) / `fa-cube` (component, gray) —
-    replaces the FA5-era gear pair;
+    replaces the FA5-era gear pair. *(→ §17: `fa-sitemap` / `fa-file-o`, both
+    blue — shipped Round 7b.)*
   - name: description + a muted small **IPN** next to it (new data, already in
     the payload — never rendered in the tree before);
   - meta: a bordered pill with the quantity (`2×`) and a muted designators
@@ -1633,6 +1643,10 @@ and the Alpine provider pattern:
   always next to the tree, so the highlight only needs to be *findable*.
   (Hover accent stays blue to match the app; orange is reserved for the
   editor-table selection state used everywhere else.)
+  *(→ §17: hover and selection are **orange**-tinted — selected name orange
+  + underlined — with the row's left accent bar also orange; the detail pane
+  is still always next to the tree, so the highlight only needs to be
+  findable. Shipped Round 7b.)*
 - **Loading affordance:** while a node's children are being fetched, a
   small centered `fa-spinner fa-spin` shows inside the indented area (new
   `childLoading` flag on the node — the current UX silently shows nothing).
@@ -1643,6 +1657,8 @@ and the Alpine provider pattern:
   card footer ("N parts in tree" — counts rendered rows, live).
 - The tree card scrolls internally (max-height ≈ viewport, thin scrollbar)
   instead of stretching the page; the 60/40 split is kept.
+  *(→ §17: no internal scroll — the card grows with the tree and the page
+  scrolls; split is 58% tree / 2% gutter / 40% pane. Shipped Round 7b.)*
 
 **Behavior**
 - Expand/collapse stays **lazy** (no tree materialization): same
@@ -1672,8 +1688,8 @@ and the Alpine provider pattern:
 
 **Decision:** Option B (per user request "really professional and beautiful
 looking bill-of-material tree"; Option A left as the minimal fallback).
-Chosen 2026-12-09, **implemented 2026-12-09** (plugin commit `…`, wiki CSS
-rebuild) — see 16.5.
+Chosen 2026-12-09, **implemented 2026-12-09** (plugin commits `8d272b9` +
+`5749cdc`; wiki CSS rebuild `10a3eaf` + `2f8b0bd`) — see 16.5.
 
 ### 16.3 Implementation plan (Option B)
 
@@ -1684,7 +1700,7 @@ rebuild) — see 16.5.
 | 3 | `res/js/plm/BomNode.js` | Add `childLoading`, `searchVisible`, `isRoot`, `depth`; collapse keeps `subnodes` (cache); `acquireSubNodes()` guards a `null` response (empty list, no throw); new `matchSearch(q)` (self/descendant, case-insensitive on description + `part_ipn`), `applySearch(q)` (expand ancestors of matches, mark `searchVisible`), `clearSearch()`, `toggleAll(open)`, `countNodes()`. |
 | 4 | `res/js/plm/BomControl.js` | Constructor: `searchQuery = ''`, `searching = false`. New methods `setSearch()` (debounce-less, runs `partNode.applySearch` / `clearSearch`), `expandAll()`, `collapseAll()`, `toggleAll()`, `partCount()` (root → `countNodes() - 1` + root = total, rendered by the footer). `init()` sets `partNode.isRoot = true`, `depth = 0` and propagates `depth` to children in `assign()` (via `BomNode`). `setNodeDetails()` unchanged. |
 | 5 | `scss/userall/07-plugin-plm.scss` | New `.bom-tree-card` block (toolbar, search box, toolbar buttons, footer) and full re-style of `.bom-tree` rows (grid rows, hover, selection, connectors, pills, badges, spinner, empty note, internal scroll). Old `.name/.anchor/.icons/.spacer` rules removed (they no longer exist in the fragment). Colors from `_colors.scss` only. |
-| 6 | `../conf/userall.css` | Rebuilt with `synthhead-tools/web/scss-compile.py` (never edited by hand). |
+| 6 | wiki `conf/userall.css` | Rebuilt with `synthhead-tools/web/scss-compile.py` (never edited by hand). |
 
 Constraints honored: no backend / schema / migration change; no new JS file or
 provider; FA 4.5.0 icon set only; `bomnode.html` fragment still loaded once
@@ -1750,16 +1766,199 @@ Deviations from the plan above:
   plan already noted).
 - **Subtree visibility is `x-show`, not a `:class` toggle:** the first
   implementation bound `.subnode-visible` via `:class` and hid the list in
-  CSS (`display: none` until that class was present). That object binding does
-  not apply in the `x-html`-injected fragment, so every sub-node list stayed
-  hidden and the tree collapsed to only the root row. The shipped fragment
-  uses `x-show="control.searching ? searchVisible : open"` (the directive that
-  already worked in this fragment) and no CSS hides the list by default.
+  CSS (`display: none` until that class was present). In the shipped fragment
+  the lists stayed hidden (only the root row rendered, tree collapsed to a
+  tiny height), so the visibility was moved back to the proven directive
+  `x-show="control.searching ? searchVisible : open"` and the CSS no longer
+  hides the list by default. (The `:class` binding that styles the selected
+  node in Round 6 does work in this fragment, so the exact reason the
+  `subnode-visible` toggle did not is not pinned down — the `x-show` fix
+  makes the question moot.)
 
 Verification (per §16.4): `node --check` clean on `BomNode.js` /
 `BomControl.js`; all new rules scoped under `.plm-bom`; FA glyphs limited to
 the shipped 4.5.0 set (`fa-sitemap`, `fa-search`, `fa-times`,
 `fa-search-plus`, `fa-search-minus`, `fa-compress`, `fa-angle-down`,
-`fa-folder`, `fa-cube`, `fa-spinner`, `fa-leaf`). Manual browser pass on a
+`fa-file-o`, `fa-spinner`, `fa-leaf` — the assembly glyph is the
+toolbar's `fa-sitemap`; `fa-folder` / `fa-cube` were replaced by
+`fa-sitemap` / `fa-file-o` in Round 7b, §17). Manual browser pass on a
 populated variant still to be confirmed by the user before closing Round 7.
+
+---
+
+## 17. Round 7b — BOM tree design tweaks + docs sync (noted 2026-12-10)
+
+After the Round 7 implementation the user adjusted the shipped design in the working
+tree (plugin repo: `bomnode.html` + this file; wiki repo: `07-plugin-plm.scss` +
+rebuilt `conf/userall.css` — all uncommitted as of 2026-12-10). This section records
+the tweaked design as the new spec, and plans the doc sync (§16 retro-edits +
+`AGENTS.md` fixes in both repos).
+
+### 17.1 Observed changes (verified 2026-12-10, working tree)
+
+**Plugin repo (`lib/plugins/plm`):**
+
+- `res/html/bomnode.html` — type glyphs `fa-folder` / `fa-cube` →
+  **`fa-sitemap` (assembly) / `fa-file-o` (component)** (both exist in the shipped
+  FA 4.5.0 — verified in `lib/styles/font-awesome/css/font-awesome.min.css`).
+- `plm-enhancements-plan.md` — §16.5 wording refinement of the x-show fix
+  (the user's own note; already reflected).
+
+**Wiki repo:**
+
+- `scss/userall/07-plugin-plm.scss` (+ regenerated `conf/userall.css`):
+  - Tree card: `width: 60%` → **58%**, `margin: 0 2% 20px 0` (explicit 2% gutter);
+    the `display: flex` / `flex-direction: column` / `max-height` block and the
+    `.bom-tree` inner scroll are **gone** — the card grows with the tree and the
+    page scrolls (SCSS comment updated accordingly).
+  - Card chrome: `background-color: transparent` (was `$page_background_light`),
+    border `1px solid rgba($logo_color_blue, 0.35)` (was medium gray), `box-shadow`
+    **commented out** on both `.bom-tree-card` and `.bom-details`.
+  - New `.plm-bom { margin-bottom: 15px; }` at the top level.
+  - Row states: **hover and selection now use `$logo_color_orange`** (hover
+    `rgba(…, 0.08)`, selection `rgba(…, 0.14)`); the selected name is
+    **orange + underlined** (was: blue tint, bold, no underline). The selected
+    row's **left accent bar stays blue** (`border-left-color: $logo_color_blue`)
+    *— superseded after this observation: the approved Option B (17.3) unifies
+    it to orange; see 17.6.*
+  - `.node-type`: the assembly/component color split is gone — **all type
+    glyphs blue** (`$logo_color_blue`), matching the new icon pair.
+  - `.qty-pill`: now an **orange pill** (text + border `#ED830D`, background
+    `rgba($logo_color_orange, 0.2)`, was neutral gray on light).
+  - `.node-badge` (TOP pill): slightly larger (`2px 6px` padding, 11px font,
+    right margin dropped). `.node-name`: `font-size: 0.9em`.
+- No fragment/JS/PHP/backend change beyond the icon swap; no data/schema impact.
+
+### 17.2 The tweaked design (new spec — supersedes the marked §16.2 bullets)
+
+The Round 7 structure (card + toolbar + row grid + lazy cached data + search +
+part-count footer) is unchanged; only the visual treatment changed:
+
+- **Card:** transparent background, thin blue border (`rgba($logo_color_blue, 0.35)`),
+  no shadow, 58% width with a 2% gutter to the 40% detail pane; **no internal
+  scroll** — the tree grows and the page scrolls.
+- **Type glyphs:** `fa-sitemap` (assembly) / `fa-file-o` (component), **both blue**.
+- **Row states:** hover = orange tint + orange name; selection = orange tint
+  (0.14) + orange underlined name + **orange left accent bar** (the user's
+  working-tree edit kept the bar blue; the approved Option B unifies it —
+  see 17.3).
+- **Quantity pill:** orange outline/fill.
+- Everything else in §16.2/§16.3 (toolbar, search dim/hide, expand/collapse
+  caching, loading spinner, empty note, TOP badge, connectors, row grid) is
+  unchanged.
+
+### 17.3 Options (for the doc-sync work below)
+
+#### Option A — "docs only: record the shipped tweak"
+
+Update the documentation to match what is actually shipped (17.4 items 1–11).
+No CSS change. The blue-accent-bar / orange-body selection row is documented as
+shipped, with the consistency question noted for a future round.
+
+| Pros | Cons |
+|---|---|
+| Smallest diff; the design is the user's call, the docs catch up | Mixed accent stays in the UI until someone decides on it |
+| Plan + AGENTS.md become trustworthy again | |
+
+#### Option B — "docs + unify the selection accent" ✔ **chosen 2026-12-10**
+
+Option A **plus** a one-line SCSS change: selected row's `border-left-color`
+→ `$logo_color_orange` (selection becomes fully orange), then CSS rebuild.
+
+| Pros | Cons |
+|---|---|
+| Consistent selection language (all orange) | Extra CSS change beyond the documented tweak; touches generated CSS again |
+
+### 17.4 Planned edits
+
+**A. `plm-enhancements-plan.md` (this file):**
+
+1. Status banner (top): add the Round 7 line (implemented 2026-12-09, plugin
+   commits `8d272b9` / `5749cdc` / `d756b91`) + Round 7b recorded here 2026-12-10.
+2. §16.2 Option B "Visual design": mark the superseded bullets with `→ §17`
+   cross-refs — type glyphs (folder/cube → sitemap/file-o, both blue),
+   hover/selection color (blue → orange tint + underline, accent bar orange),
+   internal scroll (removed; the page scrolls), card chrome (light bg + shadow
+   → transparent, blue border, no shadow).
+3. §16.5 verification line: FA glyph list `fa-folder`, `fa-cube` →
+   `fa-sitemap`, `fa-file-o`; keep "manual browser pass … to be confirmed by
+   the user".
+4. §17.6: fill in the implementation status.
+
+**B. `lib/plugins/plm/AGENTS.md`:**
+
+5. Complete the truncated §9.5 — the file currently ends mid-sentence at the
+   "- Never expose" bullet (truncation predates the current session, present
+   since at least commit `0130040`).
+6. §3.8: add `partmanu` + `partsup` to the sub-service list (verified in
+   `PlmMgrService::getSubService`; added in Round 5, plugin `beb558c`).
+7. New §3.11 "BOM view — tree card (Round 7/7b)": `bommain.html` layout (58%
+   tree card / 40% detail pane, page scroll, no inner scroll), recursive
+   `bomnode.html` fragment served via `pages/bomnode`, the
+   `x-show="control.searching ? searchVisible : open"` visibility rule, the FA
+   4.5.0 glyphs in use (`fa-sitemap`, `fa-file-o`, `fa-angle-down`,
+   `fa-spinner`, `fa-leaf`, `fa-search`, `fa-times`, `fa-search-plus`,
+   `fa-search-minus`, `fa-compress`), and the design tokens (transparent card,
+   blue border/glyphs/badge accents, orange hover/selection/qty-pill,
+   **orange** selected-row accent bar — Option B supersedes the
+   blue-bar wording here). Pointer to §16/§17 for the full history.
+8. §4.2 + §4.4: replace the stale class table with the actual `res/js/plm`
+   files (`PlmManager`, `Application`, `Parts`, `Products`, `Companies`,
+   `Masterdata`, `Revision`, `BomControl`, `BomNode`, `ItemContainer`,
+   `PageFragment`, `Api`, `init.js`) and drop the now-unneeded "out of date"
+   caveat.
+
+**C. `/AGENTS.md` (wiki root):**
+
+9. Fix the agent detail links `./agents/…` → `.agents/…` (the directory is
+   `.agents/`; it has been since the 2026-10-12 "freeze before cleanup" commit).
+10. "Current focus": add the PLM living-plan pointer
+    `lib/plugins/plm/.agents/plans/plm-enhancements-plan.md` (rounds 1–7b;
+    path updated 2026-12-10 when the plan moved to `.agents/plans/`).
+11. Bump "Last updated" to 2026-12-10.
+
+### 17.5 Verification
+
+- Option A: `git diff --stat` after execution shows **only** the files in 17.4
+  (plan file, two AGENTS.md files) — no code, no SCSS, no CSS. Option B adds
+  exactly one SCSS line + the regenerated `conf/userall.css`
+  (`synthhead-tools/web/scss-compile.py`).
+- Every updated doc statement cross-checked against the working-tree source
+  (icon names in the FA css, colors in `scss/_colors.scss`, sub-service list in
+  `PlmMgrService.php`, agent files under `.agents/`, class list in `res/js/plm`).
+
+### 17.6 Implementation status
+
+**In progress (as of 2026-12-10):**
+
+- **Option B SCSS change: done in the working tree.** `.node-selected`'s
+  `border-left-color` is now `$logo_color_orange` (selection fully orange) —
+  applied after the §17.1 observation, so the working-tree SCSS already shows
+  the unified accent while the generated CSS still had the blue bar at the
+  time §17.1 was written (19:19 SCSS edit vs. 18:23 last CSS rebuild).
+- **`conf/userall.css`: rebuilt** with `synthhead-tools/web/scss-compile.py`
+  (2026-12-10) — the generated CSS now matches the SCSS, including
+  `border-left-color: #ED830D` on the selected row (verified).
+- **§17.4 item 1** (status banner), **2** (the §16.2 `→ §17` cross-refs)
+  and **3** (FA glyph list) are done — see the banner at the top, the
+  cross-reference notes under the affected §16.2 bullets, and the §16.5
+  verification line.
+- **§17.4 items 5–11: done** (plugin `AGENTS.md`: §9.5 completed, §3.8
+  sub-service list gained `partmanu` + `partsup`, new §3.11 "BOM view —
+  tree card", §4 tables refreshed to the actual `res/js/plm` file list;
+  wiki root `AGENTS.md`: `.agents/` links fixed, living-plan pointer added,
+  date bumped to 2026-12-10).
+- **Plan relocated (2026-12-10):** this file moved from the plugin root to
+  `.agents/plans/plm-enhancements-plan.md` (via `git mv`, history preserved),
+  so future per-round plan files live in the same directory. All references
+  updated: plugin `AGENTS.md` (header note + the section pointers), wiki root
+  `AGENTS.md` ("Living plan" path), and the in-file `../scss/…` /
+  `../conf/userall.css` paths, which were rewritten as wiki-root-relative
+  descriptions (e.g. "the wiki-level `scss/userall/07-plugin-plm.scss`") so
+  they no longer depend on the file's location.
+- **Remaining before closing 7b:**
+  - commit the uncommitted working-tree changes (plugin: `bomnode.html`
+    icon swap + `AGENTS.md` + this plan incl. the move; wiki:
+    `07-plugin-plm.scss` + `AGENTS.md` + regenerated `conf/userall.css`),
+    with the submodule bump in the wiki commit.
 
