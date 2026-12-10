@@ -11,8 +11,8 @@
             </template>
         </div>
         <i :class="isComposite
-                ? 'fa fa-folder node-type node-type-assembly'
-                : 'fa fa-cube node-type node-type-component'"
+                ? 'fa fa-sitemap node-type node-type-assembly'
+                : 'fa fa-file-o node-type node-type-component'"
            :title="isComposite ? 'Assembly' : 'Component'"></i>
         <span class="node-label">
             <!-- x-show (not x-if) and inside the label: the badge keeps the
