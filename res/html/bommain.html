@@ -32,8 +32,8 @@
                                 <i class="fa fa-times"></i>
                             </a>
                         </div>
-                        <a class="bom-tree-btn" href="#" @click.prevent="expandAll()" title="Expand all">
-                            <i class="fa fa-search-plus"></i>
+                        <a class="bom-tree-btn" href="#" @click.prevent="expandAll()" :title="expandBusy ? 'Expanding…' : 'Expand all'">
+                            <i class="fa" :class="expandBusy ? 'fa-spinner fa-spin' : 'fa-search-plus'"></i>
                         </a>
                         <a class="bom-tree-btn" href="#" @click.prevent="collapseAll()" title="Collapse all">
                             <i class="fa fa-search-minus"></i>

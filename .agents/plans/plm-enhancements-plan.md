@@ -1956,9 +1956,218 @@ Option A **plus** a one-line SCSS change: selected row's `border-left-color`
   `../conf/userall.css` paths, which were rewritten as wiki-root-relative
   descriptions (e.g. "the wiki-level `scss/userall/07-plugin-plm.scss`") so
   they no longer depend on the file's location.
-- **Remaining before closing 7b:**
-  - commit the uncommitted working-tree changes (plugin: `bomnode.html`
-    icon swap + `AGENTS.md` + this plan incl. the move; wiki:
-    `07-plugin-plm.scss` + `AGENTS.md` + regenerated `conf/userall.css`),
-    with the submodule bump in the wiki commit.
+- **Closed 2026-12-10:** all working-tree changes committed and pushed —
+  plugin `d2ad792` (bomnode glyph swap) + `c1cd8d8` (docs + plan move; also
+  carried the previously un-pushed Round 7 commits `8d272b9`/`5749cdc`/
+  `d756b91` to remote), wiki `09d9e32` (Round 7b SCSS + regenerated CSS) +
+  `58a2b0f` (AGENTS.md + submodule bump `d756b91` → `c1cd8d8`). **Round 7b
+  closed.** Next: Round 8 (§18).
 
+---
+
+## 18. Round 8 — BOM tree toolbar: remove toggle, add refresh, fix expand-all (noted 2026-12-10)
+
+> Status: **PARTIALLY IMPLEMENTED (2026-12-10).** The **expand-all fix**
+> (option **B1**, sequential per **C1**) was approved verbally ("implement the
+> expand-all fix first") and is implemented + tested (see §18.8). The Toggle
+> removal and the Refresh button remain **PROPOSED — awaiting approval**
+> (Change Management Protocol). Front-end only, except the one optional backend
+> note in §18.3. All facts verified against the working tree (plugin `c1cd8d8`).
+
+### 18.1 Requirements
+
+1. **Remove the Toggle button entirely** (`fa-compress`, `@click.prevent="toggleAll()"`).
+2. **Add a Refresh button** that **reloads the subnodes that are already loaded**
+   (refetch each composite node's children that has been fetched at least once),
+   without collapsing the tree and without touching nodes the user has never opened.
+3. **Fix Expand-all.** Today `expandAll()` → `partNode.toggleAll(true)` only flips
+   the `open` flag on nodes whose `subnodes` are *already fetched*. Unloaded
+   composites therefore just open an **empty slot** (the subnode list is there but
+   `subnodes` is still `null`/never populated), because `acquireSubNodes()` runs only
+   on the individual first-open (`BomNode.openClose()`). Expand-all must make the
+   whole tree populated and open.
+
+### 18.2 Ground truth (verified)
+
+- Toolbar (`res/html/bommain.html` lines 26–44): three flat `.bom-tree-btn` anchors —
+  `fa-search-plus` (Expand all), `fa-search-minus` (Collapse all), `fa-compress`
+  (Toggle) — after the search box, inside `.bom-tree-actions`.
+- `BomControl.js`: `expandAll()` (L99) / `collapseAll()` (L104, keeps root open) /
+  `toggleAll()` (L113) / `partCount()` (L120). Toolbar state `searchQuery`,
+  `searching` (L26–27).
+- `BomNode.js`: `acquireSubNodes()` (L21) fetches `content/bom/<revisionId>?variantId=…`
+  **only when `subnodes` is not yet present** is *not* the guard — the guard is the
+  caller. `openClose()` (L79) calls `acquireSubNodes()` on first open, then sets
+  `open=true`; collapse just sets `open=false` and **keeps** `subnodes` (cache).
+  `toggleAll(open)` (L177) recursively flips `open` on this node + loaded descendants
+  only. `subnodes === null` ⇔ "never fetched"; `[]` ⇔ fetched, empty (the
+  null→`[]` guard at L51 distinguishes "no children" from "not loaded").
+- The tree renders recursively from `partNode` via `bomnode.html`'s `subnode-list`
+  (`x-for="sn in subnodes"`), gated by `x-show="control.searching ? searchVisible : open"`.
+- **FA 4.5.0 glyphs available for the new button** (verified against the shipped css):
+  `fa-refresh` **and** `fa-spinner`/`fa-rotate-right` exist; `fa-redo` does **not**.
+  Use **`fa-refresh`** (matches the "reload" meaning; consistent with the existing
+  `fa-search-plus`/`fa-search-minus` flat-button style).
+- Data model behind the tree: `plm_part_item` (`parent_version_id`,
+  `child_version_id`, `quantity`, `designators`) + `plm_part_item_variant`
+  (variant filter) — one `content/bom/<id>` call per composite node returns that
+  node's direct children only (no recursion server-side).
+
+### 18.3 Options (decision required — ≥2 per area)
+
+#### A. Refresh semantics
+
+| | **A1 — Refetch only already-loaded composites (recommended)** | **A2 — Full tree reload** (re-run `partNode.load()` from the variant root, discarding all state) |
+|---|---|---|
+| What | Walk the node tree; for every node with `subnodes !== null` (i.e. fetched before) call `acquireSubNodes()` again and replace its cached children. Never-touched nodes stay untouched. | Forget `partNode`, rebuild from scratch as `init()` does. |
+| Pros | Exactly the requested behavior ("reload subnodes that are already loaded"); preserves the user's open/close state and selection; cheap (one request per previously-opened node); no flicker on the whole card. | Trivially correct; guarantees a fully consistent tree if the data diverged a lot. |
+| Cons | Never-opened composites keep their stale/empty state — but that is what "already loaded" means, so this is a non-issue for the stated requirement. | **Collapses the whole tree to root**, drops the current selection and any in-flight detail fetch; far heavier than asked; poor UX for a toolbar "refresh". |
+| Re-entrancy | Each node sets `childLoading` during its fetch; a concurrent Refresh should be **no-op while a refresh is in flight** (guard flag on `BomControl`). | Same guard applies to avoid a mid-load rebuild. |
+
+**Recommendation: A1.** It is the literal requirement and the least disruptive.
+`A1` keeps `acquireSubNodes()` as the single fetch path (no new API route), and
+"already loaded" maps cleanly to the existing `subnodes !== null` invariant.
+
+#### B. Expand-all fix strategy
+
+| | **B1 — Client-side: fetch-all-then-open, bottom-up (recommended)** | **B2 — New backend route that returns the full subtree in one call** |
+|---|---|---|
+| What | `expandAll()` becomes `await partNode.expandAll()`: recursively, for each composite with `subnodes === null` call `acquireSubNodes()`, recurse into children (which are now real nodes), then set every node `open=true`. Sequential or bounded-concurrency fetches. | Add `content/bom/tree/<revisionId>?variantId=…` (or `content/bom/<id>?full=1`) that server-side walks `plm_part_item` and returns a nested structure; the client assigns the whole tree at once. |
+| Pros | No backend change; reuses the exact per-node payload the UI already renders; incremental — deep trees can still fetch node-by-node; trivially respects the variant filter (same call as today). | One request instead of N; fastest for very deep/wide trees. |
+| Cons | N HTTP round-trips (N = number of composites). For typical PCB BOMs (dozens–low hundreds of parts, shallow depth) this is fine; the UI already shows per-node spinners so progress is visible. Bounded concurrency (e.g. 4 in flight) keeps it snappy without flooding the single SQLite writer. | New route + new service method + a second node-payload shape to maintain; the per-node lazy model (§3.11 data flow) is the established pattern — a bulk endpoint is a *new* convention (§7: "do not create new API conventions when an established pattern already exists"). Also must replicate the `variantId`/null-filter logic of `buildBOMNodeData` at every recursion level. |
+| Risk | Worst-case latency on a pathological tree; mitigated by concurrency cap + it runs once per click. | Scope creep; touches `PlmMgrBOM` + `WebObjectsFactory` + a new `AbstractApi` case + `init.php` — the largest blast radius of anything in this round. |
+
+**Recommendation: B1.** It fixes the bug with the smallest, pattern-consistent
+change and stays inside the existing lazy architecture. B2 is noted for the future
+only if profiling ever shows the tree is too deep for per-node fetches.
+
+#### C. Concurrency shape of the expand-all fetch loop (sub-option of B1)
+
+| | **C1 — Sequential (recommended)** | **C2 — Bounded concurrency (4 in flight)** |
+|---|---|---|
+| Pros | Dead simple; SQLite is single-writer anyway so no write contention to exploit; deterministic ordering matches the visual top-down reveal. | ~2–4× faster on wide trees. |
+| Cons | A 20-composite tree at ~50 ms/req ≈ 1 s — acceptable for a toolbar action. | Adds a small concurrency helper; responses can arrive out of order (must assign by node identity, not by arrival — `BomNode` instances are already identity-stable, so this is safe but needs care). |
+
+**Recommendation: C1** unless measurement says otherwise; C2 is a drop-in
+optimization if a future tree is large.
+
+### 18.4 Planned edits (front-end only, for B1/A1/C1)
+
+1. **`res/html/bommain.html`** — replace the Toggle anchor (lines 41–43) with a
+   Refresh anchor:
+   ```html
+   <a class="bom-tree-btn" href="#" @click.prevent="refreshAll()"
+      :title="refreshing ? 'Refreshing…' : 'Reload loaded branches'">
+       <i class="fa" :class="refreshing ? 'fa-spinner fa-spin' : 'fa-refresh'"></i>
+   </a>
+   ```
+   (Expand/Collapse stay as-is; the button row keeps the existing flat style.)
+2. **`res/js/plm/BomControl.js`**:
+   - Add `this.refreshing = false;` to the constructor state block.
+   - **`refreshAll()`** (A1): guard `if (this.refreshing || !this.partNode) return;`
+     set `refreshing=true`; `await this.partNode.refreshLoaded();` then
+     `refreshing=false` in a `finally`. (Reuses the existing `BomNode` fetch path.)
+   - **Replace `expandAll()`** with an async version delegating to
+     `partNode.expandAll()` (B1). `collapseAll()` and the removal of `toggleAll()`
+     happen here too (see §18.5).
+3. **`res/js/plm/BomNode.js`**:
+   - **`async expandAll()`** (B1): `if (this.isComposite && this.subnodes == null)
+     await this.acquireSubNodes();` then `this.open = true;` then recurse into
+     `this.subnodes` (each `await n.expandAll()`). Leaves just set `open=true`
+     (no-op visually, harmless). This is the fix: it **fetches** before opening,
+     bottom-up so a parent's children exist when it recurses.
+   - **`async refreshLoaded()`** (A1): `if (this.isComposite && this.subnodes !=
+     null) await this.acquireSubNodes();` then recurse into `this.subnodes`
+     (`await n.refreshLoaded()`). Nodes with `subnodes === null` are skipped
+     ("never loaded" — left alone per the requirement).
+   - `toggleAll(open)` is **kept** (still used by `collapseAll()`) — only the
+     *toolbar Toggle button* and its controller method go away, not the recursive
+     helper. (Clarification so implementers don't over-delete.)
+4. **`res/js/plm/BomControl.js`** — remove the `toggleAll()` controller method
+   (L113–117) and its call site (the removed anchor). Keep `BomNode.toggleAll`.
+
+### 18.5 Implementation checklist (execute only after approval)
+
+- [x] **Expand-all fix (done 2026-12-10, approved):** `BomNode.js`: add async
+      `expandAll()` (§18.4.3) — implemented exactly as specified, plus an
+      `expandBusy` re-entrancy guard on the controller; `BomControl.js`:
+      `expandAll()` is now async and delegates to `partNode.expandAll()`;
+      `bommain.html`: the Expand-all button shows a spinner while the fetch
+      loop runs. Verified with `.agents/plans/expandtest/test-expandall.js`
+      (runs the real `BomNode.js` against stubbed `Api`/`PageFragment`).
+- [ ] `bommain.html`: swap Toggle → Refresh anchor (exact snippet §18.4.1).
+- [ ] `BomControl.js`: add `refreshing` state; add `refreshAll()`; remove
+      `toggleAll()` method.
+- [ ] `BomNode.js`: add `refreshLoaded()` (§18.4.3).
+- [ ] No SCSS change required (the Refresh button reuses `.bom-tree-btn` +
+      `fa-refresh`); **only** rebuild CSS if any other in-flight SCSS needs it.
+- [ ] Docs: update plugin `AGENTS.md` §3.11 (toolbar is now Expand / Collapse /
+      Refresh; Toggle gone; expand-all fetches). Mark §18 implemented + closed here.
+
+### 18.6 Verification
+
+- **Expand-all on an unopened tree:** with only the root loaded, click Expand all →
+  every composite fetches (spinners visible per node), the tree fully populates,
+  all nodes open, and `partCount()` reflects the real total (previously it read
+  the pre-fetch count).
+- **Expand-all idempotent:** a second click performs no new fetches (all
+  `subnodes` already non-null) and leaves the tree open.
+- **Refresh:** open one composite, change a quantity/designator for a child in the
+  DB (or re-point a part item), click Refresh → that branch's children update in
+  place; a *different*, never-opened composite is unchanged; open/close state of
+  other branches is preserved; the current selection is preserved (no flicker of
+  the detail pane).
+- **Refresh no-op guard:** clicking Refresh twice fast issues one logical refresh
+  (second click ignored while `refreshing` is true).
+- **Collapse-all still works** (root stays open, others close) and the removed
+  Toggle button is gone from the DOM (grep `fa-compress` / `toggleAll` in
+  `bommain.html` → zero hits).
+- **Search interplay:** after expand-all, run a search (snapshots open state),
+  clear it — the tree restores to the fully-open state (search-state save/restore
+  path, §16.5, still consistent with the new `open` values).
+- Manual regression: detail pane, selection styling, TOP badge, quantity pills,
+  "No children in this variant" notes all unchanged.
+
+### 18.7 Risks
+
+| Risk | Mitigation |
+|---|---|
+| Deep tree → many sequential requests on expand-all (B1/C1) | per-node spinner already communicates progress; C2 is the documented drop-in if a tree is ever large; no backend change needed to adopt C2. |
+| Refresh replaces a node's `subnodes` while the user has one expanded → Alpine re-renders that branch | `acquireSubNodes()` already builds fresh `BomNode` children; identity-stable re-assignment keeps DOM churn local to the refreshed branch. Selection id is a revision id (stable across refetch), so `selectedNodeId` survives. |
+| Over-deletion of `toggleAll` | §18.4.3/§18.5 explicitly keep `BomNode.toggleAll` (used by `collapseAll`) and remove only the controller method + button. |
+| `fa-refresh` availability | verified present in the shipped FA 4.5.0 css (§18.2); `fa-redo`/`fa-redo-alt` are not. |
+
+
+### 18.8 Expand-all fix — implementation status (done 2026-12-10)
+
+Option **B1** (client-side fetch-then-open, bottom-up) with **C1** (sequential)
+was approved and implemented:
+
+- `res/js/plm/BomNode.js` — new `async expandAll()`: fetches this node's
+  children when `subnodes == null`, sets `open = true`, recurses into the
+  (now present) subnodes. `toggleAll(open)` is **kept** for `collapseAll()`.
+- `res/js/plm/BomControl.js` — `expandAll()` is now async, guarded by a new
+  `expandBusy` flag (double-click no-op), delegates to `partNode.expandAll()`.
+- `res/html/bommain.html` — Expand-all button shows `fa-spinner fa-spin` +
+  "Expanding…" title while the fetch loop runs (`expandBusy`).
+- **Deliberate deviation from §18.4.3 draft:** the implemented `expandAll()`
+  does *not* call `saveSearchState()`. Snapshotting the *pre*-expand state
+  would let a later search-clear restore the pre-expand (partially closed)
+  tree — the snapshot only has meaning when taken by `setSearch()` itself,
+  which already snapshots on every search start (post-expand state is then
+  what gets restored). Verified by test scenario 4.
+- **Test:** `.agents/plans/expandtest/test-expandall.js` — runs the *real*
+  `BomNode.js` (stubbed `Api`/`PageFragment`, tree root→composite→leaf):
+  - expand-all on the real app state (root auto-loaded by `assign()`, deeper
+    composite closed + unloaded) fetches exactly the one unloaded composite,
+    opens the whole tree, `countNodes()` = full total;
+  - a second click fetches nothing (idempotent);
+  - leaves are never fetched (`subnodes` stays `null`);
+  - reproduces the old bug: `toggleAll(true)` leaves the unloaded composite
+    open-but-empty;
+  - search interplay: expand during an active search → clear keeps the tree
+    open; a later new search snapshots the post-expand state and restores it.
+  - `node .agents/plans/expandtest/test-expandall.js` → **ALL PASS**.
+
+Remaining in §18 (awaiting approval): Toggle removal, Refresh button (A1),
+AGENTS.md §3.11 toolbar note.

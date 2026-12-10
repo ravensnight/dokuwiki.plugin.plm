@@ -171,8 +171,28 @@ class BomNode extends PageFragment {
     }
 
     /**
-     * Open (or close) this node and all loaded descendants. Used by the
-     * "Expand all" / "Collapse all" toolbar actions.
+     * Fetch this node's children when they are not loaded yet, then open it
+     * and recurse into the (now guaranteed present) subnodes. Round 8 (§18.3
+     * B1): the old "Expand all" only flipped `open` on already-loaded nodes,
+     * so unloaded composites opened as empty slots — this fetches first,
+     * bottom-up, so the whole tree ends up populated and open.
+     */
+    async expandAll() {
+        if (this.isComposite && this.subnodes == null) {
+            await this.acquireSubNodes();
+        }
+        this.open = true;
+        if (this.subnodes != null) {
+            for (var n of this.subnodes) {
+                await n.expandAll();
+            }
+        }
+    }
+
+    /**
+     * Open (or close) this node and all loaded descendants. Used by
+     * "Collapse all" (the "Expand all" toolbar action now uses expandAll()
+     * above, which also fetches unloaded nodes).
      */
     toggleAll(open) {
         this.open = open;

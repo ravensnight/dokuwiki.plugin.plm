@@ -25,6 +25,7 @@ class BomControl extends Application {
         // visibility rule from open to searchVisible while true).
         this.searchQuery = '';
         this.searching = false;
+        this.expandBusy = false;
 
     }
 
@@ -95,9 +96,20 @@ class BomControl extends Application {
         this.searching = true;
     }
 
-    /** "Expand all" — opens every loaded node in the tree. */
-    expandAll() {
-        if (this.partNode != null) this.partNode.toggleAll(true);
+    /**
+     * "Expand all" (Round 8, §18.3 B1) — fetches every not-yet-loaded
+     * composite bottom-up, then opens the whole tree. Previously this only
+     * toggled `open` on already-loaded nodes, leaving unloaded composites as
+     * empty slots.
+     */
+    async expandAll() {
+        if (this.partNode == null || this.expandBusy) return;
+        this.expandBusy = true;
+        try {
+            await this.partNode.expandAll();
+        } finally {
+            this.expandBusy = false;
+        }
     }
 
     /** "Collapse all" — collapses every loaded node except the root. */
