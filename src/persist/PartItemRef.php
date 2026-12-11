@@ -293,4 +293,70 @@ class PartItemRef extends DbObject {
 
         return null;
     }
+
+    /**
+     * Count the BOM occurrences reachable below a top-level revision.
+     *
+     * Round 9: server-side replacement for the former client-side node
+     * count ("N parts in tree"). The client walked only the *loaded* tree
+     * nodes, so the number drifted with open/close/refresh state; this
+     * counts the full BOM in one query.
+     *
+     * Semantics (must stay in sync with WebObjectsFactory::buildBOMNodeData):
+     * - An item row is visible for $variantId when it has NO variant
+     *   assignments at all, or at least ONE assignment for $variantId
+     *   (any-match: an item assigned to variants A and B is shown for A).
+     *   When $variantId is null the filter is inactive (all rows visible).
+     * - Each plm_part_item row counts as one occurrence, so a part used
+     *   twice appears twice (matches what an expanded tree would render).
+     * - The root revision itself is included (it is the "TOP" tree row).
+     *
+     * The cycle guard uses a delimited path (","-wrapped ids) instead of a
+     * plain substring LIKE, because the substring form wrongly prunes a
+     * child whose id is a substring of an ancestor's (e.g. 3 vs 30).
+     * (getAncestors above still uses the older substring guard — untouched
+     * here on purpose, see plan §19.8.)
+     *
+     * @param int $rootRevisionId top-level revision id of the variant BOM
+     * @param ?int $variantId product variant pk, or null for no filtering
+     * @return int number of BOM rows including the root
+     */
+    public static function countBOM(PlmDB $db, int $rootRevisionId, ?int $variantId): int
+    {
+        $q = "
+            WITH RECURSIVE bom(node_id, rev_id, path) AS (
+                SELECT :root, :root, ',' || :root || ','
+                UNION
+                SELECT i.id, i.child_version_id, b.path || i.child_version_id || ','
+                FROM bom b
+                JOIN plm_part_item i ON i.parent_version_id = b.rev_id
+                WHERE b.path NOT LIKE '%,' || i.child_version_id || ','
+                  AND (";
+
+        if ($variantId === null) {
+            // No variant filter: every item row is visible.
+            $q .= "1 = 1";
+        }
+        else {
+            // Any-match variant filter: keep the row when it has no variant
+            // assignments at all, or at least one assignment for :variant.
+            $q .= "
+                      NOT EXISTS (SELECT 1 FROM plm_part_item_variant v WHERE v.part_item_id = i.id)
+                      OR EXISTS (SELECT 1 FROM plm_part_item_variant v
+                                 WHERE v.part_item_id = i.id AND v.variant_id = :variant)";
+        }
+
+        $q .= "
+                )
+            )
+            SELECT count(*) FROM bom;";
+
+        $params = ['root' => $rootRevisionId];
+        if ($variantId !== null) {
+            $params['variant'] = $variantId;
+        }
+
+        $result = $db->querySingle($q, $params);
+        return (int)$result['count(*)'];
+    }
 }

@@ -38,8 +38,8 @@
                         <a class="bom-tree-btn" href="#" @click.prevent="collapseAll()" title="Collapse all">
                             <i class="fa fa-search-minus"></i>
                         </a>
-                        <a class="bom-tree-btn" href="#" @click.prevent="toggleAll()" title="Expand / collapse">
-                            <i class="fa fa-compress"></i>
+                        <a class="bom-tree-btn" href="#" @click.prevent="refreshAll()" :title="refreshing ? 'Refreshing…' : 'Reload loaded branches'">
+                            <i class="fa" :class="refreshing ? 'fa-spinner fa-spin' : 'fa-refresh'"></i>
                         </a>
                     </div>
                 </div>

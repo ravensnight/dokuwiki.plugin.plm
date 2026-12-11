@@ -86,20 +86,6 @@ class BomNode extends PageFragment {
     }
 
     /**
-     * Count the rendered parts: this node plus all loaded descendants.
-     * Used for the "N parts in tree" footer line.
-     */
-    countNodes() {
-        var count = 1;
-        if (this.subnodes != null) {
-            for (var n of this.subnodes) {
-                count += n.countNodes();
-            }
-        }
-        return count;
-    }
-
-    /**
      * Does this node itself (description or IPN, case-insensitive) match the
      * query? An empty query matches nothing (the search UI then shows
      * everything, no highlighting).
@@ -185,6 +171,62 @@ class BomNode extends PageFragment {
         if (this.subnodes != null) {
             for (var n of this.subnodes) {
                 await n.expandAll();
+            }
+        }
+    }
+
+    /**
+     * Snapshot this node's open/loaded state and recurse. Used by
+     * refreshLoaded() so the state can be carried across the node rebuild
+     * that acquireSubNodes() performs. A snapshot is a plain object
+     * { open, loaded, children: { [revisionId]: snapshot } }.
+     */
+    _snapshot() {
+        var s = { open: this.open, loaded: this.subnodes != null, children: {} };
+        if (this.subnodes != null) {
+            for (var n of this.subnodes) {
+                if (n.revision != null) {
+                    s.children[n.revision.id] = n._snapshot();
+                }
+            }
+        }
+        return s;
+    }
+
+    /**
+     * Refetch this node's children when they are loaded (subnodes != null),
+     * then recurse into children that were loaded. Round 8 (§18.3 A1): the
+     * "Refresh" toolbar action — "reload the subnodes that are already
+     * loaded". Nodes that were never fetched (subnodes == null) are left
+     * alone, and the user's open/close arrangement survives.
+     *
+     * acquireSubNodes() rebuilds the child nodes as fresh BomNode objects
+     * (open defaults to false, subnodes null), so the pre-refresh state of
+     * this node's children must be captured BEFORE the refetch (snapshot)
+     * and applied to the fresh objects afterwards. A plain per-level marker
+     * would not work: fresh grandchildren are unknown at their parent's
+     * refetch time, so each child's own snapshot has to be passed down.
+     * Note: a part that appears twice in the same BOM is keyed by revision
+     * id, so its second occurrence inherits the last one's state.
+     *
+     * @param {Object} [snapshot] pre-captured _snapshot() of this node.
+     *        Omitted when called from the controller, where this node's own
+     *        state is authoritative.
+     */
+    async refreshLoaded(snapshot) {
+        if (snapshot == null) snapshot = this._snapshot();
+        if (!this.isComposite || snapshot.loaded === false) return;
+
+        await this.acquireSubNodes();
+        if (this.subnodes == null) return;
+
+        for (var n of this.subnodes) {
+            if (n.revision == null) continue;
+            var p = snapshot.children[n.revision.id];
+            if (p == null) continue;
+            n.open = p.open;
+            if (p.loaded && n.isComposite) {
+                await n.refreshLoaded(p);
             }
         }
     }

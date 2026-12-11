@@ -26,6 +26,13 @@ class BomControl extends Application {
         this.searchQuery = '';
         this.searching = false;
         this.expandBusy = false;
+        this.refreshing = false;
+
+        // Round 9: the "N parts in tree" footer is fed by a server-side SQL
+        // count of the FULL variant BOM (not a client-side walk of the loaded
+        // nodes, which drifted with open/close/refresh state). Fetched once
+        // on init and again by the "Refresh" button.
+        this.partCountValue = 0;
 
     }
 
@@ -60,6 +67,11 @@ class BomControl extends Application {
             this.partNode.isRoot = true; // TOP badge, no qty meta
             this.partNode.depth = 0;
             await this.partNode.load(this.variant.revisionId);
+
+            // Round 9: load the full-BOM part count (server-side) for the
+            // footer. Independent of the tree load — the value is the
+            // complete BOM size, not the number of currently rendered nodes.
+            await this.fetchPartCount();
         }
 
 
@@ -121,17 +133,56 @@ class BomControl extends Application {
         }
     }
 
-    /** "Toggle" — expands when any non-root node is collapsed, else collapses. */
-    toggleAll() {
-        if (this.partNode == null) return;
-        var anyOpen = (this.partNode.subnodes || []).some(n => n.open);
-        (anyOpen ? this.collapseAll() : this.expandAll());
+    /**
+     * "Refresh" (Round 8, §18.3 A1) — reloads the subnodes that are already
+     * loaded: refetches the children of every composite that has been fetched
+     * at least once, without touching nodes the user has never opened and
+     * without collapsing the tree. No-op while a refresh is in flight.
+     */
+    async refreshAll() {
+        if (this.partNode == null || this.refreshing) return;
+        this.refreshing = true;
+        try {
+            await this.partNode.refreshLoaded();
+            // Round 9: the footer count comes from the server, so "Refresh"
+            // re-fetches it too (the value only changes when the BOM data
+            // itself changes — not with open/close state).
+            await this.fetchPartCount();
+        } finally {
+            this.refreshing = false;
+        }
     }
 
-    /** Total parts rendered in the tree (all loaded nodes incl. the root). */
+    /**
+     * "N parts in tree" (Round 9): pure getter for the server-side count
+     * stored in partCountValue by fetchPartCount(). The old client-side
+     * node walk (BomNode.countNodes) is gone — it only counted loaded
+     * nodes, so the number changed whenever the user opened/closed or
+     * refreshed the tree.
+     */
     partCount() {
-        if (this.partNode == null) return 0;
-        return this.partNode.countNodes();
+        return this.partCountValue;
+    }
+
+    /**
+     * Round 9: fetch the full-BOM part count from the server
+     * (GET content/bom?variantId=<pk> -> {"count": N}) and store it in
+     * partCountValue. A fetch failure keeps the previous value (0 on the
+     * first load) instead of blanking the footer with an error.
+     */
+    async fetchPartCount() {
+        if (this.variant == null) {
+            this.partCountValue = 0;
+            return;
+        }
+
+        try {
+            var api = new Api('content/bom');
+            var res = await api.all({ 'variantId': this.getVariantId() });
+            this.partCountValue = (res != null && res.count != null) ? res.count : 0;
+        } catch (e) {
+            // keep the previous count on failure
+        }
     }
 
     /**

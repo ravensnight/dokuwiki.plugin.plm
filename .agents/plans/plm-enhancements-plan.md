@@ -1967,12 +1967,13 @@ Option A **plus** a one-line SCSS change: selected row's `border-left-color`
 
 ## 18. Round 8 — BOM tree toolbar: remove toggle, add refresh, fix expand-all (noted 2026-12-10)
 
-> Status: **PARTIALLY IMPLEMENTED (2026-12-10).** The **expand-all fix**
-> (option **B1**, sequential per **C1**) was approved verbally ("implement the
-> expand-all fix first") and is implemented + tested (see §18.8). The Toggle
-> removal and the Refresh button remain **PROPOSED — awaiting approval**
-> (Change Management Protocol). Front-end only, except the one optional backend
-> note in §18.3. All facts verified against the working tree (plugin `c1cd8d8`).
+> Status: **IMPLEMENTED (2026-12-10) — all three items done + tested** (see
+> §18.8/§18.9). Expand-all fix: option **B1**, sequential per **C1**. Refresh:
+> option **A1**, with a state-carrying refinement beyond the §18.4.3 sketch
+> (see §18.9). Toggle removed. Approved verbally in two steps ("implement the
+> expand-all fix first", then "remove the [+/-] button and replace it with a
+> [refresh] button"). Front-end only, except the one optional backend note in
+> §18.3. All facts verified against the working tree (plugin `c1cd8d8`).
 
 ### 18.1 Requirements
 
@@ -2095,14 +2096,17 @@ optimization if a future tree is large.
       `bommain.html`: the Expand-all button shows a spinner while the fetch
       loop runs. Verified with `.agents/plans/expandtest/test-expandall.js`
       (runs the real `BomNode.js` against stubbed `Api`/`PageFragment`).
-- [ ] `bommain.html`: swap Toggle → Refresh anchor (exact snippet §18.4.1).
-- [ ] `BomControl.js`: add `refreshing` state; add `refreshAll()`; remove
-      `toggleAll()` method.
-- [ ] `BomNode.js`: add `refreshLoaded()` (§18.4.3).
-- [ ] No SCSS change required (the Refresh button reuses `.bom-tree-btn` +
-      `fa-refresh`); **only** rebuild CSS if any other in-flight SCSS needs it.
-- [ ] Docs: update plugin `AGENTS.md` §3.11 (toolbar is now Expand / Collapse /
-      Refresh; Toggle gone; expand-all fetches). Mark §18 implemented + closed here.
+- [x] `bommain.html`: swap Toggle → Refresh anchor (exact snippet §18.4.1) — done.
+- [x] `BomControl.js`: add `refreshing` state; add `refreshAll()`; remove
+      `toggleAll()` method — done (guard order `partNode == null || refreshing`,
+      `finally` block per §18.4.2).
+- [x] `BomNode.js`: add `refreshLoaded()` (§18.4.3) — done, **with a
+      refinement** (state snapshot carried across the node rebuild; §18.9).
+- [x] No SCSS change required (the Refresh button reuses `.bom-tree-btn` +
+      `fa-refresh`); CSS not rebuilt (no SCSS touched).
+- [x] Docs: plugin `AGENTS.md` §3.11 updated (toolbar is now Expand / Collapse /
+      Refresh; Toggle gone; expand-all fetches; refresh preserves state). §18
+      marked implemented + closed here.
 
 ### 18.6 Verification
 
@@ -2169,5 +2173,326 @@ was approved and implemented:
     open; a later new search snapshots the post-expand state and restores it.
   - `node .agents/plans/expandtest/test-expandall.js` → **ALL PASS**.
 
-Remaining in §18 (awaiting approval): Toggle removal, Refresh button (A1),
-AGENTS.md §3.11 toolbar note.
+Refresh + Toggle removal: see §18.9 (done 2026-12-10).
+
+### 18.9 Refresh + Toggle removal — implementation status (done 2026-12-10)
+
+Option **A1** was approved and implemented:
+
+- `res/html/bommain.html` — Toggle anchor (`fa-compress`) replaced by the
+  Refresh anchor exactly per §18.4.1 (`fa-refresh`, `fa-spinner fa-spin` while
+  `refreshing`, title "Refreshing…" / "Reload loaded branches").
+- `res/js/plm/BomControl.js` — `refreshing` state in the constructor; new
+  `async refreshAll()` (guard `partNode == null || refreshing`, `try/finally`
+  around `partNode.refreshLoaded()`); the `toggleAll()` controller method is
+  **removed**. `BomNode.toggleAll(open)` is **kept** (still used by
+  `collapseAll()`), per §18.4.4.
+- `res/js/plm/BomNode.js` — new `refreshLoaded(snapshot)` + helper
+  `_snapshot()`.
+
+**Deliberate deviation from the §18.4.3 sketch:** the sketch said "refetch
+when `subnodes != null`, then recurse into `this.subnodes`". As written that
+is wrong in two ways, both caught by tests (scenarios 5/6):
+
+1. `acquireSubNodes()` rebuilds the child nodes as **fresh** `BomNode`
+   objects (`open=false`, `subnodes=null`). A plain "recurse into the new
+   subnodes" therefore (a) loses the user's open/close arrangement — refresh
+   would collapse the tree — and (b) stops recursing one level down, because
+   the fresh children all look "never loaded", so already-loaded
+   grandchildren are never refetched.
+2. A per-level open-flag map (refetch parent → map children by id → recurse)
+   still fails (b): at a parent's refetch time its fresh children have no
+   children of their own, so the grandchild state is simply unknown there.
+
+The implementation instead takes a **deep snapshot** of the whole loaded
+subtree (`_snapshot()`: `{open, loaded, children: {id: snapshot}}`) *before*
+the root refetch and passes each child's snapshot down while refetching: a
+child is refetched only if its snapshot says `loaded` (and it is a
+composite), and its `open` flag is restored on the fresh object. Never-loaded
+nodes (`subnodes == null` at snapshot time) are left exactly as before.
+Known limitation (documented in the method): a part appearing twice in the
+same BOM is keyed by revision id, so the second occurrence inherits the last
+one's open/loaded state.
+
+**Tests** (same file, `.agents/plans/expandtest/test-expandall.js`):
+- scenario 5 (2-level): refresh refetches exactly the loaded composites
+  (1+2), never the closed unloaded composite n5, open flags preserved across
+  the rebuild, stable across repeated refreshes, and a branch opened *after*
+  a refresh survives the next refresh;
+- scenario 6 (3-level): refresh refetches 1+2+5 — the naive §18.4.3 sketch
+  refetched only 1+2 (verified failing before the fix); n5's open flag is
+  carried two levels down and its grandchild is rebuilt.
+
+**Test-harness note:** the stub `Api` class must not be named `Api` at the
+module top level — the `eval()`'d `BomNode.js` resolves bare identifiers
+through the module scope chain, so a module-level `Api` shadows `global.Api`
+and silently feeds stale payloads to later scenarios (this masked the deep
+refresh bug during development). Renamed to `Api1`/`Api2`/`Api3` with a
+comment explaining why.
+
+**§18 is now fully implemented** (expand-all §18.8, refresh §18.9). Remaining
+before closing Round 8: commit + push.
+
+## 19. Round 9 — Server-side BOM part count + any-match variant filter (noted 2026-12-11)
+
+> Status: **IMPLEMENTED (2026-12-11) — user approved Option A; all edits done + verified**
+> (harness running the *real* `PartItemRef::countBOM` + `PlmMgrBOM::getData`
+> against the live DB: 23 / 23, unfiltered 28, unknown variant → 0, children
+> route unchanged). One bug found + fixed during verification: when the CTE
+> string was split into the three `$q` parts in `PartItemRef::countBOM`, the
+> closing `)` of the CTE body was dropped (the 19.4 sketch is balanced; the
+> first implementation was not — `near "SELECT": syntax error` until the extra
+> `)` was added). Two independent-but-linked changes:
+> (1) replace the drifting client-side "N parts in tree" counter with a
+> server-side SQL count of the full variant BOM, re-fetched on init + Refresh;
+> (2) change the per-node variant filter from "all variant rows must match"
+> to "at least one variant row matches" (user requirement, 2026-12-11). Both
+> share the same variant semantics, so they land as one round. All SQL below
+> was **tested against the live DB** (`data/meta/plmdb.sqlite3`) via scratch
+> PDO scripts before this section was written.
+
+### 19.1 Requirements
+
+1. **Remove all client-side node counting.** `BomNode.countNodes()` and the
+   client-walk behind `BomControl.partCount()` go away.
+2. **Server-side SQL count** of the full BOM for the variant, so the footer
+   shows the complete number even when most of the tree is collapsed.
+3. **Refresh button updates the counter** (in addition to page load / init).
+4. **Variant filter fix (new, user requirement):** a BOM item row that has
+   *multiple* variant assignments is shown if *at least one* assignment
+   matches the selected variant. Today it is dropped unless *every*
+   assignment matches. Applies to both the tree child-fetch and the new
+   SQL count (user decision: "Fix both"), so counter and visible tree can
+   never diverge.
+
+### 19.2 Verified current state (facts that shape the design)
+
+- **Root cause of the drift:** `BomControl.partCount()`
+  (`res/js/plm/BomControl.js:142`) → `BomNode.countNodes()`
+  (`res/js/plm/BomNode.js:92`) only walks `subnodes != null` (loaded)
+  branches. Collapsing caches children; `acquireSubNodes()`/
+  `refreshLoaded()` rebuild fresh node objects — so the rendered number
+  depends on which composites the user ever opened, not on the BOM.
+- **Footer markup:** `res/html/bommain.html:52`
+  `x-text="`${partCount()} parts in tree`"` inside the `plmCreateBom` x-data.
+  `partCount` is the *only* client call site (`countNodes` has no other
+  references — grep-verified).
+- **Client data available:** `BomControl.init()` already resolves
+  `this.variant` via `content/variants?variantName=…` → single object with
+  `id` (variant PK), `revisionId` (top revision), `name`.
+- **Variant filter today** (`src/service/WebObjectsFactory.php:89-97`):
+  for each variant row of the item, `if ($variantId !== null && $var->pk !==
+  $variantId) return null;` — i.e. **any** non-matching row kills the node
+  (all-match semantics). `PlmMgrBOM::getChildren()` (L61-62) skips `null`
+  nodes. The no-variant-rows case is correctly kept.
+- **DAO already has the right primitive (unused):** `PartItemRef::
+  appliesToVariant()` (`src/persist/PartItemRef.php:161`) counts rows
+  `part_item_id = :pk AND variant_id = :variant` — i.e. any-match. Defined,
+  never called (grep-verified).
+- **Routing:** `GET content/bom` → `ContentApi::handleRead` →
+  `PlmMgrService::getData('bom', params)` → `PlmMgrBOM::getData`. Dispatch is
+  param-driven: `id` (path) → children; `parentId` → assignable revisions;
+  neither → `getAll()`. Query params arrive as strings; `PlmMgrBOM::
+  getChildren(int, ?int)` already relies on coercive-mode int conversion of
+  `variantId`.
+- **Recursive CTEs work** (used by `PartItemRef::getAncestors`, L251).
+  **Caveat found:** its cycle guard `path NOT LIKE '%' || id || '%'` is a
+  *substring* guard and mis-prunes when one id is a substring of another
+  (e.g. 3 vs 30). On the live data it undercounts (20/21 vs 23). The new
+  count query therefore uses a **delimited, token-exact** guard
+  (`',' || id || ','`), and we deliberately do **not** touch
+  `getAncestors` (out of scope — no observed misbehavior in its usage).
+- **Live-DB test results** (root revision 30, variants 1 and 2):
+  - unfiltered full tree: **28** occurrences;
+  - any-match variant filter, delimited guard: **23** (v1) / **23** (v2);
+  - all-match (current) semantics, delimited guard: also 23/23 on today's
+    data (every variant-assigned item row has exactly one assignment) →
+    the filter fix changes *no* currently visible tree, it only makes
+    multi-variant rows behave as specified;
+  - distinct revisions for v1: 18 (not used — user chose occurrence count);
+  - synthetic tests: two item rows with the same parent+child count as 2
+    (occurrence semantics ✓); a 2-cycle terminates (path guard ✓); a child
+    whose id is a substring of another's (1 → 10) is **not** wrongly pruned
+    (delimited guard ✓).
+
+### 19.3 Count endpoint — options
+
+The query itself is the same in both options (19.4). The options differ
+only in *where it is exposed*.
+
+**Option A — extend the existing `bom` sub-service (recommended).**
+`GET content/bom?variantId=<variantPk>` (no path id) returns
+`{"count": <int>}`. `PlmMgrBOM::getData()` gains one dispatch branch: no
+`id`, no `parentId`, but `variantId` present → `countBOM($db, $variantId)`,
+which resolves the variant's top revision (`Variant::byPk` → `revisionId`)
+and runs the CTE. The client calls
+`new Api('content/bom').all({variantId: …})` — same Api base the tree
+already uses.
+
+- Pros: minimal diff (no new class, no `PlmMgrService` case, no `init.php`
+  line); one BOM-related service owns all BOM reads; client-side zero new
+  route strings.
+- Cons: `content/bom` gains a third meaning (no params = `getAll`,
+  variantId-only = count) — dispatch stays param-driven like today, but
+  the route semantics are slightly magic.
+
+**Option B — dedicated `bomcount` sub-service.** New
+`src/service/PlmMgrBOMCount.php`, `case 'bomcount'` in `PlmMgrService`,
+`require_once` in `init.php`; route `GET content/bomcount/<variantPk>`
+(path id → variant PK).
+
+- Pros: self-documenting route, no overload of `bom`.
+- Cons: three more registration points for a single read-only query
+  (the standard extension pattern of §3.8, but heavier than needed);
+  two classes both touching `plm_part_item`/variant logic.
+
+### 19.4 Design (Option A unless user prefers B)
+
+**A. Variant filter fix — `WebObjectsFactory::buildBOMNodeData()` (L84-97)**
+
+Replace the "return null on first non-matching row" loop with:
+```php
+$variants = $itemRef->fetchVariants($db);   // ?Variant[], null when none
+$variantIDs = [];
+$match = false;
+foreach ($variants ?? [] as $var) {
+    $variantIDs[] = $var->pk;
+    if ((int)$var->pk === $variantId) $match = true;
+}
+if ($variantId !== null && count($variantIDs) > 0 && !$match) {
+    return null; // assigned to other variant(s) only
+}
+```
+No-assignment rows stay visible; the `variantIDs` payload for the detail
+pane is unchanged. (`appliesToVariant()` already had these any-match
+semantics; we compute from the already-fetched rows instead of issuing its
+extra query per node.)
+
+**B. Count query — new `PartItemRef::countBOM(PlmDB $db, int $rootRevisionId, ?int $variantId)`**
+(persistence layer, next to `getAncestors`; SQL as tested in 19.2):
+```sql
+WITH RECURSIVE bom(node_id, rev_id, path) AS (
+    SELECT :root, :root, ',' || :root || ','
+    UNION
+    SELECT i.id, i.child_version_id, b.path || i.child_version_id || ','
+    FROM bom b
+    JOIN plm_part_item i ON i.parent_version_id = b.rev_id
+    WHERE b.path NOT LIKE '%,' || i.child_version_id || ','
+      AND (
+          NOT EXISTS (SELECT 1 FROM plm_part_item_variant v WHERE v.part_item_id = i.id)
+          OR EXISTS (SELECT 1 FROM plm_part_item_variant v
+                     WHERE v.part_item_id = i.id AND v.variant_id = :variant)
+      )
+)
+SELECT count(*) FROM bom;
+```
+`node_id` carries the `plm_part_item` row id so a part used twice (two
+rows, same child revision) counts twice — occurrence semantics (user
+choice). The root row is included, matching "N parts in tree". Same
+any-match filter as A, so the count and the rendered tree agree by
+construction. `?int $variantId`: when null (should not happen from the
+BOM view), the variant clauses reduce to the unfiltered count.
+
+**C. Service dispatch — `PlmMgrBOM::getData()`**
+
+```php
+$variantId = $params['variantId'] ?? null;
+if ($pid !== null)            return $this->getChildren($db, $pid, $variantId);
+elseif ($key !== null)         return $this->getAssignableRevisions($db, $key);
+elseif ($variantId !== null)   return $this->countBOM($db, (int)$variantId);
+else                           return $this->getAll($db);
+```
+`countBOM()`: `Variant::byPk($db, $variantId)` → null → return
+`['count' => 0]`; else `['count' => PartItemRef::countBOM($db,
+$v->revisionId, $variantId)]`. Returns an associative array (JSON
+`{"count": N}`) — `ContentApi` json-encodes whatever `getData` returns,
+so no API-layer change is needed.
+
+**D. Front-end — `BomControl.js`**
+
+- New property `this.partCountValue = 0` (kept server value) and method
+  `async fetchPartCount()`: `new Api('content/bom').all({variantId:
+  this.getVariantId()})` → stores `res.count ?? 0`.
+- `partCount()` (L142) becomes a pure getter returning
+  `this.partCountValue` — the footer markup (`partCount()`) needs **no
+  change**.
+- `init()`: `await this.fetchPartCount()` after `this.variant` is resolved
+  (variant may be null → guard, count stays 0).
+- `refreshAll()`: `await this.fetchPartCount()` after `refreshLoaded()`.
+  (User decision: re-fetch on **init + Refresh only** — the value is the
+  full-BOM count, so it never changes with open/close state anyway.)
+- `BomNode.countNodes()` **removed** (L88-100, its only caller is
+  `partCount()`).
+
+### 19.5 Files touched
+
+| File | Change |
+|---|---|
+| `src/service/WebObjectsFactory.php` | any-match variant filter (A) |
+| `src/persist/PartItemRef.php` | new `countBOM()` (B) |
+| `src/service/PlmMgrBOM.php` | dispatch branch + `countBOM()` (C) |
+| `res/js/plm/BomControl.js` | `fetchPartCount()`, getter, init + refresh wiring (D) |
+| `res/js/plm/BomNode.js` | remove `countNodes()` |
+| `AGENTS.md` §3.11 | update the "BomControl holds … partCount" line (server-side count, init+refresh) |
+| this plan file | status + implementation notes on approval |
+
+No new JS file, no SCSS, no schema change, no `script.js`/`init.php` change
+(Option A).
+
+### 19.6 Security (AGENTS.md §9)
+
+- Read-only endpoint, **no new authorization surface**: it rides on the
+  existing `content/bom` route, which — like all `content/*` reads — is
+  served without an explicit `requireRole` call (only `documents`/`logo`
+  API classes enforce roles today). Same exposure as the tree fetch itself.
+- Input: `variantId` cast to `int` before use; variant PK validated via
+  `Variant::byPk` (unknown → count 0, no error). No new query params
+  surface beyond `variantId`, which `content/bom` already accepts.
+- No user data in the SQL; fully parameterized (`:root`, `:variant`).
+- CTE termination: delimited path guard (tested with a 2-cycle); SQLite's
+  recursion cap (1000 steps) is a backstop.
+
+### 19.7 Verification checklist
+
+1. `php -l` on the three touched PHP files.
+2. Scratch-PDO script (already written & passing during design) re-run
+   against the live DB: expect **23** for both variants.
+3. Live: open the BOM view (`MC1210F-CLASSIC`) → footer reads
+   "23 parts in tree" **with the tree fully collapsed**.
+4. Expand/collapse arbitrary nodes → footer number does not change.
+5. Press **Refresh** → footer re-fetches (network tab: one
+   `content/bom?variantId=1` request) and stays at 23.
+6. Detail pane variant-assignment line (variantIDs → names) unchanged.
+7. `getAssignableRevisions` (Revision view, "Children" tab) unaffected —
+   it calls `buildBOMNodeData` without `variantId` (filter inactive).
+8. `grep -rn countNodes lib/plugins/plm/res` → no matches.
+
+### 19.8 Open notes
+
+- `PartItemRef::getAncestors()` still carries the substring-based cycle
+  guard (latent undercount for substring-id collisions). Left untouched —
+  no observed misbehavior in its only usage (`getAssignableRevisions`).
+  Fix candidate for a later round.
+- Occurrence vs. distinct count (23 vs 18 on live data): user chose
+  **occurrences**. If "unique parts" ever gets requested, the same CTE
+  with `count(DISTINCT rev_id)` is a one-word change.
+
+### 19.9 Implementation notes (2026-12-11)
+
+- **Checklist items 1, 2, 8 done** in this session: `php -l` clean on all
+  three PHP files, `node --check` clean on both JS files, and the real
+  `PartItemRef::countBOM` + `PlmMgrBOM::getData` executed against the live
+  DB via a scratch harness (only the `PlmDB`/PDO boundary stubbed; the
+  persistence + service classes are the real files): v1 = 23, v2 = 23,
+  unfiltered = 28, unknown variant 999 → `{"count":0}`, and the existing
+  children route (`id=30&variantId=1`) still returns its 6 children.
+  Items 3–7 are the browser-side checks (footer shows 23 collapsed, stable
+  across expand/collapse, one `content/bom?variantId=…` request on
+  Refresh) — to be confirmed in the running wiki.
+- **Bug found during verification:** the first implementation of
+  `PartItemRef::countBOM` dropped the closing `)` of the CTE body when the
+  §19.4 query was split into the three `$q` string parts — every call
+  failed with `near "SELECT": syntax error`. The scratch design script had
+  the balanced query, so this slipped past the pre-implementation tests;
+  the harness running the *real method* caught it. Fixed: the final `$q .=`
+  now closes the filter group **and** the CTE before the `SELECT count(*)`.

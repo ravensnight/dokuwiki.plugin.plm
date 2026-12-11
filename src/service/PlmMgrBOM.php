@@ -8,7 +8,7 @@ class PlmMgrBOM extends PlmMgrBase {
         $db = PlmDB::get();
         $key = $params['parentId'];
         $pid = $this->id($params);
-        $variantId = $params['variantId'];
+        $variantId = $params['variantId'] ?? null;
 
         if ($pid !== null) {
             return $this->getChildren($db, $pid, $variantId);
@@ -16,9 +16,42 @@ class PlmMgrBOM extends PlmMgrBase {
         elseif ($key !== null) {
             return $this->getAssignableRevisions($db, $key);
         }
+        elseif ($variantId !== null) {
+            // Round 9: full-BOM part count for the variant's tree.
+            // GET content/bom?variantId=<pk>  ->  {"count": N}
+            return $this->countBOM($db, (int)$variantId);
+        }
         else {
             return $this->getAll($db);
         }
+    }
+
+    /**
+     * Round 9: number of BOM occurrences for one variant, server-side.
+     *
+     * Replaces the former client-side walk (BomNode::countNodes), which
+     * only counted nodes that had been loaded into the tree, so the
+     * footer number drifted with open/close/refresh state. The BOM
+     * view now fetches this on init and on "Refresh" and renders it as
+     * "N parts in tree". The variant filter semantics match
+     * WebObjectsFactory::buildBOMNodeData (any-match), so the count
+     * always agrees with what the tree can show.
+     *
+     * @param int $variantId product variant pk (plm_product_variant.id)
+     * @return array{"count": int}
+     */
+    protected function countBOM(PlmDB $db, int $variantId): array
+    {
+        $variant = Variant::byPk($db, $variantId);
+        if ($variant === null || $variant->revisionId === null) {
+            // Unknown variant (or variant without a top revision):
+            // empty BOM, not an error — the view just shows "0 parts".
+            return ['count' => 0];
+        }
+
+        return [
+            'count' => PartItemRef::countBOM($db, $variant->revisionId, $variantId)
+        ];
     }
 
     protected function getAll(PlmDB $db) : array {

@@ -86,14 +86,33 @@ class WebObjectsFactory {
             if (isset($itemRef->quantity)) $quantity = $itemRef->quantity;
             if (isset($itemRef->designators)) $designators = $itemRef->designators;
 
-            /** @var Variant[] */
+            /**
+             * Round 9 — variant visibility (any-match semantics):
+             *
+             * A BOM item row is shown for the selected variant when at
+             * least ONE of its variant assignments matches $variantId.
+             * Rows without any variant assignment are visible for all
+             * variants. Only when the row IS assigned to other variant(s)
+             * but NOT to the selected one is it dropped (return null).
+             *
+             * The old loop returned null on the first non-matching row,
+             * i.e. ALL assignments had to match — a part assigned to
+             * variants A and B was wrongly hidden from variant A. The
+             * server-side count query (PartItemRef::countBOM) implements
+             * the same any-match rule, so counter and tree can't diverge.
+             */
+            /** @var Variant[]|null */
             $variants = $itemRef->fetchVariants($db);
-            foreach ($variants as $var) {
-                if (($variantId !== null) && ($var->pk !== $variantId)) {
-                    return null;
-                }
-
+            $match = false;
+            foreach ($variants ?? [] as $var) {
                 $variantIDs[] = $var->pk;
+                if ($variantId !== null && (int)$var->pk === (int)$variantId) {
+                    $match = true;
+                }
+            }
+
+            if ($variantId !== null && count($variantIDs) > 0 && !$match) {
+                return null;
             }
 
             $res["parentId"] = $itemRef->parentVersionId;
