@@ -164,7 +164,7 @@ lib/plugins/plm/.agents/skills/part-import/
 └── README.md                 # human docs: mapping tables, examples (optional, thin)
 ```
 
-`SKILL.md` frontmatter (modelled on the existing `finalize` skill):
+`SKILL.md` frontmatter (modelled on the existing `bye` skill):
 
 ```yaml
 ---
