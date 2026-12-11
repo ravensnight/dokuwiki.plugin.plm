@@ -76,7 +76,10 @@
         <div class="editor-area">
             <form @submit.prevent="doSubmit(event.submitter.value)">
                 <template x-for="f in metadata.fields">
-                    <div x-show="!f.hidden" class="form-field">
+                    <!-- noEditor: table-only field (e.g. a per-row widget);
+                         the field is rendered in the table but has no editor
+                         input of its own. -->
+                    <div x-show="!f.hidden && !f.noEditor" class="form-field">
                         <label :for="`editor-${f.name}`" x-text="f.label">ID:</label>
                         <template x-if="!f.editable">
                             <input :id="`editor-${f.name}`" type="text" :value="fieldValue(current, f)" readonly />

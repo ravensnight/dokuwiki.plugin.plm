@@ -5,13 +5,22 @@ class PlmMgrCategories extends PlmMgrBase {
     private function getCategoryData(Category $cat) : array {
         if ($cat === null) return [];
 
+        $db = PlmDB::get();
+        $icon = CategoryIcon::byCategoryId($db, $cat->pk);
+
         return [
             "id" => $cat->pk,
             "name" => $cat->name,
             "description" => $cat->description,
             "sortorder" => $cat->sort_order,
             "active" => ($cat->active ? 1 : 0),
-            "composite" => ($cat->isComposite ? 1 : 0)
+            "composite" => ($cat->isComposite ? 1 : 0),
+            // Icon metadata for the Master Data UI and the BOM tree; both are
+            // null when no icon is attached. The on-disk path is never exposed.
+            "iconUrl" => ($icon !== null)
+                ? "/doku.php?plm=/api/v1/categoryicon/{$cat->pk}/download"
+                : null,
+            "iconName" => ($icon !== null) ? $icon->fileName() : null
         ];
     }
 

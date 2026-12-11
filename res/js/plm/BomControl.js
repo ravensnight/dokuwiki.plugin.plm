@@ -433,6 +433,18 @@ class BomControl extends Application {
         return found ? found.name : categoryId;
     }
 
+    /**
+     * Download URL of the category's icon image, or null when the category
+     * has no icon (or its data is not loaded yet). The categories list is
+     * fetched once at view init and carries `iconUrl` per row (Step 5).
+     */
+    getCategoryIcon(categoryId) {
+        if (this.categories == null) return null;
+
+        const found = this.categories.find(entry => entry.id == categoryId);
+        return (found != null && found.iconUrl != null) ? found.iconUrl : null;
+    }
+
     getStatusName(statusId) {
         if (this.statusList == null) return statusId;
 

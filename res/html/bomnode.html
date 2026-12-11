@@ -10,10 +10,17 @@
                 <span class="node-chevron-spacer"></span>
             </template>
         </div>
-        <i :class="isComposite
-                ? 'fa fa-sitemap node-type node-type-assembly'
-                : 'fa fa-file-o node-type node-type-component'"
-           :title="isComposite ? 'Assembly' : 'Component'"></i>
+        <!-- Category icon (when set) replaces the type glyph; the FA glyph
+             remains the fallback for categories without an icon. -->
+        <template x-if="hasCatIcon()">
+            <img class="node-type node-cat-icon" :src="getCatIcon()" :alt="getCatName()" :title="getCatName()">
+        </template>
+        <template x-if="!hasCatIcon()">
+            <i :class="isComposite
+                    ? 'fa fa-sitemap node-type node-type-assembly'
+                    : 'fa fa-file-o node-type node-type-component'"
+               :title="isComposite ? 'Assembly' : 'Component'"></i>
+        </template>
         <span class="node-label">
             <!-- x-show (not x-if) and inside the label: the badge keeps the
                  name+IPN column identical across rows (the root row is the

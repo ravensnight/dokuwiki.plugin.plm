@@ -82,6 +82,10 @@ class PlmMgrService {
                     $this->registry[$name] = new PlmMgrRevisionLogo();
                     break;
 
+                case 'categoryicon':
+                    $this->registry[$name] = new PlmMgrCategoryIcon();
+                    break;
+
                 default:
                     throw new Exception("SubService not defined: " . $name);
             }
@@ -154,5 +158,15 @@ class PlmMgrService {
         /** @var PlmMgrRevisionLogo $subService */
         $subService = $this->getSubService('revisionlogo');
         return $subService->download($revisionId);
+    }
+
+    /**
+     * Download the stored category icon as a streamable response payload.
+     * @return array{headers: array<string,string>, body: string}
+     */
+    public function downloadCategoryIcon(int $categoryId) : array {
+        /** @var PlmMgrCategoryIcon $subService */
+        $subService = $this->getSubService('categoryicon');
+        return $subService->download($categoryId);
     }
 }

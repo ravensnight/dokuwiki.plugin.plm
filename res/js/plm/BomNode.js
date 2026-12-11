@@ -196,6 +196,26 @@ class BomNode extends PageFragment {
     }
 
     /**
+     * Thin accessors for the node's category icon (see BomControl
+     * .getCategoryIcon). When the part's category carries an icon image it
+     * replaces the Assembly/Component type glyph in the row; the FA glyph
+     * remains the fallback.
+     */
+    hasCatIcon() {
+        return (this.revision != null) && (this.control.getCategoryIcon(this.revision.part_categoryId) != null);
+    }
+
+    getCatIcon() {
+        if (this.revision == null) return null;
+        return this.control.getCategoryIcon(this.revision.part_categoryId);
+    }
+
+    getCatName() {
+        if (this.revision == null) return '';
+        return this.control.getCategoryName(this.revision.part_categoryId);
+    }
+
+    /**
      * Fetch this node's children when they are not loaded yet, then open it
      * and recurse into the (now guaranteed present) subnodes. Round 8 (§18.3
      * B1): the old "Expand all" only flipped `open` on already-loaded nodes,

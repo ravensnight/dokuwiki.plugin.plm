@@ -11,6 +11,16 @@
 
     <template x-if="categories">
         <div x-show="tab == 'categories'" class="tabcontent">
+            <!-- Single hidden file input, armed per row by the "replace"
+                 link of the icon widget (pickIconFile). Mirrors the
+                 Revision logo input. -->
+            <input
+                type="file"
+                x-ref="iconInput"
+                @change="onIconChosen($event)"
+                accept="image/png, image/jpeg, image/gif, image/webp, image/svg+xml, image/bmp"
+                class="file-input-hidden"
+            >
             <section x-data="categories" x-html="html()"></section>
         </div>
     </template>
