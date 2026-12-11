@@ -144,7 +144,13 @@
                             <a class="section-link" :href="revisionLogoUrl(nodeDetails.id)"><i class="fa fa-image"></i>Manage</a>
                         </template>
                     </div>
-                    <a class="logo-caption" :href="detail.logo.url" target="_blank" x-text="detail.logo.fileName"></a>
+                    <!-- x-if (not bare): the section's x-show only hides the
+                         div — its bindings stay live, so the caption would
+                         dereference detail.logo while it is null (Round 11b,
+                         §22) -->
+                    <template x-if="detail.logo != null">
+                        <a class="logo-caption" :href="detail.logo.url" target="_blank" x-text="detail.logo.fileName"></a>
+                    </template>
                 </div>
 
                 <!-- 3. BOM join data (quantity / designators / variantIDs) -->

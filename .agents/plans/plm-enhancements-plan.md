@@ -2727,3 +2727,199 @@ The unit harness (Scenario 7) proves the controller-side graph and the
 rendered rows hold the *same objects* after a refresh, which is the property
 the dead buttons were missing — but the live DOM re-render on Alpine's
 `x-for` reconciliation is the final confirmation.
+
+---
+
+## 21. Round 11 — BOM detail pane: uniform first-column width for attribute names (noted 2026-12-11)
+
+### 21.1 Requirement
+
+In the `plmbom2` detail pane (`.bom-details`, `res/html/bommain.html`), the
+**attribute-name column (column 1) must have the same width in every table**,
+sized to the **optimal width for all attribute names** — i.e. wide enough for
+the longest name, applied identically to all detail-pane tables.
+
+### 21.2 Ground truth (verified)
+
+- All detail-pane tables live in `.bom-details .section`; every one of them
+  renders its attribute name as a `<th>` in the **first cell of each row**:
+  - Part: `IPN`, `Description`, `Category`, `Part-ID`
+  - Revision: `Revision Tag`, `Status`, `Revision-ID`
+  - Usage in BOM: `Quantity`, `Designators`, `Variants`
+  - Manufacturers: `Manufacturer`, `MPN`, `Description`; nested supplier table:
+    `Supplier`, `SPN`
+  - Documents: `Document`, `Category`, `Size` (header row)
+- The `th` style (07-plugin-plm.scss, `.bom-details .section table`):
+  `font-size: 11px`, `text-transform: uppercase`, `letter-spacing: 0.03em`,
+  `padding: 4px 8px`. Longest label by count: `MANUFACTURER` / `REVISION TAG`
+  (12 chars). All labels are **static markup** — never generated from data.
+- Tables are `width: 100%`, auto layout; in auto layout a column width acts as
+  a minimum, so a fixed `width` on the first `<th>` sets the column uniformly
+  across all tables while value cells may still grow.
+- `th:first-child` matches the attribute-name column in **all** of these
+  tables (verified in the markup, incl. the supplier and documents header rows).
+
+### 21.3 Options
+
+**Option A — single CSS constant (recommended)**
+Measure the longest label's rendered width once (canvas `measureText` with the
+exact th font: 11px uppercase + 0.03em letter-spacing + 16px horizontal
+padding) and hard-code it as one SCSS value:
+
+```scss
+.bom-details .section table th:first-child {
+    width: Npx;
+    min-width: Npx;
+}
+```
+
+- Pros: zero JS, zero runtime cost, no layout shift on node switching; one
+  rule covers all six tables; trivially reviewable; the labels are static
+  markup, so a compile-time constant is *exactly* the requested "calculate the
+  optimal width for all attribute names".
+- Cons: if a label were ever lengthened, the constant must be re-measured (a
+  dev-time step, same as any other SCSS tweak).
+
+**Option B — runtime measurement in `BomControl`**
+On `init()`, render a hidden probe `<th>` per label (or canvas-measure the
+longest) and write a CSS custom property (`--bom-detail-label-w`) consumed by
+`th:first-child { width: var(--bom-detail-label-w) }`.
+
+- Pros: self-adjusting if labels change; "calculated" in the literal sense at
+  runtime.
+- Cons: more code for a static input set; canvas measurement of letter-spacing
+  and text-transform is an approximation (real probe needed for exactness,
+  i.e. even more DOM); adds an init-time side effect to a controller that is
+  currently pure state + data fetching; benefit is hypothetical since labels
+  are hard-coded.
+
+**Option C — per-table `<colgroup>` markup**
+Add `<colgroup><col style="width:…"><col>` to each of the six tables.
+
+- Pros: most explicit per table.
+- Cons: six duplicated markup edits for one rule, same constant in each; more
+  invasive change to the fragment; `th:first-child` in CSS is strictly less
+  code for the same result.
+
+### 21.4 Decisions
+
+- **D1: mechanism** → A1 = Option A, A2 = Option B, A3 = Option C.
+  **Recommendation: A1.** **Approved by the user (2026-12-11): A1.**
+- **D2: measurement** (if A1): measure with a one-shot script at
+  implementation time using the exact rendered font, round **up**
+  to the nearest px. **Recommendation: as described.**
+
+### 21.5 Implementation checklist (executed only after approval)
+
+- [x] `scss/userall/07-plugin-plm.scss`: add `th:first-child { width: Npx; min-width: Npx; }`
+      inside `.bom-details .section table`.
+- [x] Rebuild `conf/userall.css` via `python3 …/synthhead-tools/web/scss-compile.py <wiki-root> userall`;
+      review the diff.
+- [x] Verify in the BOM view: identical column-1 width across Part / Revision /
+      Usage in BOM / Manufacturers (incl. supplier) / Documents tables; longest
+      label ("MANUFACTURER") fits without wrapping.
+- [x] Update `AGENTS.md` §3.11 (detail pane description) with the fixed column
+      width; record implementation in this section.
+
+### 21.6 Implementation record (2026-12-11)
+
+Measured with a one-shot PIL script against the site's actual font
+(`assets/fonts/opensans/OpenSans-{Regular,Bold}-webfont.ttf`, 11px) for all
+16 static attribute names. Longest label: **`MANUFACTURER`** — 94.43px text
+in **bold** (the UA stylesheet renders `<th>` bold; the SCSS only sets
+`font-size`/`text-transform`/`letter-spacing`, no weight), + 16px horizontal
+padding = **110.43px**. The detail-pane tables are content-box (no
+`box-sizing: border-box` is set on them), so padding is added to the width —
+the chosen constant is **112px** (rounded up + ~1.5px safety margin):
+
+```scss
+.bom-details .section table th:first-child {
+    width: 112px;
+    min-width: 112px;
+}
+```
+
+`conf/userall.css` rebuilt; the diff is exactly the one new rule
+(`.plm-bom .bom-details .section table th:first-child`). No JS, no markup,
+no backend change. `AGENTS.md` §3.11 updated.
+
+### 21.7 Risks
+
+- A slightly off constant either clips the longest label (visible, fixable by
+  re-measuring) or wastes a few px — no data risk, no behavioral coupling.
+- `th:first-child` is specific enough (scoped to `.bom-details .section table`);
+  it cannot leak into the ItemContainer module tables, which live under
+  `.plm-app .plm-module`, not `.bom-details`.
+
+---
+
+## 22. Round 11b — Bug: Alpine expression error on BOM node click (noted 2026-12-11)
+
+### 22.1 Symptom
+
+Clicking any node in the plmbom2 tree throws, uncaught:
+
+```
+Alpine Expression Error: Cannot read properties of null (reading 'url')
+Expression: "detail.logo.url"
+    <a class="logo-caption" :href="detail.logo.url" target="_blank"
+       x-text="detail.logo.fileName">…</a>
+```
+
+### 22.2 Root cause (verified)
+
+`bommain.html:140` — the Logo section uses **`x-show="detail.logo != null"`**.
+`x-show` only toggles `display`; the element and its Alpine bindings **stay
+live**, so `:href="detail.logo.url"` and `x-text="detail.logo.fileName"` on
+the caption (`bommain.html:147`) are evaluated whenever `detail.logo` is
+`null` — i.e. every node without a logo, plus the runtime case where
+`@error="detail.logo = null"` (line 67) nulls it after an image 404. The
+header image (lines 65–67) is correctly wrapped in
+`<template x-if="detail.logo != null">`; the caption was missed when the
+section was added (Round 6, §15).
+
+### 22.3 Options
+
+**Option A — wrap the caption in `template x-if` (recommended)**
+```html
+<div class="section logo" x-show="detail.logo != null">
+    …
+    <template x-if="detail.logo != null">
+        <a class="logo-caption" :href="detail.logo.url" target="_blank"
+           x-text="detail.logo.fileName"></a>
+    </template>
+</div>
+```
+- Pros: minimal (one wrapper), exactly mirrors the existing header-image
+  pattern two lines above; `x-show` on the section is preserved (identical
+  visible behavior).
+- Cons: the section div still exists (hidden) when there is no logo — same as
+  today, no behavior change.
+
+**Option B — switch the section from `x-show` to `x-if`**
+- Pros: no dead nodes at all.
+- Cons: larger semantic change to a section whose `x-show` was chosen in
+  Round 6 as part of the no-flicker pane design; the caption would still need
+  no extra guard, but the diff touches the section semantics (element
+  created/destroyed on every node switch).
+
+### 22.4 Decisions
+
+- **D1:** A1 = Option A (caption `x-if`), A2 = Option B (section `x-if`).
+  **Recommendation: A1.** **Approved by the user (2026-12-11): A1.**
+
+### 22.5 Checklist (executed only after approval)
+
+- [x] Apply the chosen fix in `res/html/bommain.html`.
+- [x] `node --check` n/a (markup); verify no other unguarded `detail.logo.*`
+      references remain (grep).
+- [x] Record implementation + tick checklist.
+
+### 22.6 Implementation record (2026-12-11)
+
+The caption link in the Logo section of `bommain.html` is now wrapped in
+`<template x-if="detail.logo != null">` (mirroring the header-image guard),
+so the `:href`/`x-text` bindings are only compiled when the logo object
+exists. The section's `x-show` is unchanged. Grep-verified: every `detail.*`
+reference in the fragment is guarded (logo by `x-if`, manufacturers/documents
+by `&&`/`!` boolean conditions). Markup-only, one wrapper.
