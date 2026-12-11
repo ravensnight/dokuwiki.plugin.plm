@@ -18,6 +18,23 @@ class BomNode extends PageFragment {
         this.searchHit = false;
     }
 
+    /**
+     * Fetch this node's children and make them available as BomNode objects
+     * in this.subnodes.
+     *
+     * Round 10 (§20.3 A1): existing child nodes are REUSED IN PLACE instead
+     * of being rebuilt as fresh BomNode objects. Each child is also the
+     * Alpine x-data scope of its row (bomnode.html binds x-data="sn" once at
+     * row init, and Alpine's x-for keeps the row element for a known key
+     * without re-evaluating x-data), so replacing a child with a fresh object
+     * left the row rendering the stale copy while the controller's graph
+     * pointed at the new one — Expand all / Collapse all (and search)
+     * appeared dead after a Refresh. Matching is by occurrence index, so a
+     * part appearing twice under the same parent keeps two distinct slots.
+     * A reused child that is still a composite with loaded children is
+     * re-fetched recursively, which is what gives refreshLoaded() its
+     * "refetch every loaded level" semantics.
+     */
     async acquireSubNodes() {
         if (this.revision == null || !this.isComposite) {
             this.subnodes = null;
@@ -26,8 +43,9 @@ class BomNode extends PageFragment {
 
         var bomApi = new Api('content/bom');
         this.childLoading = true;
+        var children;
         try {
-            var children = await bomApi.get(this.revision.id, {
+            children = await bomApi.get(this.revision.id, {
                 'variantId': this.control.getVariantId()
             });
         } finally {
@@ -37,11 +55,32 @@ class BomNode extends PageFragment {
         var nodes = null;
         if (children != null) {
             nodes = [];
-            for (var c of children) {
-                var n = new BomNode(false, this.control);
+            var prev = (this.subnodes != null) ? this.subnodes : [];
+            for (var i = 0; i < children.length; i++) {
+                var n = (i < prev.length) ? prev[i] : new BomNode(false, this.control);
                 n.depth = this.depth + 1;
+                n.revision = children[i];
+                n.isComposite = await this.control.isComposite(n.revision.part_categoryId);
+                if (!n.isComposite) {
+                    // A reused node that lost its composite status: drop its
+                    // stale open/children state.
+                    n.open = false;
+                    n.subnodes = null;
+                } else if (n.open && n.subnodes == null) {
+                    // A reused open node whose children are not loaded: it
+                    // used to be an open leaf (leaves may carry open=true).
+                    // A fresh node would have started closed — match that so
+                    // a category change does not leave an open-but-empty
+                    // slot that no refetch will fill.
+                    n.open = false;
+                }
                 nodes.push(n);
-                n.assign(c);
+                // Reused, still-loaded composite: refetch its children in
+                // place (fresh nodes are never loaded, so only reuse triggers
+                // the recursion).
+                if (i < prev.length && n.isComposite && n.subnodes != null) {
+                    await n.acquireSubNodes();
+                }
             }
         }
 
@@ -176,59 +215,22 @@ class BomNode extends PageFragment {
     }
 
     /**
-     * Snapshot this node's open/loaded state and recurse. Used by
-     * refreshLoaded() so the state can be carried across the node rebuild
-     * that acquireSubNodes() performs. A snapshot is a plain object
-     * { open, loaded, children: { [revisionId]: snapshot } }.
-     */
-    _snapshot() {
-        var s = { open: this.open, loaded: this.subnodes != null, children: {} };
-        if (this.subnodes != null) {
-            for (var n of this.subnodes) {
-                if (n.revision != null) {
-                    s.children[n.revision.id] = n._snapshot();
-                }
-            }
-        }
-        return s;
-    }
-
-    /**
      * Refetch this node's children when they are loaded (subnodes != null),
-     * then recurse into children that were loaded. Round 8 (§18.3 A1): the
+     * recursing through every loaded level. Round 8 (§18.3 A1): the
      * "Refresh" toolbar action — "reload the subnodes that are already
      * loaded". Nodes that were never fetched (subnodes == null) are left
      * alone, and the user's open/close arrangement survives.
      *
-     * acquireSubNodes() rebuilds the child nodes as fresh BomNode objects
-     * (open defaults to false, subnodes null), so the pre-refresh state of
-     * this node's children must be captured BEFORE the refetch (snapshot)
-     * and applied to the fresh objects afterwards. A plain per-level marker
-     * would not work: fresh grandchildren are unknown at their parent's
-     * refetch time, so each child's own snapshot has to be passed down.
-     * Note: a part that appears twice in the same BOM is keyed by revision
-     * id, so its second occurrence inherits the last one's state.
-     *
-     * @param {Object} [snapshot] pre-captured _snapshot() of this node.
-     *        Omitted when called from the controller, where this node's own
-     *        state is authoritative.
+     * Round 10 (§20.3 A1): acquireSubNodes() reuses the existing child
+     * objects in place (matching by occurrence index) and recursively
+     * re-fetches a reused child's loaded children, so the open/close state
+     * simply lives on the same objects the rows are bound to — no snapshot
+     * capture/replay is needed anymore, and the controller's graph is the
+     * graph the rows render (no stale-copy divergence).
      */
-    async refreshLoaded(snapshot) {
-        if (snapshot == null) snapshot = this._snapshot();
-        if (!this.isComposite || snapshot.loaded === false) return;
-
+    async refreshLoaded() {
+        if (!this.isComposite || this.subnodes == null) return;
         await this.acquireSubNodes();
-        if (this.subnodes == null) return;
-
-        for (var n of this.subnodes) {
-            if (n.revision == null) continue;
-            var p = snapshot.children[n.revision.id];
-            if (p == null) continue;
-            n.open = p.open;
-            if (p.loaded && n.isComposite) {
-                await n.refreshLoaded(p);
-            }
-        }
     }
 
     /**

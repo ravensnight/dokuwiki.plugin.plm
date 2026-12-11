@@ -2496,3 +2496,234 @@ No new JS file, no SCSS, no schema change, no `script.js`/`init.php` change
   the balanced query, so this slipped past the pre-implementation tests;
   the harness running the *real method* caught it. Fixed: the final `$q .=`
   now closes the filter group **and** the CTE before the `SELECT count(*)`.
+
+## 20. Round 10 — BOM: Refresh breaks Expand/Collapse-all (noted 2026-12-11, IMPLEMENTED 2026-12-11)
+
+> **Status:** A1 + B1 approved by the user and implemented (see 20.9).
+> A2 (server occurrence id) and A3 (key-bust re-render) were documented as
+> alternatives and rejected for this round.
+
+### 20.1 Symptom
+
+After pressing the **Refresh** toolbar button, the **Expand all [+]** and
+**Collapse all [-]** buttons no longer work. Clicking them does nothing.
+The per-row expand/collapse chevrons are reported unaffected.
+
+### 20.2 Root cause (verified against the shipped Alpine 3.17.4 bundle)
+
+`BomNode.refreshLoaded()` refetches children via `acquireSubNodes()`, which
+replaces the parent's `subnodes` array with **fresh `BomNode` objects**.
+Alpine's `x-for` (in `bomnode.html`) keeps the old child row elements for
+known keys and merely *copies the new item's enumerable own properties into
+the existing row-scope object* (`_x_refreshXForScope` in alpine.min.js:
+`Object.entries(t).forEach(([r,n]) => { e[r] = n })` — a shallow, one-way
+property copy, not an object swap).
+
+Consequence: after a refresh, each child **row element** is bound to a scope
+holding the *old* (pre-refresh) node's properties, while the controller's
+tree graph points at the *fresh* node objects. `Expand all` / `Collapse all`
+(`BomControl.expandAll()` → `BomNode.expandAll()` / `toggleAll()`) mutate
+`open`/`subnodes` on the fresh objects — but the rows render the stale
+copies, so nothing visibly happens. The per-row chevrons still work because
+each row's `@click="openClose()"` mutates *its own row scope*, which the row
+itself renders — the stale copy. The bug is therefore invisible on a single
+node (its row is still functional) but breaks anything that walks the graph
+object: Expand all, Collapse all. (Search likewise mutates `searchHit`/
+`searchVisible` on fresh objects the rows no longer render — same class of
+bug, same fix. Not user-reported; included because it shares the mechanism.)
+
+The root node is never refreshed by the toolbar (its children *are* rebuilt,
+but the root scope object itself keeps its identity), which is why the row
+for the top part keeps working.
+
+**Design flaw:** a `BomNode` instance is both the data model and the Alpine
+scope. `acquireSubNodes()` breaks the "one scope per row" invariant by
+replacing scope objects.
+
+### 20.3 Options
+
+#### Area A — fix the scope-identity break in `BomNode`
+
+**A1 (recommended): reuse child scope objects, don't rebuild them.**
+In `acquireSubNodes()`: after fetching, for each server child find an existing
+`BomNode` in the old `subnodes` by **occurrence index** (occurrence identity
+— a part appearing twice in the same parent stays two distinct slots). If
+found: mutate it in place (`this.revision = payload; re-run the composite
+check; if open, refetch its own children recursively — i.e. replace the old
+"rebuild + snapshot replay" with in-place mutation). Only for children with
+no counterpart at the same index (BOM grew) create a new `BomNode`; remove
+trailing surplus. In-place mutation of an existing scope object is exactly
+what Alpine observes and renders, so the row keeps working and the graph
+object is the rendered object — one object, no copy. `refreshLoaded()`
+collapses to `acquireSubNodes()` (the snapshot machinery becomes unnecessary
+— the fresh-object problem it exists to paper over is gone); `expandAll()`,
+`toggleAll()`, search methods are untouched.
+- Pros: minimal diff; keeps `acquireSubNodes()` as the single mutation
+  point; snapshot code deleted, not kept as dead weight; fix covers
+  refresh, expand, search, and any future refetch path at once.
+- Cons: in-place reuse means a re-fetched child keeps any stray properties
+  (none currently exist besides model fields); occurrence-index keying is a
+  semantic choice (see 20.4).
+
+**A2: server-unique occurrence ids.** Add an occurrence key (e.g.
+`plm_part_item.id` of the join row) to `buildBOMNodeData`, key `x-for` on it,
+and match children by that id on reuse.
+- Pros: occurrence identity from the DB — robust to reordered BOMs.
+- Cons: PHP change (service + transform) for a problem the index keying
+  already solves for this data shape (children order is stable — it is the
+  same query before and after refresh); larger blast radius. Deferred.
+
+**A3: force full re-render (clear `subnodes` → repopulate, or a key-bust
+counter).**
+- Pros: trivial.
+- Cons: the old row elements are torn down and rebuilt — Alpine re-runs
+  `x-data`/`x-html` per row, causing visible flicker and re-fetch of the
+  fragment html() per node (it is cached, but DOM churn is real); also does
+  nothing about the graph/scope split if any object identity assumptions
+  remain. Rejected.
+
+#### Area B — regression coverage
+
+**B1 (recommended): repair + extend the existing harness**
+`.agents/plans/expandtest/test-expandall.js`.
+- Fix the pre-existing breakage: it still asserts
+  `root.countNodes() === 4` (line 77) — a Round 9 leftover, the method was
+  removed; the test currently exits `root.countNodes is not a function`.
+  Delete the line (server-side count is covered by the PHP harness
+  `harness_round9.php`).
+- New scenario 7 (the reported bug, as a unit test): build a loaded, open
+  tree; call `refreshLoaded()`; then `expandAll()` / `collapseAll()` on the
+  controller-side graph; assert the **node objects the controller holds are
+  the same objects that would be rendered** — i.e. after refresh,
+  `root.subnodes[i]` is `===` the object that existed before the refresh
+  (identity preserved), which is the property Alpine's row scope reflects.
+  Assert open/close flags on those same objects propagate (collapse-all
+  flips them, expand-all opens a previously-unloaded composite under an
+  existing node).
+- Pros: real BomNode source, zero new infrastructure (pattern already
+  established in Round 8).
+- Cons: none material.
+
+**B2: new standalone test file for the refresh scenarios only.**
+- Pros: isolation.
+- Cons: duplication of the existing harness scaffolding for the same
+  source file. Not worth it.
+
+**B3: no JS test; manual browser check only.**
+- Pros: fastest.
+- Cons: this exact bug class (scope identity) is invisible in a browser
+  without deliberate DOM inspection; the harness is the only way to pin the
+  identity invariant. Rejected.
+
+### 20.4 Occurrence-identity note (design decision for A1)
+
+A part may appear multiple times in the same BOM (different quantities /
+designators) — as children of the same parent *or* under different parents.
+The current snapshot-based `refreshLoaded()` keys state by **revision id**,
+so a same-parent duplicate inherits the last one's state (documented in the
+method's docblock). A1 keys reuse by **position within the parent's child
+list**, which gives each occurrence its own slot — strictly better and
+simpler. Cross-parent duplicates remain distinct objects by construction
+(fresh parent slot or reused at its own index). No data on the live DB
+currently exercises this, but the rule is now well-defined either way.
+
+### 20.5 Planned edits (A1 + B1)
+
+1. `res/js/plm/BomNode.js`
+   - `acquireSubNodes()`: replace "build fresh nodes" with in-place reuse by
+     index (20.3 A1): keep existing node at the same index, update its
+     revision/composite state from the payload, recurse into open composites;
+     append new nodes only for surplus payload entries; trim the array to
+     the payload length.
+   - `refreshLoaded(snapshot)`: collapse to `await this.acquireSubNodes()`
+     (state now survives by identity, no snapshot needed); delete
+     `_snapshot()` and the snapshot parameter/plumbing.
+   - Update docblocks (Round 8's snapshot rationale is obsolete; cite §20).
+   - Everything else (`openClose`, `expandAll`, `toggleAll`, search methods)
+     unchanged.
+2. `.agents/plans/expandtest/test-expandall.js`
+   - Remove the stale `countNodes()` assertion (line 77).
+   - Add scenario 7 (scope-identity invariant + expand/collapse-after-refresh
+     per 20.3 B1).
+3. `.agents/plans/plm-enhancements-plan.md` — this section; status flipped
+   on approval + implementation.
+4. `AGENTS.md` §3.11 — one sentence: child reuse on refetch (scope identity,
+   §20).
+
+   (Note: A2 was approved at the question stage but the user then explicitly
+   requested "please run A1 + B1" — A1 + B1 is what was implemented. A2
+   remains the documented upgrade path if BOM reordering support becomes a
+   requirement.)
+
+Files NOT touched: `BomControl.js` (its `refreshAll`/`expandAll`/
+`collapseAll` remain correct — they already operate on the graph objects;
+after A1 those are the rendered objects), `bommain.html`, `bomnode.html`,
+all PHP.
+
+### 20.6 Security
+
+Front-end only, no new routes/parameters. AGENTS.md §9 not implicated.
+
+### 20.7 Verification
+
+1. `node .agents/plans/expandtest/test-expandall.js` → all scenarios pass
+   (existing 1–6 + new 7).
+2. `node --check` on the touched JS.
+3. Browser (live wiki, per §19.7 style): open BOM → expand two levels →
+   press Refresh → [+] / [-] must work immediately afterwards; per-row
+   chevrons still work; open/close arrangement preserved across refresh;
+   footer count unchanged (23) and re-fetched once.
+4. `grep -rn _snapshot\|countNodes res/` → no matches.
+
+### 20.8 Risks
+
+- A1 changes what "refresh" does for a child whose payload identity is
+  unchanged: it no longer creates a new object. Any code relying on
+  `subnodes` reference churn would notice — none exists (grep: only
+  `refreshLoaded`/`_snapshot` referenced them).
+- The `x-for` key is `sn.revision ? sn.revision.id : null`; two null keys
+  (unfetched slots) already coexist today, so in-place reuse does not change
+  key behavior.
+- If the user later wants BOM-reorder-aware refresh (A2), the index keying
+  is a one-method change; noted for traceability.
+
+### 20.9 Implementation notes (2026-12-11)
+
+- **A1 + B1 implemented.** `res/js/plm/BomNode.js`: `acquireSubNodes()` now
+  reuses existing child `BomNode` objects in place (occurrence-index match,
+  per 20.3 A1 / 20.4) instead of rebuilding them; a reused, still-loaded
+  composite is re-fetched recursively — which is what gives
+  `refreshLoaded()` its "refetch every loaded level" semantics. `BomNode.js`
+  docblocks updated (Round 8 snapshot rationale obsolete, cited §20).
+- `refreshLoaded()` collapsed to the `!isComposite || subnodes == null`
+  guard + `await acquireSubNodes()`; `_snapshot()` and the snapshot
+  parameter/plumbing deleted (dead code — nothing referenced them after the
+  Round 9 amend).
+- **Test harness (`test-expandall.js`) repaired + extended (B1):** removed the
+  stale `root.countNodes() === 4` assertion (a Round 9 leftover — the method
+  was deleted; server-side count is covered by the PHP harness
+  `harness_round9.php`). Scenario 5's "fresh objects" expectation updated to
+  the identity-preserving one. New **Scenario 7** pins the scope-identity
+  invariant after refresh and exercises the reported dead buttons
+  (Expand all / Collapse all / search) via the controller-side graph — the
+  exact code path that was diverging from the rows.
+- **Verification (§20.7):** `node --check` clean on the touched JS;
+  `node .agents/plans/expandtest/test-expandall.js` → all scenarios pass
+  (existing 1–6 + new 7). Item 3 (browser) is the live check to confirm
+  in the running wiki (see below).
+- **One assertion self-corrected during B1:** Scenario 7 initially expected
+  a post-collapse refresh to refetch only the still-open composite (`1`).
+  That was wrong on the test, not the code: collapse keeps the children
+  *cached* (by design), so the collapsed branch is still "loaded" and gets
+  refetched — matching the old snapshot-based `refreshLoaded()` semantics.
+  The assertion now reflects loaded-state (not open-state) refresh:
+  refetches `1,2`.
+
+**Browser verification (§20.7 item 3, still to confirm):** open BOM →
+expand two levels → press **Refresh** → **[+] / [-] must work immediately
+afterwards**; per-row chevrons still work; the open/close arrangement is
+preserved across refresh; footer count unchanged (23) and re-fetched once.
+The unit harness (Scenario 7) proves the controller-side graph and the
+rendered rows hold the *same objects* after a refresh, which is the property
+the dead buttons were missing — but the live DOM re-render on Alpine's
+`x-for` reconciliation is the final confirmation.

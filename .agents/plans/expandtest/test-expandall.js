@@ -74,7 +74,8 @@ const control = {
     const n4 = n2.subnodes[0];
     assert(!n4.isComposite && n4.open === true && n4.subnodes == null, 'leaf n4: open flag set, never fetched');
     assert(n3.open === true && n3.subnodes == null, 'leaf n3: open flag set, never fetched');
-    assert(root.countNodes() === 4, 'countNodes = 4, got ' + root.countNodes());
+    // (Round 9 removed countNodes — the part count is now server-side;
+    // covered by the PHP harness, not here.)
 
     // --- Scenario 2: idempotency — second click fetches nothing, stays open ---
     fetchCount = 0;
@@ -123,7 +124,8 @@ const control = {
     // Expected after refresh:
     //   - refetched exactly 1 and 2 (the loaded composites); 3/4/5 untouched
     //   - open flags preserved: root open, n2 closed, n4 closed, n5 closed
-    //   - n2's children are fresh objects (n4/n5 re-created by acquireSubNodes)
+    //   - n2's children are the SAME objects (Round 10 §20.3 A1: in-place
+    //     reuse, not re-creation)
     //   - n5 (composite, closed) still unloaded (refresh does not fetch it)
     let refreshFetches = [];
     class Api2 {
@@ -153,9 +155,11 @@ const control = {
     assert(refreshFetches.join(',') === '1,2', 'refresh refetched exactly 1+2, got ' + refreshFetches);
     assert(rootR.open === true, 'root stays open');
     const [n2x] = rootR.subnodes;
-    assert(n2x.open === false, 'n2 stays closed (open flag carried across refetch)');
-    assert(n2x.subnodes.length === 2, 'n2 children rebuilt');
+    assert(n2x === n2r, 'Round 10 A1: child object REUSED in place (no fresh object)');
+    assert(n2x.open === false, 'n2 stays closed (state lives on the reused object)');
+    assert(n2x.subnodes.length === 2, 'n2 children kept');
     const [n4b, n5b] = n2x.subnodes;
+    assert(n4b === n4r && n5b === n5r, 'Round 10 A1: reused grandchildren are the same objects');
     assert(n4b.open === false && n5b.open === false, 'closed children stay closed');
     assert(n5b.subnodes == null, 'unloaded composite n5 NOT fetched by refresh');
 
@@ -213,5 +217,89 @@ const control = {
     assert(n5b2.subnodes.length === 1, 'n5 children rebuilt');
     assert(n5b2.subnodes[0].revision.id === 6, 'grandchild n6 present');
 
-    console.log('ALL PASS — expandAll + refreshLoaded: fetch-then-open, idempotent, leaves untouched, search-interplay safe, refresh preserves open state');
+    // --- Scenario 7: the reported bug (Round 10, §20) — scope identity ---
+    // After a refresh the controller-side graph must hold the SAME objects
+    // the rows are bound to (in-place reuse), so toolbar actions that walk
+    // the graph (Expand all / Collapse all / search) are visible in the DOM.
+    // The old build-fresh implementation broke exactly this: rows kept the
+    // pre-refresh objects, the controller the new ones → [+] / [-] dead.
+    let scenario7Fetches = [];
+    const payload7 = { 1: [node(2), node(3)], 2: [node(4), node(5)] };
+    class Api4 {
+        constructor(route) { this.route = route; }
+        async get(id, params) {
+            scenario7Fetches.push(id);
+            return payload7[id] || null;
+        }
+    }
+    global.Api = Api4;
+    delete global.BomNode;
+    global.BomNode = eval(src + '; BomNode');
+
+    scenario7Fetches = [];
+    const rootS7 = new BomNode(true, control);
+    await rootS7.assign(node(1));          // fetch 1
+    const [n2s7, n3s7] = rootS7.subnodes;
+    await n2s7.openClose();                // fetch 2, n2 open
+    const [n4s7, n5s7] = n2s7.subnodes;
+
+    scenario7Fetches = [];
+    await rootS7.refreshLoaded();          // controller refreshAll() minus the count
+    assert(scenario7Fetches.join(',') === '1,2', 'S7 refresh fetches 1+2, got ' + scenario7Fetches);
+
+    // Identity invariant — the whole point of the fix:
+    assert(rootS7.subnodes[0] === n2s7 && rootS7.subnodes[1] === n3s7,
+        'S7: root children are the pre-refresh objects (scope identity)');
+    assert(n2s7.subnodes[0] === n4s7 && n2s7.subnodes[1] === n5s7,
+        'S7: grandchildren are the pre-refresh objects (scope identity)');
+
+    // Collapse all (controller code path, BomControl.collapseAll verbatim):
+    rootS7.open = true;
+    rootS7.subnodes.forEach(n => n.toggleAll(false));
+    assert(rootS7.open === true, 'S7: root stays open after collapse-all');
+    assert(n2s7.open === false && n3s7.open === false, 'S7: level 1 collapsed on the rendered objects');
+    assert(n4s7.open === false && n5s7.open === false, 'S7: level 2 collapsed on the rendered objects');
+
+    // A second refresh after collapsing: the collapsed branch keeps its
+    // CACHED children (collapse never unloads), so its children are still
+    // "loaded" and get refetched too — refresh semantics are loaded-state,
+    // not open-state.
+    scenario7Fetches = [];
+    await rootS7.refreshLoaded();
+    assert(scenario7Fetches.join(',') === '1,2', 'S7: refresh after collapse refetches loaded branch 1+2, got ' + scenario7Fetches);
+    assert(rootS7.subnodes[0] === n2s7, 'S7: identity preserved across the post-collapse refresh');
+
+    // Expand all (controller code path, BomControl.expandAll verbatim) must
+    // also reach the rendered objects — this is the reported dead button.
+    scenario7Fetches = [];
+    await rootS7.expandAll();              // n5 is an unloaded composite → fetch 5
+    assert(scenario7Fetches.join(',') === '5', 'S7: expandAll after refresh fetches the one unloaded composite, got ' + scenario7Fetches);
+    assert(rootS7.open && n2s7.open && n3s7.open, 'S7: expandAll opened the rendered objects (level 1)');
+    assert(n5s7.open === true && Array.isArray(n5s7.subnodes) && n5s7.subnodes.length === 0,
+        'S7: n5 opened and fetched (its payload has no children → empty list, still the same object)');
+
+    // Search after refresh (same divergence class): the hit must land on the
+    // object the graph holds, which is the object the row renders.
+    rootS7.saveSearchState();
+    rootS7.applySearch('p4');
+    assert(n4s7.searchHit === true, 'S7: search hit set on the graph/rendered object (n4)');
+    assert(n4s7.searchVisible === true && n2s7.searchVisible === true && rootS7.searchVisible === true, 'S7: hit + ancestors visible');
+    assert(n3s7.searchVisible === false, 'S7: non-matching sibling dimmed');
+    rootS7.clearSearch();
+    assert(n4s7.searchHit === false && n4s7.searchVisible === true, 'S7: clearSearch resets the marks');
+
+    // BOM growth on a later refresh: a new child is created fresh, existing
+    // slots keep their identity (index keying, §20.4).
+    payload7[1] = [node(2), node(3), node(6)];
+    scenario7Fetches = [];
+    await rootS7.refreshLoaded();
+    assert(rootS7.subnodes.length === 3, 'S7: tree grew to 3 children');
+    assert(rootS7.subnodes[0] === n2s7 && rootS7.subnodes[1] === n3s7, 'S7: existing slots keep identity after growth');
+    const n6s7 = rootS7.subnodes[2];
+    assert(n6s7 !== n2s7 && n6s7 !== n3s7, 'S7: new slot is a fresh object');
+    assert(n6s7.revision.id === 6 && n6s7.open === false && n6s7.depth === 1, 'S7: new slot assigned, closed, depth kept');
+    payload7[1] = [node(2), node(3)];      // restore for teardown
+    assert(rootS7.subnodes[0] === n2s7 && rootS7.subnodes[1] === n3s7, 'S7: identity preserved');
+
+    console.log('ALL PASS — expandAll + refreshLoaded + scope identity (Round 10): fetch-then-open, idempotent, leaves untouched, search-interplay safe, refresh preserves open state AND object identity, expand/collapse/search after refresh operate on the rendered objects');
 })().catch(e => { console.error(e.message); process.exit(1); });
