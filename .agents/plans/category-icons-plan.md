@@ -1,7 +1,11 @@
-# Part category icons in the BOM tree (plmbom2) — plan (image-based)
+# Part category icons — plan (image-based)
 
-> Status: **IMPLEMENTED & CLOSED** (2026-12-11; all checklist steps done and
-> verified, see §8). Approved 2026-12-11: "please continue implementing".
+> Status: §1–§8 **IMPLEMENTED & CLOSED** (2026-12-11; all checklist steps done
+> and verified, see §8). Approved 2026-12-11: "please continue implementing".
+> §9 (added 2026-12-11): category icon column in the Parts and Part
+> Revisions tables — implemented §9.8, **revised per user feedback the same
+> day: icon inside the existing Category column, plus the Revision child and
+> Product root-part tables** (see §9.9).
 > Authored 2026-12-10; **revised 2026-12-11** after the requirement was restated:
 > category icons are **own image files** (SVG, JPG, …) — **not** Font Awesome
 > class names — uploaded through a **drag-and-drop area** in the Master Data
@@ -351,3 +355,243 @@ Deviations from the plan (both additive, both deliberate):
    pattern. The canvas state is also click-to-pick (`@click.prevent="pickIconFile(id)"`),
    mirroring the "Choose Image…" affordance of the logo upload area.
 
+
+---
+
+## 9. Task (2026-12-11): category icon column in the Parts and Part Revisions tables
+
+> Status: **IMPLEMENTED & CLOSED** (2026-12-11). First shape (§9.8, approved
+> with the recommended options D1 = B, D2 = A) was **revised the same day**
+> per user feedback — icon inside the existing Category column, plus the
+> Revision child and Product root-part tables (see §9.9).
+> Requirement (verbatim): *"Each part and partrevision table shall have an own
+> column [that] displays the category icon (ideally it is the first column or
+> the one directly left beside the name)."*
+
+### 9.1 Requirement
+
+- The **Part Overview** table in `res/html/parts.html` (the `parts`
+  `ItemContainer` in `res/js/plm/Parts.js`) gains a **category icon** column.
+- The **Part Revisions** table (the `revisions` `ItemContainer` in
+  `Parts.js::selectPart()`) gains a **category icon** column.
+- Placement: **first column** or **directly left of the name/IPN column**
+  (see the options in §9.4).
+- The icon is the *category's* icon (`plm_category_icon` via `iconUrl`), not a
+  per-part image. Categories without an icon render an empty cell (no FA
+  glyph — the FA type glyphs are a BOM-tree concern, not a master-data
+  concern; an empty cell keeps the table clean and reads as "no icon set").
+- Read-only display: **no** editor input, **no** upload from this table (the
+  upload/replace/remove UI stays in Master Data → Categories, §3.12).
+
+### 9.2 Ground truth (verified against the working tree)
+
+- **No backend change is required.**
+  - `PlmMgrCategories::getCategoryData()` already emits `iconUrl` / `iconName`
+    on the `content/categories` payload (§3.12, shipped 2026-12-11).
+  - Parts rows carry `categoryId` (`WebObjectsFactory::buildPartData`).
+  - Revision rows carry `part_categoryId` — `buildRevisionData()` prefixes
+    every part field with `part_` (`WebObjectsFactory.php` lines 27–29), so
+    the revision table's payload already carries the part's category id.
+  - The `Parts` controller already fetches `content/categories` into
+    `this.categories` during `setup()` (lines 23–26) — the same array the
+    BOM tree's `BomControl` uses for `getCategoryIcon()`.
+- **No migration:** this is display-only over data that already exists.
+- **`ItemContainer` already supports the mechanism** — no changes to
+  `ItemContainer.js`/`.html` needed:
+  - a field with an `html` callback renders verbatim in the table
+    (`fieldHtml()`, lines 85–88);
+  - `editable: false` + `noEditor: true` suppresses the editor input
+    (the `noEditor` flag added in §8 deviation 1) — exactly how the
+    Categories tab's Icon field behaves.
+- **Existing patterns to mirror:**
+  - lookup helper: `BomControl.getCategoryIcon(categoryId)` (returns
+    `iconUrl` or `null`, null-safe for unknown/missing id);
+  - row html: `Masterdata.js::iconRowHtml()` — for the *display* state only
+    (`<img>` when an icon is attached; here no upload widget — just the
+    image or an empty cell);
+  - styling: `.node-cat-icon` (18x18, `object-fit: contain`) in
+    `07-plugin-plm.scss` already exists; a table cell needs a small
+    additional rule (same sizing approach, centered in the cell — see §9.4).
+
+### 9.3 Backend / API / schema
+
+None. The icon data reaches both tables through the already-cached
+`content/categories` payload; the column is resolved client-side by joining
+`item.categoryId` (parts) / `item.part_categoryId` (revisions) against
+`this.categories`.
+
+### 9.4 Front-end — options
+
+**Field definition (both tables), identical shape:**
+
+```js
+{
+    'name': 'categoryIcon',      // 'partCategoryIcon' for the revisions table
+    'label': 'Category',
+    'editable': false,
+    'noEditor': true,
+    'html': (item) => this.categoryIconHtml(item, 'categoryId')
+}
+```
+
+`categoryIconHtml(item, key)` reads `item[key]`, finds the category in
+`this.categories`, and returns
+`<img class="part-cat-icon" src="…iconUrl" title="…iconName/category name">`
+or `''` when the category is unknown or has no icon. The helper lives on the
+`Parts` controller (next to `doFilter`/`firstActiveId`); the `Masterdata`
+controller is **not** touched.
+
+Two sub-decisions:
+
+**D1 — merged icon+name cell vs separate icon column**
+
+| | **A — replace the parts table's Category column with icon+name (revisions get a new column anyway)** | **B — new icon-only column in both tables (recommended)** |
+|---|---|---|
+| Parts table | the *existing* `categoryId` field keeps its editor dropdown; its **table** rendering switches from plain name to icon + name via an `html` callback. | the existing `categoryId` field is **untouched**; a new icon-only field is prepended. |
+| Revisions table | not expressible — there is **no** category column there today, so this table would still get a new column anyway. | new icon-only field, same shape. |
+| Pros | No column growth in the parts table. | **Uniform shape in both tables** (matches the requirement literally: "an own column"); touches no existing field — an `html` callback on a brand-new field cannot regress the parts Category dropdown or any existing cell; icon-only cells are narrow and predictable. |
+| Cons | The two tables end up with *different* shapes (merged vs separate) — against the requirement's "each … table shall have an own column". The merged cell widens the Category column. | One extra (narrow) column per table. |
+
+**Recommendation: B.**
+
+**D2 — column position (within option B):**
+
+| | **A — first column, before ID (recommended)** | **B — directly left of the name/IPN column** |
+|---|---|---|
+| Parts table | icon, ID, IPN, Description, Category | ID, **icon**, IPN, Description, Category |
+| Revisions table | icon, ID, Revision, Status | ID, **icon**, Revision, Status |
+| Pros | The icon is the visual anchor of every row — strongest at-a-glance category scan; the low-information ID column is demoted. | Keeps ID as the first column (existing column order preserved). |
+| Cons | The ID column shifts right. | The icon competes with the ID for "first visual element". |
+
+**Recommendation: A (first column)** — the requirement lists it first, and a
+small square icon reads naturally as a row anchor.
+
+**Cell sizing:** the `ItemContainer.html` mechanism already gives every
+`<td>` a class equal to the field name (`<td :class="f.name">`), so the new
+fields (`categoryIcon`, `partCategoryIcon`) get stable classes to target. A
+small SCSS block in `scss/userall/07-plugin-plm.scss`: the two column classes
+at a fixed narrow width (~24px, centered) + `.part-cat-icon` (16x16 square,
+`object-fit: contain`); colors from `_colors.scss`; then **rebuild**
+`conf/userall.css`.
+
+### 9.5 Implementation checklist (executed only after approval)
+
+1. **`res/js/plm/Parts.js`** —
+   - new helper `categoryIconHtml(item, key)` (next to `doFilter`): resolve
+     `item[key]` against `this.categories`; unknown category or null
+     `iconUrl` → `''`; else `<img class="part-cat-icon" src="…"
+     title="…" alt="">` with the `title`/`alt` taken from `iconName`,
+     falling back to the category name — names are escaped (same
+     `escapeHtml` pattern as `Masterdata.js`);
+   - parts `ItemContainer` fields: **prepend** `{ name: 'categoryIcon',
+     label: 'Category', editable: false, noEditor: true, html: (item) =>
+     this.categoryIconHtml(item, 'categoryId') }` — the existing `categoryId`
+     field (editor dropdown, `choice: this.categories`) stays untouched; the
+     new field name is unique, so there is no collision;
+   - revisions `ItemContainer` fields: **prepend** the same-shaped field
+     (`name: 'partCategoryIcon'`, `html` reading `item['part_categoryId']`).
+2. **`scss/userall/07-plugin-plm.scss`** — `.part-cat-icon` (16x16,
+   `object-fit: contain`, centered) + fixed narrow width for the
+   `.categoryIcon` / `.partCategoryIcon` column classes; **rebuild**
+   `conf/userall.css` via `scss-compile.py` and diff-check that only the new
+   rules appear.
+3. **Docs:** plugin `AGENTS.md` — extend §3.12 with the Parts / Part
+   Revisions icon column (one or two sentences); mark this §9 implemented &
+   closed, recording the D1/D2 outcomes.
+
+### 9.6 Verification
+
+- Parts view (Part Overview, "All" and each category filter): rows of
+  categories with an icon show the image in the first column; categories
+  without an icon show an empty cell.
+- The category **dropdown in the parts editor is unchanged** (create/edit a
+  part; the dropdown still offers all categories; save works).
+- Part Revisions tab: same behavior per row, resolved via `part_categoryId`.
+- A part with `category_id = NULL` shows an empty cell (no icon, no error).
+- After uploading/replacing/removing a category icon in Master Data →
+  Categories and reopening the Parts view, the tables reflect the change
+  (a fresh `setup()` re-fetches `content/categories`; `loadItems(true)`
+  refetches the rows — no stale icons).
+- CSS rebuild diff: only the new rules appear in `conf/userall.css`.
+
+### 9.7 Risks
+
+| Risk | Mitigation |
+|---|---|
+| Field-name collision: the parts table already has a field named `categoryId` | the new icon field uses its own names (`categoryIcon` / `partCategoryIcon`); its `html` callback reads the *existing* item keys — no payload change, no second source of truth. |
+| Icon URLs leak the on-disk path | none — `iconUrl` from `content/categories` is the authed download-route URL only (`/doku.php?plm=/api/v1/categoryicon/<id>/download`), exactly what the BOM tree already renders in `<img src>`. |
+| `x-html` fragment quirks (Round 10, §20.3) | the cell is a static `<img>` or empty string computed in the `html` callback — no `:class` state toggles, same mechanism the Categories tab's attached state and `bomnode.html` already use. |
+| Per-row category lookup cost | `this.categories` is 8 rows; a `find()` per rendered cell is negligible. |
+
+### 9.8 Implementation record (2026-12-11)
+
+All checklist steps executed with the recommended options: **D1 = B** (new
+icon-only column in both tables) and **D2 = A** (first column, before ID).
+
+Files:
+
+- `res/js/plm/Parts.js` —
+  - `categoryIconHtml(item, key)` + own `escapeHtml` (same pattern as
+    `Masterdata.js`); resolves the category from `this.categories`, returns
+    `''` for null/unknown category or null `iconUrl`; `title`/`alt` =
+    `iconName` falling back to the category name, escaped.
+  - parts table: new leading field `categoryIcon` (`label: ''` — the parts
+    table already has a "Category" name column, so the icon column's header
+    is empty to avoid a duplicate), `editable: false`, `noEditor: true`,
+    `html` reading `item.categoryId`; the existing `categoryId` field (editor
+    dropdown) untouched.
+  - revisions table: new leading field `partCategoryIcon` (`label: 'Category'`
+    — the revisions table has no category column, so it carries the header),
+    same flags, `html` reading `item.part_categoryId`.
+- `scss/userall/07-plugin-plm.scss` — under `.plm-app .plm-module table`:
+  `th/td.categoryIcon` / `th/td.partCategoryIcon` (24px, centered) +
+  `.part-cat-icon` (16x16, `object-fit: contain`). `conf/userall.css`
+  rebuilt — diff is exactly the +18 new lines.
+
+Deviations from the plan: none beyond the two documented sub-decisions; the
+parts-table icon header is empty (the plan said `label: 'Category'` uniformly,
+but that would duplicate the parts table's existing Category column header —
+the revisions table keeps the "Category" label since it has no other
+category column).
+
+### 9.9 Task revision (2026-12-11): icon *inside* the Category column, plus two more tables
+
+> User revision of §9 (verbatim intent): the icon shall sit **directly inside
+> the existing Category column** — `<icon> <Name>` (e.g. `<icon> ASY`) —
+> **no additional column**. Additionally, the **child selection table in the
+> Revision tab** and the **root part selection on the Product page** shall show
+> the icon at the same position, beside the category name.
+
+Implementation (executed 2026-12-11):
+
+- **§9's separate icon column is reverted** in `res/js/plm/Parts.js`:
+  - parts table: the leading `categoryIcon` field is removed; the *existing*
+    `categoryId` field gains `html: (item) => this.categoryCellHtml(item,
+    'categoryId')` — the editor dropdown is untouched (`html` only affects the
+    table).
+  - revisions table: the leading `partCategoryIcon` field is removed; a
+    **new** `part_categoryId` field is added (`label: 'Category'`, `choice:
+    this.categories`, same `html` callback) — display + editor dropdown,
+    consistent with the parts table.
+- **New `categoryCellHtml(item, key)`** (replaces `categoryIconHtml`):
+  resolves the category against `this.categories` and renders
+  `<img class="part-cat-icon" …>NAME` — icon inline left of the name.
+  Fallbacks: plain `NAME` when the category has no icon, `''` for null/unknown
+  category. `title` = `iconName` → category name, escaped (`escapeHtml` per
+  controller, same pattern as before).
+- **Two new tables** (same mechanism, one `html` line each + a local
+  `categoryCellHtml` copy — the three controllers do not share a base class):
+  - `res/js/plm/Revision.js` — the childList `part_categoryId` field gains the
+    `html` callback (editor dropdown untouched); helper added next to
+    `getCategoryName`.
+  - `res/js/plm/Products.js` — the variantParts (root part selection)
+    `part_categoryId` field gains the `html` callback; helper + `escapeHtml`
+    added.
+- **SCSS:** the §9 column-width rules (`th/td.categoryIcon` etc.) are removed;
+  `.part-cat-icon` is now `inline-block` 16×16, `object-fit: contain`,
+  `vertical-align: middle`, `margin-right: 6px` (sits left of the name in any
+  Category cell). `conf/userall.css` rebuilt — diff is exactly the new rule
+  block.
+- **Consistency:** all four tables (Parts, Part Revisions, Revision children,
+  Product root part) now render the Category cell identically: `<icon> Name`,
+  plain `Name` without an icon, empty for null/unknown category.

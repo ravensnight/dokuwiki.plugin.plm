@@ -151,6 +151,9 @@ class Products {
                             'name': 'part_categoryId',
                             'label': 'Category',
                             'choice': this.categories,
+                            // Table cell: <icon> <name> (the editor dropdown is
+                            // untouched — "html" only affects the table).
+                            'html': (item) => this.categoryCellHtml(item, 'part_categoryId'),
                         },
                         {
                             "name": "statusId",
@@ -175,6 +178,36 @@ class Products {
     childFilter(revision) {
         if (this.selectedCategory == -1) return true;
         return (this.selectedCategory == revision.part_categoryId);
+    }
+
+    /**
+     * Table cell for a category field: `<icon> <name>`. The icon is the
+     * category's own image from the cached content/categories payload
+     * (iconUrl/iconName — the authed download-route URL only, never a
+     * filesystem path). Falls back to the plain name when the category has no
+     * icon, and '' when the row has no/unknown category.
+     */
+    categoryCellHtml(item, key) {
+        const categoryId = item[key];
+        if (this.categories == null || categoryId == null) return '';
+
+        const found = this.categories.find(entry => entry.id == categoryId);
+        if (found == null) return '';
+
+        const name = this.escapeHtml(found.name || '');
+        if (found.iconUrl == null) return name;
+
+        const title = this.escapeHtml(found.iconName || found.name || 'icon');
+        return `<img class="part-cat-icon" src="${found.iconUrl}" title="${title}" alt="">${name}`;
+    }
+
+    escapeHtml(value) {
+        if (value == null) return '';
+        return String(value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
     }
 
     async selectRevision(revision, field) {

@@ -68,7 +68,10 @@ class Parts {
                         'name': 'categoryId',
                         'label': 'Category',
                         'editable': true,
-                        'choice' : this.categories
+                        'choice' : this.categories,
+                        // Table cell: <icon> <name>. The editor dropdown is
+                        // untouched — "html" only affects the table.
+                        'html': (item) => this.categoryCellHtml(item, 'categoryId')
                     },
                 ]
             }, 
@@ -114,6 +117,38 @@ class Parts {
     firstActiveId(list) {
         const active = (list || []).filter(e => (e.active === undefined) ? true : e.active);
         return active.length ? active[0].id : null;
+    }
+
+    /**
+     * Table cell for a category field: `<icon> <name>`. The icon is the
+     * category's own image, resolved against the cached content/categories
+     * payload (iconUrl/iconName — the authed download-route URL only, never a
+     * filesystem path). Falls back to the plain name when the category has no
+     * icon, and '' when the part has no/unknown category. Read-only display —
+     * the editor dropdown is untouched; upload/replace/remove lives in
+     * Master Data -> Categories.
+     */
+    categoryCellHtml(item, key) {
+        const categoryId = item[key];
+        if (this.categories == null || categoryId == null) return '';
+
+        const found = this.categories.find(entry => entry.id == categoryId);
+        if (found == null) return '';
+
+        const name = this.escapeHtml(found.name || '');
+        if (found.iconUrl == null) return name;
+
+        const title = this.escapeHtml(found.iconName || found.name || 'icon');
+        return `<img class="part-cat-icon" src="${found.iconUrl}" title="${title}" alt="">${name}`;
+    }
+
+    escapeHtml(value) {
+        if (value == null) return '';
+        return String(value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
     }
 
     doFilter(part) {        
