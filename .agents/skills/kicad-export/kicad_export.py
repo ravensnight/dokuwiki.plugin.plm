@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""kicad_export.py — KiCad *.kicad_sch → canonical PLM BOM (skill: kicad-export).
+"""kicad_export.py — KiCad *.kicad_sch → PLM export (skill: kicad-export).
 
 Step 1 of the two-step PLM PCB workflow (plan: .agents/plans/pcb-bom-import-skill-plan.md).
-Reads one or more KiCad schematic files, aggregates component instances into the
-canonical <plm-plugin>/build/kicad-export/<stem>-bom.csv (flat, named after the
-source schematic file — multiple schematics never overwrite each other; the
-KiCad project dir itself is never written to), optionally fetches per-part datasheets
-and images from distributors (Mouser, Farnell, Reichelt, Völkner — best effort, a
-provider failure never fails the export) into shared, MPN-named datasheets/ and
-images/ sub-dirs and writes <stem>-manifest.json.
+Reads one or more KiCad schematic files, aggregates component instances into a
+single export file <plm-plugin>/build/kicad-export/<stem>-export.json (flat, named
+after the source schematic file — multiple schematics never overwrite each other;
+the KiCad project dir itself is never written to), optionally fetches per-part
+datasheets and images (first the row's own `Datasheet` symbol property URL, then
+the distributor providers Mouser, Farnell, Reichelt, Völkner — best effort, a
+fetch failure never fails the export) into shared, MPN-named datasheets/ and
+images/ sub-dirs, and embeds the asset references into the per-row entries of
+the JSON (full BOM rows + assets in one file).
 
-Step 2 (the part-import skill) reads the CSV + manifest and imports everything into
+Step 2 (the part-import skill) reads the export JSON and imports everything into
 the PLM exclusively through the REST API.
 
 Python 3 standard library only. Never touches the PLM database or the media folder.
@@ -23,7 +25,6 @@ Exit codes:
 
 import argparse
 import copy
-import csv
 import getpass
 import json
 import os
@@ -44,8 +45,6 @@ STD_PROPS = {"reference", "value", "footprint", "dnp"}
 # MPN values that are placeholders, not part numbers (treated as missing).
 MPN_SENTINELS = {"dnp", "n/a", "na", "tbd", "none", "-"}
 IMAGE_EXTS = {"png", "jpg", "jpeg", "webp", "svg", "bmp"}
-CSV_COLUMNS = ["references", "value", "description", "mpn", "manufacturer",
-               "quantity", "dnp", "category", "extra"]
 USER_AGENT = "plm-kicad-export/1.0 (Python stdlib urllib)"
 
 # www.mouser.com sits behind Akamai Bot Manager, which rejects requests with
@@ -86,10 +85,11 @@ MOUSER_HEADERS_IMG = {
 
 # Build layout: all artifacts live in the PLM plugin's build/ dir (never in the
 # KiCad project dir). Exports are flat, named after the source schematic:
-# <plugin>/build/kicad-export/<stem>-bom.csv + <stem>-manifest.json, with shared
-# MPN-named datasheets/ and images/ sub-dirs. Config: the global <plugin>/build/
-# plm-config.json (wiki/PLM-related, required) plus an optional per-project
-# <plugin>/build/<projekt>/kicad-config.json (KiCad-specific field mappings).
+# <plugin>/build/kicad-export/<stem>-export.json (full BOM rows + per-row
+# datasheet/image references), with shared MPN-named datasheets/ and images/
+# sub-dirs. Config: the global <plugin>/build/ plm-config.json (wiki/PLM-related,
+# required) plus an optional per-project <plugin>/build/<projekt>/kicad-config.json
+# (KiCad-specific field mappings).
 PLUGIN_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                           "..", "..", ".."))
 BUILD_DIR = os.path.join(PLUGIN_DIR, "build")
@@ -121,8 +121,8 @@ DEFAULT_CONFIG = {
     "default_category": "",
     "datasheet_category": "Datasheet",
     "company_type": "MAN",
-    # KiCad symbol property name (casefolded) → canonical bom.csv field.
-    # Everything not mapped here lands verbatim in the free-form `extra` column.
+    # KiCad symbol property name (casefolded) → canonical BOM field.
+    # Everything not mapped here lands verbatim in the free-form `extra` field.
     "field_mapping": {"mpn": "mpn", "manufacturer": "manufacturer", "category": "category"},
     # Canonical-field → CSV-column map, used by part-import for foreign BOM CSVs.
     "column_mapping": {},
@@ -172,6 +172,14 @@ def slugify(text):
 
 def iso_now():
     return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def row_label(row):
+    """Display label for a BOM row: MPN, else short description, value or
+    references. The fetcher prefixes every note with '<label>: ' and the
+    per-part summary groups on it — both must use this one function."""
+    return row["mpn"] or row["description"][:24] \
+        or row["value"][:24] or row["references"][:24]
 
 
 def http_request(method, url, headers=None, data=None, timeout=20):
@@ -621,15 +629,6 @@ def aggregate(instances, field_mapping):
     return rows, errors, warnings
 
 
-def write_bom_csv(path, rows):
-    with open(path, "w", encoding="utf-8", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(CSV_COLUMNS)
-        for r in rows:
-            w.writerow([r[c] for c in CSV_COLUMNS[:8]] +
-                       [json.dumps(r["extra"], ensure_ascii=False) if r["extra"] else ""])
-
-
 # ----------------------------------------------------------------------------
 # Provider fetcher (datasheet + image per row, best effort)
 # ----------------------------------------------------------------------------
@@ -653,12 +652,33 @@ class Fetcher:
         self._reqs += 1
 
     def _row_label(self, row):
-        return row["mpn"] or row["description"][:24] \
-            or row["value"][:24] or row["references"][:24]
+        return row_label(row)
+
+    def direct_datasheet_url(self, row):
+        """The row's verbatim KiCad `Datasheet` symbol property (in `extra`)
+        as a download URL, if it is one. Non-URL values are a note, not an
+        error — the providers still run."""
+        extra = row["extra"] or {}
+        val = next((v for k, v in extra.items() if str(k).casefold() == "datasheet"),
+                   None)
+        if val is None:
+            return None
+        val = str(val).strip()
+        if not val:
+            return None
+        if not val.lower().startswith(("http://", "https://")):
+            self.notes.append(f"{self._row_label(row)}: Datasheet property "
+                              f"{val!r} is not a URL — ignored")
+            return None
+        return val
 
     def fetch_row(self, row):
         """→ (datasheet_entry|None, image_entry|None); never raises for provider
         failures — those are recorded in self.notes.
+
+        The row's own `Datasheet` symbol property (in `extra`) is tried first
+        — it is the part designer's explicit choice. On failure (dead URL,
+        not a PDF, a .zip, …) the providers take over.
 
         Providers are tried in order and the loop keeps running until BOTH a
         datasheet and an image are found (or the provider list is exhausted).
@@ -668,6 +688,9 @@ class Fetcher:
         label = self._row_label(row)
         entry_ds = None
         entry_img = None
+        ds_url = self.direct_datasheet_url(row)
+        if ds_url:
+            entry_ds = self._download(row, "datasheets", ds_url, "pdf")
         for prov in self.order:
             method = getattr(self, f"_search_{prov}", None)
             if method is None:
@@ -1085,6 +1108,22 @@ def export_stem(files, project):
     return os.path.basename(os.path.abspath(project).rstrip(os.sep))
 
 
+def group_fetch_notes(rows, notes):
+    """Group fetcher notes by part. Every fetcher note starts with
+    '<label>: ' where label == row_label(row); → ({label: [note, …]} with the
+    prefix kept, [notes that match no row])."""
+    by_part, general = {}, []
+    for n in notes:
+        for er in rows:
+            label = row_label(er)
+            if n.startswith(label + ": "):
+                by_part.setdefault(label, []).append(n)
+                break
+        else:
+            general.append(n)
+    return by_part, general
+
+
 def cmd_export(args):
     for f in args.files:
         if not f.endswith(".kicad_sch"):
@@ -1129,31 +1168,42 @@ def cmd_export(args):
         warnings.append(f"{n_nocat} row(s) have no category — set "
                         f"default_category in the config")
 
-    bom_path = os.path.join(outdir, f"{stem}-bom.csv")
-    write_bom_csv(bom_path, exported)
-
-    manifest_rows = [{"csv_row": i, "mpn": r["mpn"], "value": r["value"],
-                      "datasheet": None, "image": None}
-                     for i, r in enumerate(exported, 1)]
+    # Single export artifact: full BOM rows with the per-row asset references
+    # embedded (no separate CSV, no positional manifest join).
+    fetcher = None if args.no_fetch else Fetcher(cfg, outdir)
+    export_rows = []
     n_ds = n_img = 0
-    if not args.no_fetch:
-        fetcher = Fetcher(cfg, outdir)
-        for mr, r in zip(manifest_rows, exported):
-            ds, img = fetcher.fetch_row(r)
-            mr["datasheet"] = ds
-            mr["image"] = img
-            n_ds += ds is not None
-            n_img += img is not None
+    for i, r in enumerate(exported, 1):
+        er = {
+            "row": i,
+            "references": r["references"],
+            "value": r["value"],
+            "description": r["description"],
+            "mpn": r["mpn"],
+            "manufacturer": r["manufacturer"],
+            "quantity": r["quantity"],
+            "dnp": r["dnp"] == "Y",
+            "category": r["category"],
+            "extra": r["extra"] or {},
+            "datasheet": None,
+            "image": None,
+        }
+        if fetcher is not None:
+            er["datasheet"], er["image"] = fetcher.fetch_row(r)
+            n_ds += er["datasheet"] is not None
+            n_img += er["image"] is not None
+        export_rows.append(er)
+    if fetcher is not None:
         warnings.extend(fetcher.notes)
 
-    manifest = {
+    export = {
         "source": [os.path.relpath(f, project) for f in args.files],
         "generated": iso_now(),
-        "rows": manifest_rows,
+        "rows": export_rows,
     }
-    manifest_path = os.path.join(outdir, f"{stem}-manifest.json")
-    with open(manifest_path, "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=2, ensure_ascii=False)
+    export_path = os.path.join(outdir, f"{stem}-export.json")
+    with open(export_path, "w", encoding="utf-8") as f:
+        json.dump(export, f, indent=2, ensure_ascii=False)
         f.write("\n")
 
     print(f"KiCad export — {project}")
@@ -1163,12 +1213,29 @@ def cmd_export(args):
     if not args.no_fetch:
         print(f"  fetch:    {n_ds} datasheets, {n_img} images, "
               f"{len(fetcher.notes)} note(s)")
-    print(f"  bom.csv:   {bom_path}")
-    print(f"  manifest:  {manifest_path}")
-    if warnings:
+    print(f"  export:   {export_path}")
+    fetch_notes = set(fetcher.notes) if fetcher is not None else set()
+    general = [w for w in warnings if w not in fetch_notes]
+    if general:
         print("  notes:")
-        for w in warnings:
+        for w in general:
             print(f"    - {w}")
+
+    by_part, _ = group_fetch_notes(export_rows, fetcher.notes) \
+        if fetcher is not None else ({}, [])
+    if export_rows:
+        total_refs = sum(r["quantity"] for r in exported)
+        print()
+        print(f"per-part summary ({len(exported)} parts, {total_refs} references):")
+        width = max(len(row_label(er)) for er in export_rows)
+        print(f"  {'part':<{width}}   qty  datasheet  image")
+        for er in export_rows:
+            label = row_label(er)
+            print(f"  {label:<{width}}   {er['quantity']:>4}  "
+                  f"{'✓' if er['datasheet'] else '—':>4}  "
+                  f"{'✓' if er['image'] else '—':>4}")
+            for n in by_part.get(label, []):
+                print(f"    - {n[len(label) + 2:]}")
     print(f"next step: part-import skill → python3 part_import.py plan --source {stem}")
     return 0
 
@@ -1179,7 +1246,23 @@ def cmd_export(args):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description="KiCad *.kicad_sch → canonical PLM BOM (see SKILL.md)")
+        description=(
+            "KiCad *.kicad_sch → PLM export (skill: kicad-export).\n"
+            "Step 1 of the two-step PLM PCB workflow: parse and aggregate one "
+            "or more KiCad schematics into a single export file\n"
+            "  <plugin>/build/kicad-export/<stem>-export.json\n"
+            "containing the full BOM rows plus the per-row datasheet/image "
+            "references (shared, MPN-named asset files in the same directory). "
+            "See SKILL.md for the full documentation."),
+        epilog=(
+            "examples:\n"
+            "  python3 kicad_export.py init                        one-time "
+            "setup wizard (global config + auth)\n"
+            "  python3 kicad_export.py export my_sch.kicad_sch     parse + "
+            "fetch assets → my_sch-export.json\n"
+            "  python3 kicad_export.py export a.kicad_sch b.kicad_sch --no-fetch"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_init = sub.add_parser("init", help="first-run wizard: create the global "
@@ -1199,7 +1282,8 @@ def main(argv=None):
     p_init.add_argument("--reichelt-url", help="Reichelt search URL template")
     p_init.add_argument("--voelkner-url", help="Völkner search URL template")
 
-    p_exp = sub.add_parser("export", help="parse + aggregate + fetch → <stem>-bom.csv + manifest")
+    p_exp = sub.add_parser("export",
+                           help="parse + aggregate + fetch → <stem>-export.json")
     p_exp.add_argument("files", nargs="+", help="*.kicad_sch file(s)")
     p_exp.add_argument("--project", help="PCB project dir (default: walk up from input)")
     p_exp.add_argument("--config",

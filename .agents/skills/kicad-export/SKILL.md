@@ -1,6 +1,6 @@
 ---
 name: kicad-export
-description: Step 1 of the PLM PCB workflow. Export a KiCad schematic (*.kicad_sch) into a canonical PLM BOM (<stem>-bom.csv + <stem>-manifest.json, flat under the PLM plugin's build/kicad-export/ directory, named after the source schematic so multiple schematics never overwrite each other), with best-effort per-part datasheets and images (shared, MPN-named) from Mouser, Farnell, Reichelt and Völkner. Use when the user wants to export a KiCad project for PLM import, generate a BOM from a schematic, or fetch part datasheets/images before importing into the PLM.
+description: Step 1 of the PLM PCB workflow. Export a KiCad schematic (*.kicad_sch) into a single PLM export artifact <stem>-export.json (flat under the PLM plugin's build/kicad-export/ directory, named after the source schematic so multiple schematics never overwrite each other): the full BOM rows plus the per-row datasheet/image references, with best-effort asset fetching (shared, MPN-named files) from Mouser, Farnell, Reichelt and Völkner, and a structured per-part summary. Use when the user wants to export a KiCad project for PLM import, generate a BOM from a schematic, or fetch part datasheets/images before importing into the PLM.
 ---
 
 # kicad-export — KiCad → PLM BOM
@@ -8,12 +8,13 @@ description: Step 1 of the PLM PCB workflow. Export a KiCad schematic (*.kicad_s
 Step 1 of a two-step workflow (master plan:
 `.agents/plans/pcb-bom-import-skill-plan.md`):
 
-1. **`kicad-export`** (this skill): `*.kicad_sch` → canonical `<stem>-bom.csv`
-   + per-part datasheets/images under the PLM plugin's `build/kicad-export/`
-   directory (flat, named after the source schematic file — different
-   schematics of one project never overwrite each other; the KiCad project
-   dir is never written to).
-2. **`part-import`** (separate skill): `<stem>-bom.csv` + manifest → PLM,
+1. **`kicad-export`** (this skill): `*.kicad_sch` → a single
+   `<stem>-export.json` (full BOM rows + per-row datasheet/image references)
+   + shared per-MPN datasheet/image files, all under the PLM plugin's
+   `build/kicad-export/` directory (flat, named after the source schematic
+   file — different schematics of one project never overwrite each other;
+   the KiCad project dir is never written to).
+2. **`part-import`** (separate skill): `<stem>-export.json` → PLM,
    exclusively via the REST API.
 
 `<stem>` = the source file name without `.kicad_sch` (e.g. `board-main` from
@@ -78,7 +79,7 @@ Per-project config essentials (`build/<projekt>/kicad-config.json`, optional):
   field (`mpn`, `manufacturer`, `category`). **Check the real symbols of the
   project** (`grep -o '(property "[^"]*"' file.kicad_sch | sort -u`) and adjust
   the mapping before exporting — unknown properties land verbatim in the
-  free-form `extra` JSON column.
+  free-form `extra` JSON field of the export.
 - `column_mapping` — foreign BOM CSV column names → canonical BOM fields
   (used by part-import, not by this skill).
 
@@ -105,19 +106,28 @@ Behavior:
   mismatch is a warning); it stays empty when no instance in the group has
   one.
 - DNP rows are always excluded (hard rule, see above).
-- Writes `<stem>-bom.csv` (canonical columns: `references, value,
-  description, mpn, manufacturer, quantity, dnp, category, extra`) and
-  `<stem>-manifest.json` (per-row mapping to `datasheets/<mpn>.pdf` /
-  `images/<mpn>.<ext>` files, relative to the same directory) under
-  `<plm-plugin>/build/kicad-export/`. The datasheet/image files themselves
-  are shared across all exports and projects (named by MPN, project-
-  independent — one cached PDF serves every board that uses the part).
-- Without `--no-fetch` the provider loop runs per row: Mouser / Farnell API
-  when a key is configured, page extraction for Reichelt / Völkner when a URL
-  template is configured. First hit wins; everything is best-effort.
-- Re-running is idempotent per source: the `<stem>-bom.csv` and the manifest
-  are overwritten, exports of other stems are untouched, already-downloaded
+- Writes a single artifact `<stem>-export.json` under
+  `<plm-plugin>/build/kicad-export/`: the full BOM rows (`row, references,
+  value, description, mpn, manufacturer, quantity, dnp, category, extra`)
+  plus, per row, the fetched assets as `datasheet` / `image` objects
+  (`{url, file, cached?}`; `file` relative to the artifact directory, null
+  when nothing was fetched) — no separate CSV, no positional join. The
+  datasheet/image files themselves are shared across all exports and
+  projects (named by MPN in the sibling `datasheets/` / `images/` dirs,
+  project-independent — one cached PDF serves every board that uses the part).
+- Without `--no-fetch` assets are fetched per row, in order: first the row's
+  own `Datasheet` symbol property (it lands in `extra`; a non-URL value is a
+  note, the providers still run), then the provider loop — Mouser / Farnell
+  API when a key is configured, page extraction for Reichelt / Völkner when a
+  URL template is configured. A failed direct URL falls through to the
+  providers; the loop keeps running until both a datasheet and an image are
+  found. Everything is best-effort.
+- Re-running is idempotent per source: the `<stem>-export.json` is
+  overwritten, exports of other stems are untouched, already-downloaded
   asset files are kept.
+- Prints a **per-part summary** (part / qty / datasheet ✓ / image ✓) with
+  the per-part fetch notes indented under each part; general (non-fetch)
+  notes stay in the `notes:` section above it.
 
 Exit codes: 0 ok, 1 parse/content error, 2 environment error (missing config,
 auth failure, bad input).

@@ -18,6 +18,26 @@
 > `build/<projekt>/kicad-config.json` (`field_mapping` / `column_mapping`);
 > `part_import.py` gained `--source <stem>` (unique export/plan → default, several →
 > required). Datasheets/images stay shared and MPN-named.
+> 2026-12-13 (iteration 5, approved + implemented, plan
+> `~/AI/plans/2026-12-13-kicad-export-help-summary.md`): the two export artifacts
+> `<stem>-bom.csv` + `<stem>-manifest.json` were **merged into a single
+> `<stem>-export.json`** — full BOM rows with the per-row datasheet/image
+> references embedded (`{url, file, cached?}` or null; `file` relative to the
+> artifact dir). `kicad_export.py` gained a structured `--help` and a per-part
+> summary (part / qty / ✓-marks + grouped fetch notes); the CSV writer and
+> `CSV_COLUMNS` are gone. `part_import.py` reads the export via `read_export()`
+> (same row shape as `read_bom`, `row` → `csv_row`); `--manifest` /
+> `load_manifest` are gone, `--bom` dispatches by extension (`.json` → export,
+> anything else → foreign BOM CSV, mapping path intact), the source copy is
+> `<stem>-source-export.json` (CSV: `-source-bom.csv`) and the plan key is
+> `bom` (was `bom_csv`). All artifact names in this plan below still show the
+> iteration-4 layout — the iteration-5 note is authoritative.
+> 2026-12-13 (iteration 6, approved + implemented, plan
+> `~/AI/plans/2026-12-13-kicad-export-datasheet-url.md`): the fetcher now
+> tries the row's own `Datasheet` symbol property (verbatim in `extra`) as a
+> direct datasheet URL **before** the provider loop (http(s) only; non-URL
+> values → note; failure → provider fallback); `Fetcher.direct_datasheet_url()`
+> + pre-loop step in `fetch_row()`.
 > Restructured 2026-12-13 (was: single skill with direct DB writes). All API facts below
 > verified against the working tree (plugin at `89a6cf4`; BOM-link facts §4.3/§6.11
 > re-verified 2026-12-13 at `c02a7e4`) and the live instance (DokuWiki 2026-07-14d

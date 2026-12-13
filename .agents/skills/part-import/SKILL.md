@@ -1,16 +1,17 @@
 ---
 name: part-import
-description: Step 2 of the PLM PCB workflow. Import a canonical PLM BOM (<stem>-bom.csv from the kicad-export skill, or a foreign BOM CSV with a column mapping) into the PLM exclusively via the REST API: MPN-first existence check, generated IPNs, manufacturer company + MPN link, datasheet as document (category "Datasheet", auto-created) and image as revision logo. Import artifacts are named per source (<stem>-import-plan.json etc.); --source picks the source when several exports exist. Always plan first, present the proposal, and only apply after the user accepts. Use when the user wants to import a BOM into the PLM, sync parts from a KiCad export, or register manufacturers/MPNs.
+description: Step 2 of the PLM PCB workflow. Import a canonical PLM BOM (<stem>-export.json from the kicad-export skill, with the per-row datasheet/image references embedded, or a foreign BOM CSV with a column mapping) into the PLM exclusively via the REST API: MPN-first existence check, generated IPNs, manufacturer company + MPN link, datasheet as document (category "Datasheet", auto-created) and image as revision logo. Import artifacts are named per source (<stem>-import-plan.json etc.); --source picks the source when several exports exist. Always plan first, present the proposal, and only apply after the user accepts. Use when the user wants to import a BOM into the PLM, sync parts from a KiCad export, or register manufacturers/MPNs.
 ---
 
 # part-import — PLM BOM → PLM (REST API only)
 
 Step 2 of the two-step workflow (master plan:
 `.agents/plans/pcb-bom-import-skill-plan.md`). Step 1 is the `kicad-export`
-skill, which produces `<stem>-bom.csv` + `<stem>-manifest.json` (with per-part
-datasheet/image files) under the PLM plugin's `build/kicad-export/` directory,
-named after the source schematic file. All import artifacts carry the same
-`<stem>`: `<stem>-import-plan.json`, `<stem>-source-bom.csv`,
+skill, which produces a single `<stem>-export.json` (full BOM rows with the
+per-row datasheet/image references) under the PLM plugin's
+`build/kicad-export/` directory, named after the source schematic file. All
+import artifacts carry the same `<stem>`: `<stem>-import-plan.json`,
+`<stem>-source-export.json` (or `-source-bom.csv` for a foreign CSV),
 `<stem>-import-result.json` under `build/part-import/`.
 
 The script is `part_import.py` next to this file. Python 3 standard library
@@ -53,15 +54,15 @@ dir.
    Omitted when there is exactly one export in `build/kicad-export/`; with
    several exports it is **required** (hard error with the candidate list —
    no guessing which BOM to import).
-   - Reads `<plm-plugin>/build/kicad-export/<stem>-bom.csv` (+
-     `<stem>-manifest.json`) and
-     probes the live PLM (`categories`, `companies`, `companytypes`,
+   - Reads `<plm-plugin>/build/kicad-export/<stem>-export.json` (assets
+     are embedded per row, resolved relative to the artifact directory)
+     and probes the live PLM (`categories`, `companies`, `companytypes`,
      `documentcategories`, `parts` incl. their MPN links).
    - Resolves each row: existing by MPN → `skip`; new → `create` with
      generated IPN (config `naming`: prefix, per-class templates,
      `normalization` map) or the IPN from the CSV for foreign BOMs.
    - Writes `<plm-plugin>/build/part-import/<stem>-import-plan.json` (plus a
-     copy of the source BOM as `<stem>-source-bom.csv` next to it) and prints
+     copy of the source as `<stem>-source-export.json` next to it) and prints
      a table: per line — action, IPN, MPN, category, manufacturer, assets;
      plus planned company/category creation.
    - Exit 1 if any row is flagged (e.g. IPN collision without MPN match).
@@ -86,7 +87,7 @@ dir.
 
 The mapping (canonical field = source column) is required when the header is
 not the canonical one; it can also live in the config as `column_mapping`.
-Without a manifest there are no assets — parts are imported without
+A foreign CSV carries no assets — parts are imported without
 datasheet/image. The import artifacts are named after the CSV file name
 (`foreign.csv` → `<stem>-import-plan.json` etc.), so a foreign BOM never
 clashes with a kicad-export artifact unless it shares the exact file name.

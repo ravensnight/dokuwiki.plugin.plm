@@ -2,10 +2,11 @@
 """part_import.py — canonical PLM BOM → PLM via REST API (skill: part-import).
 
 Step 2 of the two-step PLM PCB workflow (plan: .agents/plans/pcb-bom-import-skill-plan.md).
-Reads the canonical <stem>-bom.csv (plus the <stem>-manifest.json with
-datasheet/image asset paths) produced by the kicad-export skill, or a foreign
-BOM CSV with an explicit column mapping, and imports everything into the PLM
-exclusively through the REST API — no database or media-folder access anywhere.
+Reads the canonical <stem>-export.json (full BOM rows with the per-row
+datasheet/image asset references embedded) produced by the kicad-export skill,
+or a foreign BOM CSV with an explicit column mapping, and imports everything
+into the PLM exclusively through the REST API — no database or media-folder
+access anywhere.
 
 Two-phase, interactive by design:
   plan   → resolves every row (existence check MPN-first), builds the import
@@ -44,13 +45,14 @@ SUPPORTED_VERSIONS_NOTE = "KiCad 7/8"  # informational, handled by kicad-export
 # Build layout: all artifacts live in the PLM plugin's build/ dir (never in the
 # KiCad project dir) — same layout as the kicad-export skill (single-file skills,
 # so the constants are duplicated rather than shared). Exports are flat, named
-# after the source schematic: build/kicad-export/<stem>-bom.csv +
-# <stem>-manifest.json (shared, MPN-named datasheets/ and images/ sub-dirs).
-# Import artifacts are named after the same stem:
-# build/part-import/<stem>-import-plan.json / -source-bom.csv /
-# -import-result.json. Config: the global build/plm-config.json (wiki/PLM-related,
-# required) plus an optional per-project build/<projekt>/kicad-config.json
-# (KiCad-specific field mappings).
+# after the source schematic: build/kicad-export/<stem>-export.json (full BOM
+# rows + per-row datasheet/image references; shared, MPN-named datasheets/ and
+# images/ sub-dirs). Import artifacts are named after the same stem:
+# build/part-import/<stem>-import-plan.json / -source-export.json (or
+# -source-bom.csv for a foreign CSV source) / -import-result.json.
+# Config: the global build/plm-config.json (wiki/PLM-related, required) plus an
+# optional per-project build/<projekt>/kicad-config.json (KiCad-specific field
+# mappings).
 PLUGIN_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                           "..", "..", ".."))
 BUILD_DIR = os.path.join(PLUGIN_DIR, "build")
@@ -414,22 +416,39 @@ def read_bom(path, cfg):
         return rows, notes
 
 
-def load_manifest(path, base_dir):
-    """→ {csv_row: {datasheet: abs, image: abs}} (missing file paths kept,
-    apply/plan check existence)."""
-    if not path or not os.path.isfile(path):
-        return {}
+def read_export(path):
+    """Canonical <stem>-export.json (kicad-export) → (rows, notes).
+
+    Returns the same canonical row dicts as read_bom() (incl. `csv_row`,
+    here from the 1-based `row` field), with the embedded datasheet/image
+    references resolved to absolute paths relative to the artifact dir."""
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
-    assets = {}
-    for row in data.get("rows", []):
-        entry = {}
+    base_dir = os.path.dirname(path)
+    rows, notes = [], []
+    for raw in data.get("rows", []):
+        row = {
+            "csv_row": raw.get("row"),
+            "references": collapse(raw.get("references")),
+            "value": collapse(raw.get("value")),
+            "description": collapse(raw.get("description")),
+            "mpn": collapse(raw.get("mpn")),
+            "ipn": "",
+            "manufacturer": collapse(raw.get("manufacturer")),
+            "category": collapse(raw.get("category")),
+            "quantity": int(raw.get("quantity") or 1),
+            "dnp": bool(raw.get("dnp")),
+            "extra": raw.get("extra") or {},
+        }
+        if not row["value"] and not row["mpn"]:
+            notes.append(f"row {row['csv_row']}: no value/mpn — row skipped")
+            continue
         for kind in ("datasheet", "image"):
-            ref = row.get(kind)
+            ref = raw.get(kind)
             if isinstance(ref, dict) and ref.get("file"):
-                entry[kind] = os.path.join(base_dir, ref["file"])
-        assets[row.get("csv_row")] = entry
-    return assets
+                row[kind] = os.path.join(base_dir, ref["file"])
+        rows.append(row)
+    return rows, notes
 
 
 # ----------------------------------------------------------------------------
@@ -546,7 +565,7 @@ def generate_ipn(row, cfg):
 # plan command
 # ----------------------------------------------------------------------------
 
-def build_plan(project, cfg, api, rows, manifest, notes):
+def build_plan(project, cfg, api, rows, notes):
     idx = fetch_indexes(api)
     default_category = (cfg.get("default_category") or "").strip()
     if not default_category:
@@ -594,7 +613,9 @@ def build_plan(project, cfg, api, rows, manifest, notes):
             if hit is not None:
                 part_id, match = hit["id"], "ipn"
 
-        assets = manifest.get(row["csv_row"], {})
+        # assets are embedded in the row by read_export() (absolute paths);
+        # foreign-CSV rows carry no assets at all.
+        assets = {k: row[k] for k in ("datasheet", "image") if k in row}
         base = _row_base(row)
         if part_id is not None:
             plan_rows.append({
@@ -635,7 +656,7 @@ def build_plan(project, cfg, api, rows, manifest, notes):
         "generated": iso_now(),
         "project": project,
         "wiki_url": cfg["wiki_url"],
-        "bom_csv": None,  # set by cmd_plan once the source copy path is known
+        "bom": None,  # source copy path, set by cmd_plan once known
         "datasheet_category": datasheet_category,
         "company_type": cfg.get("company_type", "MAN"),
         "create_categories": to_create_cats,
@@ -723,39 +744,38 @@ def cmd_plan(args):
     if args.bom:
         bom = os.path.abspath(args.bom)
     else:
-        stem = resolve_source(args.source, EXPORT_DIR, "-bom.csv", "export")
-        bom = os.path.join(EXPORT_DIR, f"{stem}-bom.csv")
+        stem = resolve_source(args.source, EXPORT_DIR, "-export.json", "export")
+        bom = os.path.join(EXPORT_DIR, f"{stem}-export.json")
     if not os.path.isfile(bom):
         raise ContentError(f"BOM not found: {bom} (run kicad-export first)")
-    stem = _artifact_stem(os.path.basename(bom), "-bom.csv")
-    manifest_path = os.path.abspath(args.manifest or os.path.join(
-        EXPORT_DIR, f"{stem}-manifest.json"))
-    if args.manifest and not os.path.isfile(manifest_path):
-        raise ContentError(f"manifest not found: {manifest_path}")
-    assets_base = os.path.dirname(manifest_path) if os.path.isfile(manifest_path) \
-        else EXPORT_DIR
+    stem = _artifact_stem(os.path.basename(bom), "-export.json")
+    is_export = bom.endswith(".json")
 
-    rows, notes = read_bom(bom, cfg)
+    if is_export:
+        rows, notes = read_export(bom)
+    else:  # foreign BOM CSV (no embedded assets)
+        rows, notes = read_bom(bom, cfg)
     if not rows:
         raise ContentError(f"no usable rows in {bom}")
-    manifest = load_manifest(manifest_path, assets_base)
 
     api = make_api(cfg)  # raises EnvError on bad auth
     api.get("content/status")  # probe: fail closed before planning
 
-    plan, _ = build_plan(project, cfg, api, rows, manifest, notes)
+    plan, _ = build_plan(project, cfg, api, rows, notes)
     for n in notes:
         print(f"note: {n}")
 
     outdir = IMPORT_DIR
     os.makedirs(outdir, exist_ok=True)
-    # keep the source BOM next to the plan so the plan is self-contained
-    src_copy = os.path.join(outdir, f"{stem}-source-bom.csv")
-    with open(bom, "r", encoding="utf-8-sig", newline="") as f:
+    # keep the source next to the plan so the plan is self-contained
+    src_copy = os.path.join(outdir,
+                            f"{stem}-source-export.json" if is_export
+                            else f"{stem}-source-bom.csv")
+    with open(bom, "r", encoding="utf-8-sig") as f:
         src = f.read()
-    with open(src_copy, "w", encoding="utf-8", newline="") as f:
+    with open(src_copy, "w", encoding="utf-8") as f:
         f.write(src)
-    plan["bom_csv"] = src_copy
+    plan["bom"] = src_copy
     plan_path = os.path.join(outdir, f"{stem}-import-plan.json")
     with open(plan_path, "w", encoding="utf-8") as f:
         json.dump(plan, f, indent=2, ensure_ascii=False)
@@ -968,11 +988,9 @@ def main(argv=None):
 
     p_plan = sub.add_parser("plan", parents=[common],
                             help="build the import proposal (no writes)")
-    p_plan.add_argument("--bom", help="BOM CSV (default <plugin>/build/"
-                                      "kicad-export/<source>-bom.csv)")
-    p_plan.add_argument("--manifest",
-                        help="export manifest (default <plugin>/build/kicad-export/"
-                             "<source>-manifest.json)")
+    p_plan.add_argument("--bom", help="BOM file (default <plugin>/build/"
+                                      "kicad-export/<source>-export.json; a "
+                                       "foreign CSV works with --mapping)")
     p_plan.add_argument("--mapping",
                         help="foreign CSV column mapping: 'mpn=PartNumber,…'")
 
