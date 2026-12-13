@@ -3,10 +3,12 @@
 
 Step 1 of the two-step PLM PCB workflow (plan: .agents/plans/pcb-bom-import-skill-plan.md).
 Reads one or more KiCad schematic files, aggregates component instances into the
-canonical <plm-plugin>/build/kicad-export/bom.csv (flat — each run overwrites;
-the KiCad project dir itself is never written to), optionally fetches per-part datasheets
+canonical <plm-plugin>/build/kicad-export/<stem>-bom.csv (flat, named after the
+source schematic file — multiple schematics never overwrite each other; the
+KiCad project dir itself is never written to), optionally fetches per-part datasheets
 and images from distributors (Mouser, Farnell, Reichelt, Völkner — best effort, a
-provider failure never fails the export) and writes export-manifest.json.
+provider failure never fails the export) into shared, MPN-named datasheets/ and
+images/ sub-dirs and writes <stem>-manifest.json.
 
 Step 2 (the part-import skill) reads the CSV + manifest and imports everything into
 the PLM exclusively through the REST API.
@@ -47,22 +49,36 @@ CSV_COLUMNS = ["references", "value", "description", "mpn", "manufacturer",
 USER_AGENT = "plm-kicad-export/1.0 (Python stdlib urllib)"
 
 # Build layout: all artifacts live in the PLM plugin's build/ dir (never in the
-# KiCad project dir). <plugin>/build/kicad-export/ is flat (one export at a
-# time, overwritten); configs are per project: <plugin>/build/<projekt>/plm-config.json.
+# KiCad project dir). Exports are flat, named after the source schematic:
+# <plugin>/build/kicad-export/<stem>-bom.csv + <stem>-manifest.json, with shared
+# MPN-named datasheets/ and images/ sub-dirs. Config: the global <plugin>/build/
+# plm-config.json (wiki/PLM-related, required) plus an optional per-project
+# <plugin>/build/<projekt>/kicad-config.json (KiCad-specific field mappings).
 PLUGIN_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                           "..", "..", ".."))
 BUILD_DIR = os.path.join(PLUGIN_DIR, "build")
 EXPORT_DIR = os.path.join(BUILD_DIR, "kicad-export")
+CONFIG_PATH = os.path.join(BUILD_DIR, "plm-config.json")
+BUILD_SUBDIRS = ("kicad-export", "part-import")
+
+# Config split: wiki/PLM-related fields live in the global file, KiCad-specific
+# fields (field names, foreign-BOM column mapping) in the per-project file.
+GLOBAL_CONFIG_KEYS = ("wiki_url", "auth_file", "default_category",
+                      "datasheet_category", "company_type", "naming", "providers")
+KICAD_CONFIG_KEYS = ("field_mapping", "column_mapping")
 
 
-def project_config_path(project):
-    """<plugin>/build/<projektordner>/plm-config.json (one config per project)."""
+def project_kicad_config_path(project):
+    """<plugin>/build/<projektordner>/kicad-config.json (optional, per project)."""
     name = os.path.basename(os.path.abspath(project).rstrip(os.sep))
-    if name == "kicad-export":
+    if name in BUILD_SUBDIRS:
         raise EnvError(f"project dir name {name!r} collides with the build "
                        f"sub-dir {name!r}")
-    return os.path.join(BUILD_DIR, name, "plm-config.json")
+    return os.path.join(BUILD_DIR, name, "kicad-config.json")
 
+# Full default configuration (merge base). What actually gets written to disk:
+#   global file    build/plm-config.json           → GLOBAL_CONFIG_KEYS
+#   per-project    build/<projekt>/kicad-config.json → KICAD_CONFIG_KEYS
 DEFAULT_CONFIG = {
     "wiki_url": "",
     "auth_file": "~/.config/dokuwiki/plm/credentials",
@@ -197,15 +213,25 @@ def resolve_project(override=None, hint=None):
     return p
 
 
-def load_config(project, override=None):
-    path = os.path.abspath(override) if override else project_config_path(project)
+def load_config(project, override=None, kicad_override=None):
+    """Merge: defaults < global config (required) < per-project KiCad config
+    (optional, missing file → defaults)."""
+    path = os.path.abspath(override) if override else CONFIG_PATH
     if not os.path.isfile(path):
-        raise EnvError(f"no config at {path} — run first: "
-                       f"python3 kicad_export.py init --project {project}")
+        raise EnvError(f"no config at {path} — run first: python3 kicad_export.py init")
     with open(path, "r", encoding="utf-8") as f:
-        cfg = json.load(f)
-    if not isinstance(cfg, dict) or not cfg.get("wiki_url"):
+        gcfg = json.load(f)
+    if not isinstance(gcfg, dict) or not gcfg.get("wiki_url"):
         raise EnvError(f"config {path} is incomplete (wiki_url missing)")
+    cfg = {**copy.deepcopy(DEFAULT_CONFIG), **gcfg}
+    kpath = os.path.abspath(kicad_override) if kicad_override \
+        else project_kicad_config_path(project)
+    if os.path.isfile(kpath):
+        with open(kpath, "r", encoding="utf-8") as f:
+            kcfg = json.load(f)
+        if not isinstance(kcfg, dict):
+            raise EnvError(f"config {kpath} is not a JSON object")
+        cfg = {**cfg, **kcfg}
     return cfg
 
 
@@ -811,9 +837,7 @@ def _api_status(wiki_url, user, password):
 
 
 def cmd_init(args):
-    project = resolve_project(args.project)
-    cfg_path = os.path.abspath(args.config) if args.config else \
-        project_config_path(project)
+    cfg_path = os.path.abspath(args.config) if args.config else CONFIG_PATH
     if os.path.exists(cfg_path) and not args.force:
         print(f"config already exists: {cfg_path}")
         print("(use --force to re-run the wizard and overwrite it)")
@@ -903,11 +927,14 @@ def cmd_init(args):
     cfg["providers"]["urls"]["reichelt"] = reichelt_url
     cfg["providers"]["urls"]["voelkner"] = voelkner_url
 
+    gcfg = {k: cfg[k] for k in GLOBAL_CONFIG_KEYS}
     os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
     with open(cfg_path, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2, ensure_ascii=False)
+        json.dump(gcfg, f, indent=2, ensure_ascii=False)
         f.write("\n")
-    print(f"\nconfig written: {cfg_path}")
+    print(f"\nconfig written: {cfg_path} (global — all projects share it)")
+    print("KiCad-specific field mappings live in an optional per-project file: "
+          "build/<projekt>/kicad-config.json (field_mapping, column_mapping).")
     print("naming templates / normalization / provider order: edit the JSON by hand "
           "as needed (defaults are shown in the file).")
     print(f"next step: python3 kicad_export.py export <file.kicad_sch> …")
@@ -918,6 +945,14 @@ def cmd_init(args):
 # export command
 # ----------------------------------------------------------------------------
 
+def export_stem(files, project):
+    """Output stem: the single source file's name without .kicad_sch, or the
+    project dir name when multiple files are exported in one run."""
+    if len(files) == 1:
+        return os.path.splitext(os.path.basename(files[0]))[0]
+    return os.path.basename(os.path.abspath(project).rstrip(os.sep))
+
+
 def cmd_export(args):
     for f in args.files:
         if not f.endswith(".kicad_sch"):
@@ -927,7 +962,8 @@ def cmd_export(args):
             print(f"ERROR: file not found: {f}")
             return 2
     project = resolve_project(args.project, hint=args.files[0])
-    cfg = load_config(project, args.config)
+    cfg = load_config(project, args.config, args.kicad_config)
+    stem = export_stem(args.files, project)
     outdir = EXPORT_DIR
     os.makedirs(outdir, exist_ok=True)
 
@@ -961,7 +997,7 @@ def cmd_export(args):
         warnings.append(f"{n_nocat} row(s) have no category — set "
                         f"default_category in the config")
 
-    bom_path = os.path.join(outdir, "bom.csv")
+    bom_path = os.path.join(outdir, f"{stem}-bom.csv")
     write_bom_csv(bom_path, exported)
 
     manifest_rows = [{"csv_row": i, "mpn": r["mpn"], "value": r["value"],
@@ -983,7 +1019,7 @@ def cmd_export(args):
         "generated": iso_now(),
         "rows": manifest_rows,
     }
-    manifest_path = os.path.join(outdir, "export-manifest.json")
+    manifest_path = os.path.join(outdir, f"{stem}-manifest.json")
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2, ensure_ascii=False)
         f.write("\n")
@@ -1001,7 +1037,7 @@ def cmd_export(args):
         print("  notes:")
         for w in warnings:
             print(f"    - {w}")
-    print("next step: part-import skill → python3 part_import.py plan")
+    print(f"next step: part-import skill → python3 part_import.py plan --source {stem}")
     return 0
 
 
@@ -1014,11 +1050,10 @@ def main(argv=None):
         description="KiCad *.kicad_sch → canonical PLM BOM (see SKILL.md)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p_init = sub.add_parser("init", help="first-run wizard: create "
-                                         "<plugin>/build/<projekt>/plm-config.json")
-    p_init.add_argument("--project", help="PCB project dir (contains .kicad_pro)")
-    p_init.add_argument("--config", help="config path (default <plugin>/build/"
-                                         "<projekt>/plm-config.json)")
+    p_init = sub.add_parser("init", help="first-run wizard: create the global "
+                                          "<plugin>/build/plm-config.json")
+    p_init.add_argument("--config", help="global config path (default "
+                                          "<plugin>/build/plm-config.json)")
     p_init.add_argument("--force", action="store_true", help="overwrite existing config")
     p_init.add_argument("--wiki-url", help="wiki doku.php URL (skip prompt)")
     p_init.add_argument("--username", help="DokuWiki username (skip prompt)")
@@ -1032,10 +1067,14 @@ def main(argv=None):
     p_init.add_argument("--reichelt-url", help="Reichelt search URL template")
     p_init.add_argument("--voelkner-url", help="Völkner search URL template")
 
-    p_exp = sub.add_parser("export", help="parse + aggregate + fetch → bom.csv + manifest")
+    p_exp = sub.add_parser("export", help="parse + aggregate + fetch → <stem>-bom.csv + manifest")
     p_exp.add_argument("files", nargs="+", help="*.kicad_sch file(s)")
     p_exp.add_argument("--project", help="PCB project dir (default: walk up from input)")
-    p_exp.add_argument("--config", help="config path override")
+    p_exp.add_argument("--config",
+                       help="global config path override (default <plugin>/build/plm-config.json)")
+    p_exp.add_argument("--kicad-config",
+                       help="per-project KiCad config override (default <plugin>/build/"
+                            "<projekt>/kicad-config.json, optional)")
     p_exp.add_argument("--no-fetch", action="store_true",
                        help="skip the provider fetcher (no datasheets/images)")
 

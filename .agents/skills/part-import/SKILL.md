@@ -1,14 +1,17 @@
 ---
 name: part-import
-description: Step 2 of the PLM PCB workflow. Import a canonical PLM BOM (bom.csv from the kicad-export skill, or a foreign BOM CSV with a column mapping) into the PLM exclusively via the REST API: MPN-first existence check, generated IPNs, manufacturer company + MPN link, datasheet as document (category "Datasheet", auto-created) and image as revision logo. Always plan first, present the proposal, and only apply after the user accepts. Use when the user wants to import a BOM into the PLM, sync parts from a KiCad export, or register manufacturers/MPNs.
+description: Step 2 of the PLM PCB workflow. Import a canonical PLM BOM (<stem>-bom.csv from the kicad-export skill, or a foreign BOM CSV with a column mapping) into the PLM exclusively via the REST API: MPN-first existence check, generated IPNs, manufacturer company + MPN link, datasheet as document (category "Datasheet", auto-created) and image as revision logo. Import artifacts are named per source (<stem>-import-plan.json etc.); --source picks the source when several exports exist. Always plan first, present the proposal, and only apply after the user accepts. Use when the user wants to import a BOM into the PLM, sync parts from a KiCad export, or register manufacturers/MPNs.
 ---
 
 # part-import — PLM BOM → PLM (REST API only)
 
 Step 2 of the two-step workflow (master plan:
 `.agents/plans/pcb-bom-import-skill-plan.md`). Step 1 is the `kicad-export`
-skill, which produces `bom.csv` + `export-manifest.json` (with per-part
-datasheet/image files) under the PLM plugin's `build/kicad-export/` directory.
+skill, which produces `<stem>-bom.csv` + `<stem>-manifest.json` (with per-part
+datasheet/image files) under the PLM plugin's `build/kicad-export/` directory,
+named after the source schematic file. All import artifacts carry the same
+`<stem>`: `<stem>-import-plan.json`, `<stem>-source-bom.csv`,
+`<stem>-import-result.json` under `build/part-import/`.
 
 The script is `part_import.py` next to this file. Python 3 standard library
 only. **All PLM access goes through the REST API** (`doku.php?plm=/api/v1/…`)
@@ -21,7 +24,8 @@ dir.
 - **Plan first, always.** `plan` writes nothing to the PLM. Present the
   proposal to the user. **Only run `apply` after the user explicitly
   accepts** ("accept", "ja, importiere", …). If the user modifies rows,
-  edit `import-plan.json` (or the BOM and re-plan) and re-present.
+  edit the `<stem>-import-plan.json` (or the BOM and re-plan) and
+  re-present.
 - **Existence check is MPN-first.** KiCad files carry only the MPN; IPN /
   description matching is only a fallback for rows without an MPN.
 - **Fail closed.** Missing config, unreadable auth file, or HTTP 401/403
@@ -34,39 +38,47 @@ dir.
 
 ## Workflow
 
-1. **Preconditions:** `<plm-plugin>/build/<projekt>/plm-config.json` exists
-   (created by the kicad-export `init` wizard — it holds `wiki_url`,
-   `auth_file`,
-   `default_category`, `datasheet_category`, `company_type`, `column_mapping`,
-   `naming`). The auth file (two lines: username / password, chmod 600) is
-   readable.
+1. **Preconditions:** the global config
+   `<plm-plugin>/build/plm-config.json` exists (created by the kicad-export
+   `init` wizard — it holds `wiki_url`, `auth_file`, `default_category`,
+   `datasheet_category`, `company_type`, `naming`). The optional per-project
+   config `<plm-plugin>/build/<projekt>/kicad-config.json` adds
+   `field_mapping` / `column_mapping` when they deviate from the defaults.
+   The auth file (two lines: username / password, chmod 600) is readable.
 2. **Plan:**
    ```sh
-   python3 part_import.py plan
+   python3 part_import.py plan --source <stem>
    ```
-   - Reads `<plm-plugin>/build/kicad-export/bom.csv` (+
-     `export-manifest.json`) and
+   `<stem>` is the source key (schematic file name without `.kicad_sch`).
+   Omitted when there is exactly one export in `build/kicad-export/`; with
+   several exports it is **required** (hard error with the candidate list —
+   no guessing which BOM to import).
+   - Reads `<plm-plugin>/build/kicad-export/<stem>-bom.csv` (+
+     `<stem>-manifest.json`) and
      probes the live PLM (`categories`, `companies`, `companytypes`,
      `documentcategories`, `parts` incl. their MPN links).
    - Resolves each row: existing by MPN → `skip`; new → `create` with
      generated IPN (config `naming`: prefix, per-class templates,
      `normalization` map) or the IPN from the CSV for foreign BOMs.
-   - Writes `<plm-plugin>/build/part-import/import-plan.json` (plus a copy of
-     the source
-     BOM next to it) and prints a table: per line — action, IPN, MPN,
-     category, manufacturer, assets; plus planned company/category creation.
+   - Writes `<plm-plugin>/build/part-import/<stem>-import-plan.json` (plus a
+     copy of the source BOM as `<stem>-source-bom.csv` next to it) and prints
+     a table: per line — action, IPN, MPN, category, manufacturer, assets;
+     plus planned company/category creation.
    - Exit 1 if any row is flagged (e.g. IPN collision without MPN match).
 3. **Present** the proposal to the user. Wait for the decision.
 4. **Apply** (only after explicit acceptance):
    ```sh
-   python3 part_import.py apply
+   python3 part_import.py apply --source <stem>
    ```
-   Re-checks preconditions against the live PLM (IPN still free), then per
+   `<stem>` resolution as for `plan` (unique plan → default, several →
+   required). Re-checks preconditions against the live PLM (IPN still free),
+   then per
    row: create part (auto-revision "… / Rev. A"), resolve/create the
    manufacturer company (type from config, default `MAN`), link the MPN
    (globally unique in the PLM), upload the datasheet as a document into the
    (auto-created) "Datasheet" document category, upload the image as the
-   revision logo. Writes `<plm-plugin>/build/part-import/import-result.json`.
+   revision logo. Writes
+   `<plm-plugin>/build/part-import/<stem>-import-result.json`.
 
 ## Foreign BOM CSVs (no kicad-export)
 
@@ -75,7 +87,9 @@ dir.
 The mapping (canonical field = source column) is required when the header is
 not the canonical one; it can also live in the config as `column_mapping`.
 Without a manifest there are no assets — parts are imported without
-datasheet/image.
+datasheet/image. The import artifacts are named after the CSV file name
+(`foreign.csv` → `<stem>-import-plan.json` etc.), so a foreign BOM never
+clashes with a kicad-export artifact unless it shares the exact file name.
 
 ## API facts relied on (verified against the plugin source)
 

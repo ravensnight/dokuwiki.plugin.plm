@@ -2,14 +2,15 @@
 """part_import.py — canonical PLM BOM → PLM via REST API (skill: part-import).
 
 Step 2 of the two-step PLM PCB workflow (plan: .agents/plans/pcb-bom-import-skill-plan.md).
-Reads the canonical bom.csv (plus the export-manifest.json with datasheet/image
-asset paths) produced by the kicad-export skill, or a foreign BOM CSV with an
-explicit column mapping, and imports everything into the PLM exclusively
-through the REST API — no database or media-folder access anywhere.
+Reads the canonical <stem>-bom.csv (plus the <stem>-manifest.json with
+datasheet/image asset paths) produced by the kicad-export skill, or a foreign
+BOM CSV with an explicit column mapping, and imports everything into the PLM
+exclusively through the REST API — no database or media-folder access anywhere.
 
 Two-phase, interactive by design:
   plan   → resolves every row (existence check MPN-first), builds the import
-           proposal, writes <plugin>/build/part-import/import-plan.json. Nothing is
+           proposal, writes <plugin>/build/part-import/<stem>-import-plan.json.
+           Nothing is
            written to the PLM.
   apply  → executes an (optionally user-edited) plan. Refuses plans with
            errors, re-checks preconditions against the live PLM, and stops on
@@ -42,23 +43,35 @@ SUPPORTED_VERSIONS_NOTE = "KiCad 7/8"  # informational, handled by kicad-export
 
 # Build layout: all artifacts live in the PLM plugin's build/ dir (never in the
 # KiCad project dir) — same layout as the kicad-export skill (single-file skills,
-# so the constants are duplicated rather than shared).
+# so the constants are duplicated rather than shared). Exports are flat, named
+# after the source schematic: build/kicad-export/<stem>-bom.csv +
+# <stem>-manifest.json (shared, MPN-named datasheets/ and images/ sub-dirs).
+# Import artifacts are named after the same stem:
+# build/part-import/<stem>-import-plan.json / -source-bom.csv /
+# -import-result.json. Config: the global build/plm-config.json (wiki/PLM-related,
+# required) plus an optional per-project build/<projekt>/kicad-config.json
+# (KiCad-specific field mappings).
 PLUGIN_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                           "..", "..", ".."))
 BUILD_DIR = os.path.join(PLUGIN_DIR, "build")
 EXPORT_DIR = os.path.join(BUILD_DIR, "kicad-export")
 IMPORT_DIR = os.path.join(BUILD_DIR, "part-import")
+CONFIG_PATH = os.path.join(BUILD_DIR, "plm-config.json")
+BUILD_SUBDIRS = ("kicad-export", "part-import")
 
 
-def project_config_path(project):
-    """<plugin>/build/<projektordner>/plm-config.json (one config per project)."""
+def project_kicad_config_path(project):
+    """<plugin>/build/<projektordner>/kicad-config.json (optional, per project)."""
     name = os.path.basename(os.path.abspath(project).rstrip(os.sep))
-    if name in ("kicad-export", "part-import"):
+    if name in BUILD_SUBDIRS:
         raise EnvError(f"project dir name {name!r} collides with a build "
                        f"sub-dir {name!r}")
-    return os.path.join(BUILD_DIR, name, "plm-config.json")
+    return os.path.join(BUILD_DIR, name, "kicad-config.json")
 CSV_COLUMNS = ["references", "value", "description", "mpn", "manufacturer",
                "quantity", "dnp", "category", "extra"]
+# Merge base for load_config(); kicad-export's init writes only the
+# wiki/PLM-related subset to build/plm-config.json, field_mapping /
+# column_mapping live in the optional per-project kicad-config.json.
 DEFAULT_CONFIG = {
     "wiki_url": "",
     "auth_file": "~/.config/dokuwiki/plm/credentials",
@@ -204,12 +217,23 @@ class PlmApi:
 # Config / auth / project
 # ----------------------------------------------------------------------------
 
+def _is_project_dir(d):
+    """True if `d` holds a bare .kicad_pro or a named <project>.kicad_pro
+    (same detection as the kicad-export skill)."""
+    if not os.path.isdir(d):
+        return False
+    try:
+        return any(name.endswith(".kicad_pro") for name in os.listdir(d))
+    except OSError:
+        return False
+
+
 def find_project_dir(start):
     d = os.path.abspath(start)
     if os.path.isfile(d):
         d = os.path.dirname(d)
     while True:
-        if os.path.isfile(os.path.join(d, ".kicad_pro")):
+        if _is_project_dir(d):
             return d
         parent = os.path.dirname(d)
         if parent == d:
@@ -220,29 +244,66 @@ def find_project_dir(start):
 def resolve_project(override=None, hint=None):
     if override:
         d = os.path.abspath(override)
-        if os.path.isfile(os.path.join(d, ".kicad_pro")):
+        if _is_project_dir(d):
             return d
-        raise EnvError(f"--project {d} does not contain a .kicad_pro file")
+        raise EnvError(f"--project {d} is not a KiCad project directory "
+                       f"(no .kicad_pro or *.kicad_pro file)")
     start = hint or os.getcwd()
     p = find_project_dir(start)
     if p is None:
-        raise EnvError("no .kicad_pro found walking up from the hint — "
-                       "pass --project DIR")
+        raise EnvError("no KiCad project dir (.kicad_pro / *.kicad_pro) found "
+                       "walking up from the hint — pass --project DIR")
     return p
 
 
-def load_config(project, override=None):
-    path = os.path.abspath(override) if override else project_config_path(project)
+def load_config(project, override=None, kicad_override=None):
+    """Merge: defaults < global config (required) < per-project KiCad config
+    (optional, missing file → defaults)."""
+    path = os.path.abspath(override) if override else CONFIG_PATH
     if not os.path.isfile(path):
         raise EnvError(f"no config at {path} — run the kicad-export skill "
                        f"(`kicad_export.py init`) first")
     with open(path, "r", encoding="utf-8") as f:
-        cfg = json.load(f)
-    if not isinstance(cfg, dict) or not cfg.get("wiki_url"):
+        gcfg = json.load(f)
+    if not isinstance(gcfg, dict) or not gcfg.get("wiki_url"):
         raise EnvError(f"config {path} is incomplete (wiki_url missing)")
     merged = json.loads(json.dumps(DEFAULT_CONFIG))
-    merged.update(cfg)
+    merged.update(gcfg)
+    kpath = os.path.abspath(kicad_override) if kicad_override \
+        else project_kicad_config_path(project)
+    if os.path.isfile(kpath):
+        with open(kpath, "r", encoding="utf-8") as f:
+            kcfg = json.load(f)
+        if not isinstance(kcfg, dict):
+            raise EnvError(f"config {kpath} is not a JSON object")
+        merged.update(kcfg)
     return merged
+
+
+def _candidates(suffix, directory):
+    if not os.path.isdir(directory):
+        return []
+    return sorted(fn for fn in os.listdir(directory)
+                  if fn.endswith(suffix) and os.path.isfile(os.path.join(directory, fn)))
+
+
+def resolve_source(source, directory, suffix, what):
+    """Resolve the per-source stem. An explicit --source <stem> wins; otherwise
+    the artifacts matching <suffix> in <directory> must be unambiguous:
+    exactly one → that stem, none → 'run kicad-export first', several → hard
+    error with the candidate list (never guess which BOM to import)."""
+    if source:
+        return source
+    stems = [fn[:-len(suffix)] for fn in _candidates(suffix, directory)]
+    if not stems:
+        raise ContentError(f"no {what} found in {directory} — "
+                           f"run the kicad-export skill first")
+    if len(stems) > 1:
+        raise ContentError(
+            f"ambiguous — multiple {what} in {directory}: "
+            + ", ".join(f"--source {s}" for s in stems) + "\n"
+            f"Pick one explicitly (e.g. --source {stems[0]}).")
+    return stems[0]
 
 
 def load_credentials(cfg):
@@ -574,7 +635,7 @@ def build_plan(project, cfg, api, rows, manifest, notes):
         "generated": iso_now(),
         "project": project,
         "wiki_url": cfg["wiki_url"],
-        "bom_csv": os.path.join(IMPORT_DIR, "source-bom.csv"),
+        "bom_csv": None,  # set by cmd_plan once the source copy path is known
         "datasheet_category": datasheet_category,
         "company_type": cfg.get("company_type", "MAN"),
         "create_categories": to_create_cats,
@@ -604,7 +665,7 @@ def _row_base(row):
     }
 
 
-def print_plan(plan):
+def print_plan(plan, stem):
     s = plan["summary"]
     print(f"Import proposal — {plan['project']}")
     print(f"  rows: {s['total']} total | {s['create']} create | "
@@ -642,19 +703,33 @@ def print_plan(plan):
     print()
     print("Edit the plan file to modify rows (action → skip, ipn, category, …), "
           "then run:")
-    print("  python3 part_import.py apply")
+    print(f"  python3 part_import.py apply --source {stem}")
+
+
+def _artifact_stem(filename, suffix, fallback_suffix=".csv"):
+    """Stem of a named artifact: the filename without its recognized suffix."""
+    if filename.endswith(suffix):
+        return filename[:-len(suffix)]
+    if filename.endswith(fallback_suffix):
+        return filename[:-len(fallback_suffix)]
+    return os.path.splitext(filename)[0]
 
 
 def cmd_plan(args):
     project = resolve_project(args.project, hint=args.bom)
-    cfg = load_config(project, args.config)
+    cfg = load_config(project, args.config, args.kicad_config)
     if args.mapping:
         cfg["column_mapping"] = parse_mapping(args.mapping)
-    bom = os.path.abspath(args.bom or os.path.join(EXPORT_DIR, "bom.csv"))
+    if args.bom:
+        bom = os.path.abspath(args.bom)
+    else:
+        stem = resolve_source(args.source, EXPORT_DIR, "-bom.csv", "export")
+        bom = os.path.join(EXPORT_DIR, f"{stem}-bom.csv")
     if not os.path.isfile(bom):
         raise ContentError(f"BOM not found: {bom} (run kicad-export first)")
+    stem = _artifact_stem(os.path.basename(bom), "-bom.csv")
     manifest_path = os.path.abspath(args.manifest or os.path.join(
-        EXPORT_DIR, "export-manifest.json"))
+        EXPORT_DIR, f"{stem}-manifest.json"))
     if args.manifest and not os.path.isfile(manifest_path):
         raise ContentError(f"manifest not found: {manifest_path}")
     assets_base = os.path.dirname(manifest_path) if os.path.isfile(manifest_path) \
@@ -675,17 +750,18 @@ def cmd_plan(args):
     outdir = IMPORT_DIR
     os.makedirs(outdir, exist_ok=True)
     # keep the source BOM next to the plan so the plan is self-contained
-    src_copy = os.path.join(outdir, "source-bom.csv")
+    src_copy = os.path.join(outdir, f"{stem}-source-bom.csv")
     with open(bom, "r", encoding="utf-8-sig", newline="") as f:
         src = f.read()
     with open(src_copy, "w", encoding="utf-8", newline="") as f:
         f.write(src)
-    plan_path = os.path.join(outdir, "import-plan.json")
+    plan["bom_csv"] = src_copy
+    plan_path = os.path.join(outdir, f"{stem}-import-plan.json")
     with open(plan_path, "w", encoding="utf-8") as f:
         json.dump(plan, f, indent=2, ensure_ascii=False)
         f.write("\n")
 
-    print_plan(plan)
+    print_plan(plan, stem)
     print(f"\nplan written: {plan_path}")
     if plan["summary"]["errors"]:
         print("\nERROR: flagged rows above — fix the plan or the BOM, then "
@@ -815,11 +891,17 @@ def apply_plan(plan, cfg, api):
 
 def cmd_apply(args):
     project = resolve_project(args.project, hint=args.plan)
-    cfg = load_config(project, args.config)
-    plan_path = os.path.abspath(args.plan or os.path.join(
-        IMPORT_DIR, "import-plan.json"))
+    cfg = load_config(project, args.config, args.kicad_config)
+    if args.plan:
+        plan_path = os.path.abspath(args.plan)
+    else:
+        stem = resolve_source(args.source, IMPORT_DIR, "-import-plan.json",
+                              "import plan")
+        plan_path = os.path.join(IMPORT_DIR, f"{stem}-import-plan.json")
     if not os.path.isfile(plan_path):
         raise ContentError(f"plan not found: {plan_path} (run plan first)")
+    stem = _artifact_stem(os.path.basename(plan_path), "-import-plan.json",
+                          fallback_suffix=".json")
     with open(plan_path, "r", encoding="utf-8") as f:
         plan = json.load(f)
     flagged = [r for r in plan.get("rows", []) if r.get("error")]
@@ -842,7 +924,7 @@ def cmd_apply(args):
     }
     outdir = IMPORT_DIR
     os.makedirs(outdir, exist_ok=True)
-    result_path = os.path.join(outdir, "import-result.json")
+    result_path = os.path.join(outdir, f"{stem}-import-result.json")
     with open(result_path, "w", encoding="utf-8") as f:
         json.dump(result, f, indent=2, ensure_ascii=False)
         f.write("\n")
@@ -873,23 +955,32 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--project", help="PCB project dir (contains .kicad_pro)")
-    common.add_argument("--config", help="config path override")
+    common.add_argument("--project",
+                        help="PCB project dir (contains .kicad_pro / *.kicad_pro)")
+    common.add_argument("--config", help="global config path override "
+                                         "(default <plugin>/build/plm-config.json)")
+    common.add_argument("--kicad-config",
+                        help="per-project KiCad config override (default "
+                             "<plugin>/build/<projekt>/kicad-config.json, optional)")
+    common.add_argument("--source", help="source stem (e.g. the schematic file "
+                                         "name without .kicad_sch; default: the "
+                                         "only export/plan in the build dir)")
 
     p_plan = sub.add_parser("plan", parents=[common],
                             help="build the import proposal (no writes)")
-    p_plan.add_argument("--bom", help="BOM CSV (default "
-                                      "<plugin>/build/kicad-export/bom.csv)")
+    p_plan.add_argument("--bom", help="BOM CSV (default <plugin>/build/"
+                                      "kicad-export/<source>-bom.csv)")
     p_plan.add_argument("--manifest",
-                        help="export manifest (default next to the BOM)")
+                        help="export manifest (default <plugin>/build/kicad-export/"
+                             "<source>-manifest.json)")
     p_plan.add_argument("--mapping",
                         help="foreign CSV column mapping: 'mpn=PartNumber,…'")
 
     p_apply = sub.add_parser("apply", parents=[common],
                              help="execute the (possibly edited) plan")
     p_apply.add_argument("--plan",
-                         help="plan file (default "
-                                "<plugin>/build/part-import/import-plan.json)")
+                         help="plan file (default <plugin>/build/part-import/"
+                              "<source>-import-plan.json)")
 
     args = ap.parse_args(argv)
     try:
