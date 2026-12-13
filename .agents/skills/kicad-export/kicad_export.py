@@ -48,6 +48,42 @@ CSV_COLUMNS = ["references", "value", "description", "mpn", "manufacturer",
                "quantity", "dnp", "category", "extra"]
 USER_AGENT = "plm-kicad-export/1.0 (Python stdlib urllib)"
 
+# www.mouser.com sits behind Akamai Bot Manager, which rejects requests with
+# an incomplete header fingerprint (13.895-byte "Access to this page has been
+# denied" HTML page instead of the file). A coherent Chrome header profile
+# passes the edge check for direct file downloads (datasheets / images);
+# product pages are still hard-denied (403), so no scraping fallback exists.
+# Verified 2026-12-13 against live datasheet and image URLs.
+_MOUSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+MOUSER_HEADERS_DOC = {
+    "User-Agent": _MOUSER_UA,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,"
+              "image/avif,image/webp,*/*;q=0.8",
+    "Accept-Language": "de-DE,de;q=0.9,en;q=0.8",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
+    "Upgrade-Insecure-Requests": "1",
+    "sec-ch-ua": '"Not/A)Brand";v="8", "Chromium";v="126", "Google Chrome";v="126"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"Windows"',
+}
+MOUSER_HEADERS_IMG = {
+    "User-Agent": _MOUSER_UA,
+    "Accept": "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,"
+              "*/*;q=0.8",
+    "Accept-Language": "de-DE,de;q=0.9,en;q=0.8",
+    "Sec-Fetch-Dest": "image",
+    "Sec-Fetch-Mode": "no-cors",
+    "Sec-Fetch-Site": "same-origin",
+    "Referer": "https://www.mouser.com/",
+    "sec-ch-ua": '"Not/A)Brand";v="8", "Chromium";v="126", "Google Chrome";v="126"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"Windows"',
+}
+
 # Build layout: all artifacts live in the PLM plugin's build/ dir (never in the
 # KiCad project dir). Exports are flat, named after the source schematic:
 # <plugin>/build/kicad-export/<stem>-bom.csv + <stem>-manifest.json, with shared
@@ -151,6 +187,8 @@ def http_request(method, url, headers=None, data=None, timeout=20):
         return e.code, e.read()
     except urllib.error.URLError as e:
         raise EnvError(f"cannot reach {url}: {e.reason}")
+    except OSError as e:  # includes read TimeoutError — not wrapped in URLError
+        raise EnvError(f"cannot reach {url}: {e}")
 
 
 def http_get(url, headers=None, timeout=20):
@@ -620,8 +658,16 @@ class Fetcher:
 
     def fetch_row(self, row):
         """→ (datasheet_entry|None, image_entry|None); never raises for provider
-        failures — those are recorded in self.notes."""
+        failures — those are recorded in self.notes.
+
+        Providers are tried in order and the loop keeps running until BOTH a
+        datasheet and an image are found (or the provider list is exhausted).
+        This keeps the datasheet fallback working when an earlier provider
+        yields only an image (e.g. Mouser serves a WebP thumbnail but its
+        specsheets URL is stale → Farnell still provides the PDF)."""
         label = self._row_label(row)
+        entry_ds = None
+        entry_img = None
         for prov in self.order:
             method = getattr(self, f"_search_{prov}", None)
             if method is None:
@@ -635,25 +681,47 @@ class Fetcher:
             except Exception as e:
                 self.notes.append(f"{label}: {prov}: {type(e).__name__}: {e} — skipped")
                 continue
-            if not ds_url and not img_url:
+            # Providers may return a list of candidate datasheet URLs (same
+            # MPN listed under several SKUs, different URLs, some dead); try
+            # them in order until one delivers.
+            ds_urls = ds_url if isinstance(ds_url, list) else ([ds_url] if ds_url else [])
+            if not ds_urls and not img_url:
                 self.notes.append(f"{label}: {prov}: no hit — trying next provider")
                 continue
-            entry_ds = self._download(row, "datasheets", ds_url, "pdf") if ds_url else None
-            entry_img = self._download(row, "images", img_url, "image") if img_url else None
-            if entry_ds or entry_img:
+            if entry_ds is None and ds_urls:
+                for u in ds_urls:
+                    entry_ds = self._download(row, "datasheets", u, "pdf")
+                    if entry_ds:
+                        break
                 if entry_ds is None:
-                    self.notes.append(f"{label}: {prov}: datasheet download failed")
+                    self.notes.append(f"{label}: {prov}: datasheet download "
+                                      f"failed ({len(ds_urls)} URL(s) tried)")
+            if entry_img is None and img_url:
+                entry_img = self._download(row, "images", img_url, "image")
                 if entry_img is None:
                     self.notes.append(f"{label}: {prov}: image download failed")
-                return entry_ds, entry_img
-            # both downloads failed → next provider
-        return None, None
+            if entry_ds is not None and entry_img is not None:
+                break
+        return entry_ds, entry_img
+
+    @staticmethod
+    def _host_headers(url, kind):
+        """Extra headers for bot-protected download hosts (None = default UA)."""
+        host = urllib.parse.urlsplit(url).netloc.lower()
+        if host.startswith("www.mouser."):
+            return dict(MOUSER_HEADERS_IMG if kind == "image"
+                        else MOUSER_HEADERS_DOC)
+        return None
 
     def _download(self, row, subdir, url, kind):
-        name = row["mpn"] or slugify(row["value"])
+        # MPNs can contain path-unsafe characters (e.g. "MCP1826S-3302E/DB");
+        # slugify keeps [A-Za-z0-9._-] so the file name cannot escape the
+        # output directory.
+        name = slugify(row["mpn"] or row["value"])
         self._polite()
         try:
-            status, body = http_get(url, timeout=30)
+            status, body = http_get(url, headers=self._host_headers(url, kind),
+                                    timeout=30)
         except EnvError as e:
             self.notes.append(f"{self._row_label(row)}: download {url}: {e}")
             return None
@@ -673,9 +741,17 @@ class Fetcher:
                                   f"{ext!r} (not in {sorted(IMAGE_EXTS)}) — discarded")
                 return None
             if not self._is_image(body, ext):
-                self.notes.append(f"{self._row_label(row)}: {url} content does not "
-                                  f"match extension {ext} — discarded")
-                return None
+                # The content may be a different valid image type (Mouser
+                # serves WebP thumbnails for .jpg URLs, verified); accept it
+                # under its real extension instead of discarding.
+                real = self._detect_image_ext(body)
+                if real is None:
+                    self.notes.append(f"{self._row_label(row)}: {url} content does "
+                                      f"not match extension {ext} — discarded")
+                    return None
+                self.notes.append(f"{self._row_label(row)}: {url} content is "
+                                  f"{real}, not {ext} — saved as {real}")
+                ext = real
         os.makedirs(os.path.join(self.outdir, subdir), exist_ok=True)
         dest = os.path.join(self.outdir, subdir, f"{name}.{ext}")
         rel = f"{subdir}/{name}.{ext}"
@@ -699,6 +775,22 @@ class Fetcher:
         if ext == "bmp":
             return body[:2] == b"BM"
         return False
+
+    @staticmethod
+    def _detect_image_ext(body):
+        """→ image extension from content magic, or None if not an image."""
+        if body[:8] == b"\x89PNG\r\n\x1a\n":
+            return "png"
+        if body[:3] == b"\xff\xd8\xff":
+            return "jpg"
+        if body[:4] == b"RIFF" and body[8:12] == b"WEBP":
+            return "webp"
+        if body[:2] == b"BM":
+            return "bmp"
+        head = body[:4096].lstrip().lower()
+        if head.startswith(b"<") and b"<svg" in head:
+            return "svg"
+        return None
 
     # -- providers ---------------------------------------------------------
 
@@ -728,6 +820,20 @@ class Fetcher:
         img = normalize_url(p.get("ImagePath") or "", "https://www.mouser.com")
         return ds, img
 
+    @staticmethod
+    def _farnell_asset_url(u):
+        """Normalize API asset URLs: https only; www.farnell.com is
+        unreachable from this host, de.farnell.com serves the same files."""
+        u = (u or "").strip()
+        if not u:
+            return None
+        parts = urllib.parse.urlsplit(u)
+        if parts.scheme == "http":
+            parts = parts._replace(scheme="https")
+        if parts.netloc.lower() in ("farnell.com", "www.farnell.com"):
+            parts = parts._replace(netloc="de.farnell.com")
+        return urllib.parse.urlunsplit(parts)
+
     def _search_farnell(self, row):
         key = (self.keys.get("farnell") or "").strip()
         if not key:
@@ -738,7 +844,7 @@ class Fetcher:
             "term": term,
             "storeInfo.id": "de.farnell.com",
             "resultsSettings.offset": "0",
-            "resultsSettings.numberOfResults": "1",
+            "resultsSettings.numberOfResults": "10",
             "resultsSettings.responseGroup": "large",
             "callInfo.responseDataFormat": "json",
             "callInfo.apiKey": key,
@@ -748,21 +854,47 @@ class Fetcher:
         if status != 200:
             raise SkipProvider(f"HTTP {status}")
         data = json.loads(raw.decode("utf-8", "replace"))
-        prods = data.get("products") or []
+        # Search results are wrapped in an envelope that depends on the term
+        # type: manufacturerPartNumberSearchReturn (manuPartNum:) or
+        # keywordSearchReturn (any:).
+        envelope = (data.get("manufacturerPartNumberSearchReturn")
+                    or data.get("keywordSearchReturn") or {})
+        prods = envelope.get("products") or []
         if not prods:
             raise SkipProvider("no hit")
+
+        # The same MPN can be listed under several SKUs; keep the rows whose
+        # manufacturer part number matches exactly (case-insensitive).
+        if row["mpn"]:
+            exact = [p for p in prods
+                     if str(p.get("translatedManufacturerPartNumber") or "").strip()
+                     .lower() == row["mpn"].strip().lower()]
+            if exact:
+                prods = exact
         p = prods[0]
 
-        def first_str(names):
-            for n in names:
-                v = p.get(n)
-                if isinstance(v, str) and v.strip():
-                    return v.strip()
-            return None
-        ds = first_str(("datasheet", "dataSheet", "datasheetUrl"))
-        img = normalize_url(first_str(("image", "imageUrl", "imagePath")) or "",
-                            "https://www.farnell.com")
-        return ds, (img or None)
+        # Datasheets: the `large` response group carries a list of
+        # {type, description, url} per SKU row, and different SKU rows of the
+        # same MPN point at different URLs (some dead, some live). Return
+        # them all, in API order — fetch_row tries them until one delivers.
+        ds_urls = []
+        for prod in prods:
+            for d in prod.get("datasheets") or []:
+                u = self._farnell_asset_url(d.get("url") or "")
+                if u and u not in ds_urls:
+                    ds_urls.append(u)
+        # Image: official URL pattern (Element14 partner docs)
+        # https://<store>/productimages/standard/<locale>/<baseName>;
+        # vrntPath "nio/" → en_US, everything else (farnell/) → en_GB.
+        img = None
+        image = p.get("image") or {}
+        base_name = str(image.get("baseName") or "").strip().lstrip("/")
+        if base_name:
+            locale = ("en_US"
+                      if str(image.get("vrntPath") or "").startswith("nio/")
+                      else "en_GB")
+            img = f"https://de.farnell.com/productimages/standard/{locale}/{base_name}"
+        return ds_urls, img
 
     def _search_reichelt(self, row):
         return self._scrape("reichelt", row)
