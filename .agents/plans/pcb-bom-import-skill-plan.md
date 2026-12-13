@@ -1,10 +1,17 @@
 # PCB BOM → PLM part import — two skills (plan)
 
-> Status: **PROPOSED — not implemented. Awaiting user approval for implementation (Change
-> Management Protocol).**
+> Status: **`kicad-export`: implemented + tested** (iteration 2, MC1210F `pcb.rev2`
+> "main", 2026-12-13 — see `~/AI/plans/2026-12-13-kicad-export-rev2-test.md`).
+> **`part-import`: PROPOSED — not implemented, awaiting approval (Change Management
+> Protocol).**
+> 2026-12-13 (iteration 3): build artifacts moved from `<projekt>/build/` to the PLM
+> plugin's `build/` dir (flat `build/kicad-export/` + per-project
+> `build/<projekt>/plm-config.json`); the `description` CSV column now carries the
+> symbol's Description property (was: value copy).
 > Restructured 2026-12-13 (was: single skill with direct DB writes). All API facts below
-> verified against the working tree (plugin at `89a6cf4`) and the live instance
-> (DokuWiki 2026-07-14d "Mort", Apache2 + mod_php 8.5).
+> verified against the working tree (plugin at `89a6cf4`; BOM-link facts §4.3/§6.11
+> re-verified 2026-12-13 at `c02a7e4`) and the live instance (DokuWiki 2026-07-14d
+> "Mort", Apache2 + mod_php 8.5).
 >
 > This plan defines **two agent skills** under `<plm-plugin>/.agents/skills/`:
 > 1. **`kicad-export`** — read KiCad schematic(s) (`*.kicad_sch`, no other input) and produce
@@ -21,7 +28,8 @@
 ## 1. Goal & non-goals
 
 **Goal.** Give the agent a reusable, deterministic way to get PLM master data out of a PCB
-project in two steps, with intermediate files under the project's `build/` directory:
+project in two steps, with intermediate files under the **PLM plugin's `build/` directory**
+(never in the KiCad project dir itself):
 
 - **Step 1 — `kicad-export`:** `*.kicad_sch` → canonical `build/kicad-export/bom.csv` +
   per-part datasheets and images fetched from the part's distributors (Mouser, Farnell,
@@ -32,7 +40,8 @@ project in two steps, with intermediate files under the project's `build/` direc
   revision (document category "Datasheet", created automatically) and the image attached
   as the revision logo.
 
-Both skills share one project-local config (`build/plm-config.json`, created on first use)
+Both skills share one per-project config (`build/<projekt>/plm-config.json`, created on
+first use)
 and an auth file. The import presents its full **import proposal** before applying — the
 user can modify rows or say "accept" (analogous to a plan approval).
 
@@ -75,27 +84,30 @@ description: Import PCB parts (from a canonical bom.csv or a foreign BOM CSV wit
 
 ## 3. File layout & configuration
 
-### 3.1 Intermediate files (per project, not checked in)
+### 3.1 Intermediate files (in the PLM plugin, not checked in)
 
-The skills operate inside a **PCB project directory** (the directory containing the
-`.kicad_pro` file). Intermediate files live under `<projekt>/build/` and are **not** part
-of any git repository (the project's `.gitignore` should ignore `build/`; if it doesn't,
-the first run adds the entry when the project is a git repo):
+The skills read from a **PCB project directory** (the directory containing the
+`.kicad_pro` file) but write **all** intermediate files into the PLM plugin's `build/`
+dir (`<plm-plugin>/build/`, ignored via the plugin's `.gitignore`); the KiCad project
+dir itself is never written to. Export artifacts are **flat** (one export at a time,
+overwritten); configs are **per project** (`build/<projekt>/`):
 
 ```
-<projekt>/build/
-├── plm-config.json            # shared config (§3.2)
-├── kicad-export/
+<plm-plugin>/build/
+├── <projekt>/
+│   └── plm-config.json        # per-project config (§3.2)
+├── kicad-export/              # flat — each export run overwrites
 │   ├── bom.csv                # canonical BOM
 │   ├── export-manifest.json   # per-row assets: datasheet/image file + source URL
 │   ├── datasheets/            # <mpn>.pdf (or <slug>.pdf when no MPN)
 │   └── images/                # <mpn>.<ext>
 └── part-import/
     ├── import-plan.json       # the resolved, user-acceptance-ready plan (§6.8)
-    └── reports/               # human-readable reports (per run, timestamped)
+    ├── source-bom.csv         # copy of the imported BOM next to the plan
+    └── import-result.json     # apply report
 ```
 
-### 3.2 Shared config — `<projekt>/build/plm-config.json`
+### 3.2 Shared config — `<plm-plugin>/build/<projekt>/plm-config.json`
 
 The plugin is a **public GitHub repo**, so no instance-specific values ship with it;
 everything below is created/asked on **first use** (§3.4):
@@ -151,11 +163,12 @@ The wiki uses `authplain` (verified `conf/dokuwiki.php`). The scripts authentica
 **HTTP Basic Auth** (`Authorization: Basic <user:pass>`) on every request — this is
 supported natively by this DokuWiki version (§4.1), so no session cookies or form tokens
 are involved. The file path (not the credentials) lives in the config, so the config can
-safely sit inside the project's `build/` dir.
+safely sit inside the plugin's `build/` dir (git-ignored).
 
 ### 3.4 First-run wizard
 
-Neither script ships config. On first use (no `plm-config.json` in `<projekt>/build/`):
+Neither script ships config. On first use (no `plm-config.json` in
+`<plm-plugin>/build/<projekt>/`):
 
 1. Ask for `wiki_url`; verify reachability (`GET <wiki_url>?do=index` or a light API GET).
 2. Ask for username + password; write the auth file (chmod 600); verify login
@@ -221,8 +234,24 @@ Views (from `PlmMgrService::getSubService`): `parts`, `versions`, `products`, `v
 - **Part read shape** (`WebObjectsFactory::buildPartData`):
   `{id, ipn, description, categoryId, manufacturer:[{manufacturerId, mpn}]}`.
 - **Revision read shape** (`buildRevisionData`):
-  `{id, revisionTag, statusId, part_id, part_ipn, …}` → `GET content/versions` filtered
-  by `part_id` yields the auto-created revision's id (needed for the attachment routes).
+  `{id, revisionTag, statusId, part_id, part_ipn, …}`. `GET content/versions?partId=<id>`
+  is **server-side** filtered (`PlmMgrVersions::getData` → `forPartId`; the query
+  parameter is camelCase `partId` per `PlmMgrBase::partId` — `part_id` is only the
+  read-shape field). Yields the auto-created revision's id (needed for the attachment
+  routes and for BOM links).
+- **BOM link** (`PlmMgrBOM::update`, verified 2026-12-13):
+  `PUT content/bom/<childRevisionId>` with JSON `{parentId, quantity}` —
+  `ContentApi::handleUpdate` injects `id` (child revision pk) from the URL path;
+  `parentId` (parent **revision** pk) is required in the body. `quantity > 0` →
+  `PartItemRef::addChild`, which is an **upsert** (existing parent/child pair: quantity
+  updated; otherwise inserted) — idempotent by construction. `quantity ≤ 0` removes the
+  link. `variantIDs` is optional (omitted → no variant assignment). **Both ids are
+  revision pks (`plm_part_revision.id`), not part ids.** `POST content/parts` returns
+  only the part (`{id, ipn, description, categoryId, manufacturer}`) — the
+  auto-revision's id is **not** included, so the child revision is resolved via
+  `GET content/versions?partId=<partId>` (for a created part: the
+  `"<ipn> / Rev. A"` entry). Reading a parent's children:
+  `GET content/bom?parentId=<revisionId>`.
 - **Document upload** (`POST documents/<revisionId>`, role author): multipart field
   `file` + optional field `category` (category **name**, resolved server-side; unknown →
   default "Other"). Stored under the media base; bytes served only via the authed
@@ -272,7 +301,7 @@ Columns (header row, UTF-8, `csv` module):
 |---|---|---|
 | `references` | designators `R1, R2, …` (reporting only — PLM parts carry no designators) | yes |
 | `value` | raw symbol Value text | yes |
-| `description` | value, trimmed/whitespace-collapsed | yes |
+| `description` | the symbol's **Description** property, trimmed/whitespace-collapsed (first non-empty wins per group, a mismatch is a warning) — the part's textual description, not a copy of the value | yes |
 | `mpn` | from custom symbol field when present (§5.5), else empty | no |
 | `manufacturer` | from custom symbol field when present, else empty | no |
 | `quantity` | integer ≥ 1 (instances of the same part are aggregated) | yes |
@@ -348,7 +377,7 @@ referenced by path relative to `build/kicad-export/`.
 
 ### 6.1 Input
 
-- **Canonical:** `<projekt>/build/kicad-export/bom.csv` + `export-manifest.json` + the
+- **Canonical:** `<plm-plugin>/build/kicad-export/bom.csv` + `export-manifest.json` + the
   asset files (the normal path after step 1).
 - **Foreign BOM CSV** (JLC, Altium, …): any CSV, mapped via `column_mapping` in the
   config (`--mapping` CLI override). Must cover at least `description` (+ `references`
@@ -361,8 +390,13 @@ referenced by path relative to `build/kicad-export/`.
 
 ```
 part_import.py plan  [--bom FILE] [--manifest FILE] [--mapping FILE | --map "…"]
+                     [--parent-revision REV]
 part_import.py apply --plan FILE
 ```
+
+`--parent-revision REV` (optional, `plan` only): the **revision pk** of the
+parent part-revision this BOM is imported *into*; it is stored in the plan file and
+executed by `apply` as BOM links (§6.11). Without it the import creates parts only.
 
 ### 6.2 Login & connectivity
 
@@ -460,30 +494,53 @@ For every row carrying an `mpn`:
 1. Loads the matching index (§6.3), resolves every row (match / create / conflicts),
    generates IPNs (§6.4), plans categories/companies/links/attachments.
 2. Prints a human-readable report to stdout (format below) **and** writes the machine
-   form `<projekt>/build/part-import/import-plan.json` — every planned operation with
-   its payload, one entry per row:
+   form `<plm-plugin>/build/part-import/import-plan.json` — **one entry per BOM row**,
+   each carrying its `action` (`create` / `skip` / `skip-dnp`), plus the master data
+   to create:
 
 ```json
 {
-  "wiki": "…", "generated": "…",
-  "operations": [
-    { "op": "create_company",  "payload": { "name": "Yageo", "typeId": 1 } },
-    { "op": "create_category", "payload": { "name": "ELP" } },
-    { "op": "create_doc_category", "payload": { "name": "Datasheet" } },
-    { "op": "create_part", "row": 1,
-      "payload": { "ipn": "ELP-R10k-0.1W-0805", "categoryId": 1,
-                   "description": "100k 1/10W 0805" },
-      "then": [ { "op": "create_partmanu",
-                  "payload": { "mpn": "RC0805FR-0710KL", "manufacturer": "Yageo" } },
-                { "op": "upload_document", "file": "datasheets/…pdf",
-                  "category": "Datasheet" },
-                { "op": "upload_logo", "file": "images/….png" } ] }
+  "generated": "2026-12-13T10:00:00+00:00",
+  "project": "/path/to/projekt",
+  "wiki_url": "https://wiki.example.org/doku.php",
+  "bom_csv": "/path/to/plm-plugin/build/part-import/source-bom.csv",
+  "datasheet_category": "Datasheet",
+  "company_type": "MAN",
+  "parent_revision": null,
+  "create_categories": ["ELP"],
+  "create_companies": ["Yageo"],
+  "rows": [
+    { "csv_row": 2, "references": "R1, R2", "value": "100k 1/10W 0805", "quantity": 2,
+      "mpn": "RC0805FR-0710KL", "ipn": "ELP-R10k-0.1W-0805", "category": "Resistor",
+      "manufacturer": { "name": "Yageo", "company_id": 10, "exists": true },
+      "action": "create", "description": "100k 1/10W 0805",
+      "assets": { "datasheet": "build/kicad-export/datasheets/RC0805FR-0710KL.pdf",
+                  "image": "build/kicad-export/images/RC0805FR-0710KL.png" },
+      "assets_missing": [], "notes": [] },
+    { "csv_row": 4, "references": "C1, C2", "value": "100n", "quantity": 2,
+      "mpn": "GRM155R71C104KA88D", "ipn": null, "category": "Capacitor",
+      "manufacturer": "Murata", "action": "skip", "match": "mpn",
+      "existing_part_id": 7, "notes": ["part already exists (matched by mpn)"] },
+    { "csv_row": 6, "references": "C9", "value": "100n", "quantity": 1, "mpn": "…",
+      "ipn": null, "category": null, "manufacturer": null, "action": "skip-dnp",
+      "notes": ["all instances DNP"] },
+    { "csv_row": 8, "references": "R9", "value": "10k", "quantity": 1, "mpn": "",
+      "ipn": "ELP-R10k", "category": "Resistor", "manufacturer": null,
+      "action": "create", "error": true,
+      "notes": ["IPN 'ELP-R10k' already used by part 51 but no MPN match — row flagged as error"] }
   ],
-  "matched": [ { "row": 2, "partId": 7, "ipn": "…", "via": "mpn",
-                 "missing": [] } ],
-  "errors": []
+  "summary": { "total": 4, "create": 2, "skip_existing": 1, "skip_dnp": 1, "errors": 1 }
 }
 ```
+
+A `create` row's `manufacturer` is a resolved object (`exists` = company already
+present, `company_id` when it is); `skip` / `skip-dnp` rows keep the raw string.
+`assets` / `assets_missing` are the manifest files (datasheet PDF + logo image) that
+`apply` will attach to the new part's auto-revision. When `parent_revision` is set,
+every resolved row (create **and** matched, non-DNP) additionally carries the planned
+BOM link: `bom_child_revision` (the revision pk to link — default for matched parts:
+the latest revision; editable before acceptance) and `bom_quantity` (the row's
+`quantity`) (§6.11).
 
 3. **The agent then presents the proposal to the user — analogous to a plan:**
    the full report plus the per-row table (action, IPN, category, manufacturer+MPN,
@@ -491,8 +548,8 @@ For every row carrying an `mpn`:
    category, manufacturer, skip a row, add/remove an attachment — the agent edits
    `import-plan.json` accordingly and re-presents) or say **"accept"**.
 4. Only the **accepted** plan file is applied:
-   `apply --plan <projekt>/build/part-import/import-plan.json`. The script refuses to
-   apply a plan containing entries in `errors`, and re-verifies each payload's
+   `apply --plan <plm-plugin>/build/part-import/import-plan.json`. The script refuses to
+   apply a plan that has any row with `error: true`, and re-verifies each create row's
    preconditions (e.g. MPN still free) before issuing it; a precondition that no longer
    holds aborts with a clear message (the user re-runs `plan`).
 
@@ -543,10 +600,40 @@ RESULT: OK — plan written to build/part-import/import-plan.json
    On the first **unexpected** error (not a precondition re-check failure) the apply
    **stops**, reports exactly which operations completed, and tells the user to re-run
    `plan` (the completed operations are then matched/skipped, the rest re-planned).
-5. Final report: operations executed, skipped (already present), failed.
+5. BOM links (only when `parent_revision` is set in the plan): per row in CSV order,
+   `PUT content/bom/<bom_child_revision>` with `{parentId, bom_quantity}` (§6.11).
+   Upsert — safe to re-apply.
+6. Final report: operations executed, skipped (already present), failed.
 
 Exit codes: `0` = success/no-op, `1` = resolution failure or apply stopped,
 `2` = environment error (config, auth, wiki unreachable, missing type, …).
+
+### 6.11 BOM link — optional parent part-revision (requirement, 2026-12-13)
+
+A BOM is usually imported **into** an existing assembly (e.g. the main board). The
+caller may pass the parent part-revision once, globally, so the PLM link is created
+directly during import:
+
+- `plan --parent-revision <revisionId>` — the **revision pk** of the parent part
+  (`plm_part_revision.id`, e.g. the main board's `"<ipn> / Rev. A"`). Stored in
+  `import-plan.json` as `parent_revision`; the proposal header shows it with its
+  `revisionTag` (resolved via `GET content/versions/<id>` for display).
+- **Without the flag the import behaves exactly as before** (no BOM link).
+- **Every resolved row** (create **and** matched, non-DNP) gets a planned link with the
+  row's `quantity`. DNP rows never get one; `error: true` rows are refused by
+  `apply` anyway.
+- **Child revision:**
+  - created part → its auto-revision (`"<ipn> / Rev. A"` — unique, no choice).
+  - matched part → default **latest revision (highest pk)** of that part; the proposal
+    prints the chosen `revisionTag` per row, and `bom_child_revision` is editable in
+    the plan file before acceptance (a part may legitimately carry several revisions).
+- **Apply (last step, §6.10.5):** `PUT content/bom/<childRevisionId>` with
+  `{parentId, quantity}` — an **upsert** (`PartItemRef::addChild`, §4.3), so a re-run
+  after a partial failure converges. No remove/delete is ever issued — deleting BOM
+  links stays a manual PLM operation (out of scope).
+- **Ref-duplicate warnings: not implemented.** Reference duplicates within a row are
+  aggregated as before, silently (explicit user decision, 2026-12-13: "Refs dürfen
+  unberücksichtigt bleiben").
 
 ## 7. API call table (complete)
 
@@ -558,7 +645,7 @@ Exit codes: `0` = success/no-op, `1` = resolution failure or apply stopped,
 | index (plan) | `GET content/companytypes` | — |
 | index (plan) | `GET content/documentcategories` | — |
 | index (plan) | `GET content/status` | — (also the auth probe) |
-| apply | `GET content/versions` | — (client-filter by `part_id`) |
+| apply | `GET content/versions?partId=<partId>` | — (server-side filter; resolves the child revision for attachments + BOM links) |
 | company missing | `POST content/companies` | `{name, typeId, description?}` |
 | category missing | `POST content/categories` | `{name, description?}` |
 | doc category missing | `POST content/documentcategories` | `{name}` |
@@ -566,8 +653,10 @@ Exit codes: `0` = success/no-op, `1` = resolution failure or apply stopped,
 | MPN link | `POST content/partmanu` | `{partId, manufacturerId, mpn}` |
 | datasheet | `POST documents/<revisionId>` | multipart `file` + `category` (name) |
 | image | `POST logo/<revisionId>` | multipart `file` (image ext. only) |
+| BOM link (apply, `--parent-revision` set) | `PUT content/bom/<childRevisionId>` | `{parentId, quantity}` (upsert — §4.3/§6.11) |
 
-No `PUT`/`DELETE` is used by the happy path; matched parts are never modified.
+No `DELETE` is used anywhere; matched parts are never modified except for the
+optional BOM link.
 
 ## 8. Test plan (executed only after implementation approval)
 
@@ -584,6 +673,9 @@ No `PUT`/`DELETE` is used by the happy path; matched parts are never modified.
    - `apply` of the accepted plan: parts exist (verified via `GET content/parts`),
      manufacturer link present, datasheet + logo attached (verified via
      `GET documents/<rev>` / `GET logo/<rev>`).
+   - BOM link (§6.11): `plan --parent-revision <rev>` + apply →
+     `GET content/bom?parentId=<rev>` lists every created/matched child with the row
+     quantity; a re-`apply` is a no-op (upsert semantics).
    - Re-run `plan` after apply: all rows MATCHED (idempotency).
    - Negative fixtures: MPN without manufacturer (exit 1, nothing applied);
      ambiguous description (exit 1, candidates listed); 401 (exit 2, nothing sent

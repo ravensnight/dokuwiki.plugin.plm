@@ -1,0 +1,1059 @@
+#!/usr/bin/env python3
+"""kicad_export.py — KiCad *.kicad_sch → canonical PLM BOM (skill: kicad-export).
+
+Step 1 of the two-step PLM PCB workflow (plan: .agents/plans/pcb-bom-import-skill-plan.md).
+Reads one or more KiCad schematic files, aggregates component instances into the
+canonical <plm-plugin>/build/kicad-export/bom.csv (flat — each run overwrites;
+the KiCad project dir itself is never written to), optionally fetches per-part datasheets
+and images from distributors (Mouser, Farnell, Reichelt, Völkner — best effort, a
+provider failure never fails the export) and writes export-manifest.json.
+
+Step 2 (the part-import skill) reads the CSV + manifest and imports everything into
+the PLM exclusively through the REST API.
+
+Python 3 standard library only. Never touches the PLM database or the media folder.
+
+Exit codes:
+  0  success (per-row fetch warnings are OK)
+  1  parse/content error (bad s-expr, group collision, no instances, …)
+  2  environment error (config missing, wiki unreachable, auth failed, bad input)
+"""
+
+import argparse
+import copy
+import csv
+import getpass
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime
+
+# ----------------------------------------------------------------------------
+# Constants & defaults
+# ----------------------------------------------------------------------------
+
+SUPPORTED_VERSIONS = {20221018, 20240101, 20250114, 20260306}  # KiCad 7, 8, 9.0, 2026 dev
+STD_PROPS = {"reference", "value", "footprint", "dnp"}
+# MPN values that are placeholders, not part numbers (treated as missing).
+MPN_SENTINELS = {"dnp", "n/a", "na", "tbd", "none", "-"}
+IMAGE_EXTS = {"png", "jpg", "jpeg", "webp", "svg", "bmp"}
+CSV_COLUMNS = ["references", "value", "description", "mpn", "manufacturer",
+               "quantity", "dnp", "category", "extra"]
+USER_AGENT = "plm-kicad-export/1.0 (Python stdlib urllib)"
+
+# Build layout: all artifacts live in the PLM plugin's build/ dir (never in the
+# KiCad project dir). <plugin>/build/kicad-export/ is flat (one export at a
+# time, overwritten); configs are per project: <plugin>/build/<projekt>/plm-config.json.
+PLUGIN_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                          "..", "..", ".."))
+BUILD_DIR = os.path.join(PLUGIN_DIR, "build")
+EXPORT_DIR = os.path.join(BUILD_DIR, "kicad-export")
+
+
+def project_config_path(project):
+    """<plugin>/build/<projektordner>/plm-config.json (one config per project)."""
+    name = os.path.basename(os.path.abspath(project).rstrip(os.sep))
+    if name == "kicad-export":
+        raise EnvError(f"project dir name {name!r} collides with the build "
+                       f"sub-dir {name!r}")
+    return os.path.join(BUILD_DIR, name, "plm-config.json")
+
+DEFAULT_CONFIG = {
+    "wiki_url": "",
+    "auth_file": "~/.config/dokuwiki/plm/credentials",
+    "default_category": "",
+    "datasheet_category": "Datasheet",
+    "company_type": "MAN",
+    # KiCad symbol property name (casefolded) → canonical bom.csv field.
+    # Everything not mapped here lands verbatim in the free-form `extra` column.
+    "field_mapping": {"mpn": "mpn", "manufacturer": "manufacturer", "category": "category"},
+    # Canonical-field → CSV-column map, used by part-import for foreign BOM CSVs.
+    "column_mapping": {},
+    "naming": {
+        "prefix": "ELP-",
+        "templates": {
+            "resistor": "{prefix}R{value}-{power}-{size}",
+            "capacitor": "{prefix}C{value}-{size}",
+            "default": "{prefix}{value}",
+        },
+        "normalization": {},
+    },
+    "providers": {
+        "order": ["mouser", "farnell", "reichelt", "voelkner"],
+        "keys": {"mouser": "", "farnell": ""},
+        # No public API: config-based URL templates, best-effort page extraction.
+        "urls": {"reichelt": "", "voelkner": ""},
+        "delay": 1.0,
+    },
+}
+
+
+class ExportError(Exception):
+    """Parse/content error → exit 1."""
+
+
+class EnvError(Exception):
+    """Environment error (config/auth/wiki/input) → exit 2."""
+
+
+class SkipProvider(Exception):
+    """Provider unusable for this row (no key / no template / no hit)."""
+
+
+# ----------------------------------------------------------------------------
+# Small helpers
+# ----------------------------------------------------------------------------
+
+def collapse(text):
+    return re.sub(r"\s+", " ", text or "").strip()
+
+
+def slugify(text):
+    s = re.sub(r"[^A-Za-z0-9._-]+", "-", text or "").strip("-")
+    return s or "part"
+
+
+def iso_now():
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def http_request(method, url, headers=None, data=None, timeout=20):
+    """Returns (status, body_bytes). Network-level failures raise EnvError."""
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("User-Agent", USER_AGENT)
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+    except urllib.error.URLError as e:
+        raise EnvError(f"cannot reach {url}: {e.reason}")
+
+
+def http_get(url, headers=None, timeout=20):
+    return http_request("GET", url, headers=headers, timeout=timeout)
+
+
+def http_post_json(url, payload, timeout=20):
+    data = json.dumps(payload).encode("utf-8")
+    return http_request("POST", url, headers={"Content-Type": "application/json"},
+                        data=data, timeout=timeout)
+
+
+def normalize_url(url, base):
+    u = (url or "").strip()
+    if not u:
+        return None
+    if u.startswith("http://") or u.startswith("https://"):
+        return u
+    if u.startswith("/"):
+        return base.rstrip("/") + u
+    return base.rstrip("/") + "/" + u
+
+
+def _is_project_dir(d):
+    """True if `d` holds a bare .kicad_pro or a named <project>.kicad_pro."""
+    if not os.path.isdir(d):
+        return False
+    try:
+        return any(name.endswith(".kicad_pro") for name in os.listdir(d))
+    except OSError:
+        return False
+
+
+def find_project_dir(start):
+    """Walk up from `start` until a KiCad project directory is found."""
+    d = os.path.abspath(start)
+    if os.path.isfile(d):
+        d = os.path.dirname(d)
+    while True:
+        if _is_project_dir(d):
+            return d
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+
+
+def resolve_project(override=None, hint=None):
+    if override:
+        d = os.path.abspath(override)
+        if _is_project_dir(d):
+            return d
+        raise EnvError(f"--project {d} is not a KiCad project directory "
+                       f"(no .kicad_pro or *.kicad_pro file)")
+    start = hint or os.getcwd()
+    p = find_project_dir(start)
+    if p is None:
+        raise EnvError("no KiCad project dir (.kicad_pro / *.kicad_pro) found "
+                       "walking up from the input — pass --project DIR")
+    return p
+
+
+def load_config(project, override=None):
+    path = os.path.abspath(override) if override else project_config_path(project)
+    if not os.path.isfile(path):
+        raise EnvError(f"no config at {path} — run first: "
+                       f"python3 kicad_export.py init --project {project}")
+    with open(path, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    if not isinstance(cfg, dict) or not cfg.get("wiki_url"):
+        raise EnvError(f"config {path} is incomplete (wiki_url missing)")
+    return cfg
+
+
+# ----------------------------------------------------------------------------
+# Strict S-expression parser
+# ----------------------------------------------------------------------------
+
+class _Tokenizer:
+    def __init__(self, text):
+        self.text = text
+        self.pos = 0
+        self.n = len(text)
+
+    def error(self, msg):
+        line = self.text.count("\n", 0, self.pos) + 1
+        raise ExportError(f"s-expr parse error at line {line}: {msg}")
+
+    def tokens(self):
+        text, n = self.text, self.n
+        while self.pos < n:
+            c = text[self.pos]
+            if c in " \t\r\n":
+                self.pos += 1
+            elif c == ";":  # comment to end of line
+                while self.pos < n and text[self.pos] != "\n":
+                    self.pos += 1
+            elif c == "(":
+                self.pos += 1
+                yield "("
+            elif c == ")":
+                self.pos += 1
+                yield ")"
+            elif c == '"':
+                self.pos += 1
+                buf = []
+                closed = False
+                while self.pos < n:
+                    ch = text[self.pos]
+                    if ch == "\\":
+                        if self.pos + 1 >= n:
+                            self.error("dangling backslash in quoted string")
+                        esc = text[self.pos + 1]
+                        buf.append({"n": "\n", "t": "\t", "r": "\r",
+                                    '"': '"', "\\": "\\"}.get(esc, esc))
+                        self.pos += 2
+                    elif ch == '"':
+                        self.pos += 1
+                        closed = True
+                        break
+                    else:
+                        buf.append(ch)
+                        self.pos += 1
+                if not closed:
+                    self.error("unterminated quoted string")
+                s = "".join(buf)
+                # KiCad escapes XML-style inside quoted strings (not backslash)
+                for ent, ch in (("&quot;", '"'), ("&lt;", "<"), ("&gt;", ">"),
+                                ("&amp;", "&")):
+                    s = s.replace(ent, ch)
+                yield s
+            else:
+                buf = []
+                while self.pos < n and text[self.pos] not in " \t\r\n()\";":
+                    buf.append(text[self.pos])
+                    self.pos += 1
+                if not buf:
+                    self.error(f"unexpected character {c!r}")
+                yield "".join(buf)
+
+
+def s_expr_parse(text):
+    """Parse s-expr text → nested list tree (atoms are str)."""
+    toks = list(_Tokenizer(text).tokens())
+    pos = [0]
+
+    def value():
+        if pos[0] >= len(toks):
+            raise ExportError("unexpected end of file inside expression")
+        t = toks[pos[0]]
+        pos[0] += 1
+        if t == "(":
+            items = []
+            while True:
+                if pos[0] >= len(toks):
+                    raise ExportError("unterminated expression (missing ')')")
+                if toks[pos[0]] == ")":
+                    pos[0] += 1
+                    return items
+                items.append(value())
+        if t == ")":
+            raise ExportError("unexpected ')'")
+        return t
+
+    root = []
+    while pos[0] < len(toks):
+        root.append(value())
+    return root
+
+
+# ----------------------------------------------------------------------------
+# Schematic parsing
+# ----------------------------------------------------------------------------
+
+# KiCad ≥ 6 embeds the complete definition of every symbol used in the
+# schematic itself (the (lib_symbols …) section). Instance nodes carry only
+# overrides: the reference designator lives in the nested (instances …)
+# block, and Value / Datasheet / custom fields come from the embedded
+# library definition unless overridden on the instance.
+
+
+def _attr(node, name):
+    """Top-level attribute of a node: (node (name value …)) → value or None."""
+    for item in node:
+        if isinstance(item, list) and item and item[0] == name:
+            return item[1] if len(item) > 1 else ""
+    return None
+
+
+def _first_string(node):
+    """First direct string *child* (the lib_id of a symbol definition), else None.
+    Skips node[0] — the head itself is also a string and must not count."""
+    for item in node[1:]:
+        if isinstance(item, str):
+            return item
+    return None
+
+
+def _properties(node):
+    """All direct (property "Name" "Value" …) / (custom_property …) children
+    → {name: value} (first occurrence wins)."""
+    props = {}
+    for item in node:
+        if isinstance(item, list) and item and \
+                item[0] in ("property", "custom_property") and len(item) >= 3:
+            name, val = item[1], item[2]
+            if name not in props:
+                props[name] = val
+    return props
+
+
+def _collect_refs(node):
+    """Depth-first: all (reference "R1") values anywhere below node, in order.
+
+    One symbol instance node may carry several (project …) entries (hierarchical
+    designs) — each contributes its own reference."""
+    out = []
+
+    def walk(n):
+        for it in n:
+            if isinstance(it, list):
+                if it and it[0] == "reference" and len(it) >= 2:
+                    out.append(it[1])
+                else:
+                    walk(it)
+
+    walk(node)
+    return out
+
+
+def parse_schematic(path):
+    """→ (version, instances, warnings).
+
+    instance = {ref, value, description, dnp, props} where props is the
+    merged property set: embedded library definition + instance overrides."""
+    with open(path, "r", encoding="utf-8-sig") as f:
+        text = f.read()
+    root = s_expr_parse(text)
+    sch = None
+    for item in root:
+        if isinstance(item, list) and item and item[0] == "kicad_sch":
+            sch = item
+            break
+    if sch is None:
+        raise ExportError(f"{path}: no (kicad_sch …) root node")
+    ver = _attr(sch, "version")
+    if ver is None:
+        raise ExportError(f"{path}: missing (version …) header")
+    try:
+        version = int(ver)
+    except ValueError:
+        raise ExportError(f"{path}: invalid version {ver!r}")
+
+    warnings = []
+    if version not in SUPPORTED_VERSIONS:
+        warnings.append(f"{path}: schematic version {version} is not in the "
+                        f"known set {sorted(SUPPORTED_VERSIONS)} — parsing "
+                        f"anyway (best effort)")
+
+    # embedded library definitions
+    lib_props = {}
+    for item in sch:
+        if isinstance(item, list) and item and item[0] == "lib_symbols":
+            for sym in item[1:]:
+                if not (isinstance(sym, list) and sym and sym[0] == "symbol"):
+                    continue
+                lib_id = _first_string(sym) or _attr(sym, "lib_id") or ""
+                if lib_id and lib_id not in lib_props:
+                    lib_props[lib_id] = _properties(sym)
+            break
+
+    instances = []
+    power_refs = []
+    for item in sch:  # only direct children: nested (symbol …) are shape/pins
+        if not (isinstance(item, list) and item and item[0] == "symbol"):
+            continue
+        lib_id = _first_string(item) or _attr(item, "lib_id") or ""
+        base = dict(lib_props.get(lib_id, {}))
+        if lib_id and lib_id not in lib_props:
+            warnings.append(f"{path}: {lib_id or '?'} not found in the embedded "
+                            f"lib_symbols — instance overrides only")
+        base.update(_properties(item))  # instance overrides win
+
+        refs = []
+        for sub in item:
+            if isinstance(sub, list) and sub and sub[0] == "instances":
+                refs = _collect_refs(sub)
+                break
+        if not refs:
+            warnings.append(f"{path}: symbol {lib_id or '?'} without reference "
+                            f"skipped")
+            continue
+        value = (base.get("Value") or "").strip()
+        description = (base.get("Description") or "").strip()
+        dnp = _attr(item, "dnp") == "yes" or \
+            (base.get("DNP", "") or "").strip().casefold() in ("yes", "true", "1")
+        if _attr(item, "in_bom") == "no":
+            warnings.append(f"{path}: {', '.join(refs)} has (in_bom no) — "
+                            f"excluded from BOM")
+            continue
+        for ref in refs:
+            ref = (ref or "").strip()
+            if not ref:
+                continue
+            if ref.startswith("#"):
+                # KiCad-generated power symbol (e.g. #PWR01) — never a part.
+                power_refs.append(ref)
+                continue
+            instances.append({"ref": ref, "value": value,
+                              "description": description, "dnp": dnp,
+                              "props": dict(base)})
+    if power_refs:
+        warnings.append(f"{path}: excluded {len(power_refs)} power symbol(s) "
+                        f"(#refs) from the BOM")
+    return version, instances, warnings
+
+
+# ----------------------------------------------------------------------------
+# Aggregation
+# ----------------------------------------------------------------------------
+
+def aggregate(instances, field_mapping):
+    """Group instances → canonical rows.
+
+    → (rows, errors, warnings). Grouping key: casefolded MPN when present, else
+    casefolded value. MPN placeholder values (DNP, N/A, …) are treated as
+    missing. A value-text mismatch inside the same group is notation drift —
+    a warning (first value wins), not an error. The `description` column
+    carries the symbol's Description property (first non-empty wins, mismatch
+    → warning); empty when no instance in the group has one.
+    """
+    fm = {str(k).casefold(): v for k, v in (field_mapping or {}).items()}
+    groups = {}
+    errors = []
+    warnings = []
+    sentinel = {}
+
+    for inst in instances:
+        mpn = manufacturer = category = ""
+        extra = {}
+        for name, val in inst["props"].items():
+            if val is None or val == "":
+                continue
+            target = fm.get(name.casefold())
+            if target == "mpn":
+                mpn = val.strip()
+                if mpn.casefold() in MPN_SENTINELS:
+                    sentinel.setdefault(val, []).append(inst["ref"])
+                    mpn = ""
+            elif target == "manufacturer":
+                manufacturer = val.strip()
+            elif target == "category":
+                category = val.strip()
+            else:
+                extra[name] = val
+        key = ("m", mpn.casefold()) if mpn else ("v", inst["value"].casefold())
+        g = groups.get(key)
+        if g is None:
+            groups[key] = g = {
+                "value": inst["value"], "description": inst["description"],
+                "mpn": mpn, "manufacturer": manufacturer,
+                "category": category, "refs": [], "qty": 0,
+                "dnp_count": 0, "extra": dict(extra),
+            }
+        else:
+            if g["value"].casefold() != inst["value"].casefold():
+                warnings.append(
+                    f"{inst['ref']}: value {inst['value']!r} differs from "
+                    f"{g['value']!r} in the same group (MPN {g['mpn'] or '—'}) — "
+                    f"keeping {g['value']!r}")
+            if not g["description"] and inst["description"]:
+                g["description"] = inst["description"]
+            elif g["description"] and inst["description"] and \
+                    g["description"].casefold() != inst["description"].casefold():
+                warnings.append(
+                    f"{inst['ref']}: description {inst['description']!r} differs "
+                    f"from {g['description']!r} in the same group (MPN "
+                    f"{g['mpn'] or '—'}) — keeping {g['description']!r}")
+            for field in ("manufacturer", "category"):
+                if not g[field] and locals()[field]:
+                    g[field] = locals()[field]
+                elif g[field] and locals()[field] and \
+                     g[field].casefold() != locals()[field].casefold():
+                    warnings.append(f"{inst['ref']}: {field} {locals()[field]!r} "
+                                    f"differs from {g[field]!r} in the same group — "
+                                    f"keeping {g[field]!r}")
+            for name, val in extra.items():
+                if name not in g["extra"]:
+                    g["extra"][name] = val
+        g["refs"].append(inst["ref"])
+        g["qty"] += 1
+        if inst["dnp"]:
+            g["dnp_count"] += 1
+
+    for val, refs in sorted(sentinel.items()):
+        warnings.append(f"{', '.join(refs)}: MPN {val!r} is a placeholder — "
+                        f"treated as missing (grouped by value)")
+
+    rows = []
+    for g in groups.values():
+        if g["dnp_count"] == g["qty"]:
+            dnp = "Y"
+        elif g["dnp_count"] > 0:
+            dnp = "N"
+            warnings.append(f"{', '.join(g['refs'][:5])}: {g['dnp_count']} of "
+                            f"{g['qty']} instances are DNP — exported as in-use")
+        else:
+            dnp = "N"
+        rows.append({
+            "references": ", ".join(g["refs"]),
+            "value": g["value"],
+            "description": collapse(g["description"]),
+            "mpn": g["mpn"],
+            "manufacturer": g["manufacturer"],
+            "quantity": g["qty"],
+            "dnp": dnp,
+            "category": g["category"],
+            "extra": g["extra"],
+        })
+    return rows, errors, warnings
+
+
+def write_bom_csv(path, rows):
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(CSV_COLUMNS)
+        for r in rows:
+            w.writerow([r[c] for c in CSV_COLUMNS[:8]] +
+                       [json.dumps(r["extra"], ensure_ascii=False) if r["extra"] else ""])
+
+
+# ----------------------------------------------------------------------------
+# Provider fetcher (datasheet + image per row, best effort)
+# ----------------------------------------------------------------------------
+
+class Fetcher:
+    def __init__(self, cfg, outdir):
+        prov = cfg.get("providers", {}) or {}
+        self.order = list(prov.get("order", DEFAULT_CONFIG["providers"]["order"]))
+        self.keys = prov.get("keys", {}) or {}
+        self.url_templates = prov.get("urls", {}) or {}
+        self.delay = float(prov.get("delay", 1.0))
+        self.outdir = outdir
+        self.notes = []
+        self._reqs = 0
+
+    # -- plumbing ----------------------------------------------------------
+
+    def _polite(self):
+        if self._reqs:
+            time.sleep(self.delay)
+        self._reqs += 1
+
+    def _row_label(self, row):
+        return row["mpn"] or row["description"][:24] \
+            or row["value"][:24] or row["references"][:24]
+
+    def fetch_row(self, row):
+        """→ (datasheet_entry|None, image_entry|None); never raises for provider
+        failures — those are recorded in self.notes."""
+        label = self._row_label(row)
+        for prov in self.order:
+            method = getattr(self, f"_search_{prov}", None)
+            if method is None:
+                self.notes.append(f"{label}: provider {prov!r} not implemented — skipped")
+                continue
+            try:
+                ds_url, img_url = method(row)
+            except SkipProvider as e:
+                self.notes.append(f"{label}: {prov}: {e}")
+                continue
+            except Exception as e:
+                self.notes.append(f"{label}: {prov}: {type(e).__name__}: {e} — skipped")
+                continue
+            if not ds_url and not img_url:
+                self.notes.append(f"{label}: {prov}: no hit — trying next provider")
+                continue
+            entry_ds = self._download(row, "datasheets", ds_url, "pdf") if ds_url else None
+            entry_img = self._download(row, "images", img_url, "image") if img_url else None
+            if entry_ds or entry_img:
+                if entry_ds is None:
+                    self.notes.append(f"{label}: {prov}: datasheet download failed")
+                if entry_img is None:
+                    self.notes.append(f"{label}: {prov}: image download failed")
+                return entry_ds, entry_img
+            # both downloads failed → next provider
+        return None, None
+
+    def _download(self, row, subdir, url, kind):
+        name = row["mpn"] or slugify(row["value"])
+        self._polite()
+        try:
+            status, body = http_get(url, timeout=30)
+        except EnvError as e:
+            self.notes.append(f"{self._row_label(row)}: download {url}: {e}")
+            return None
+        if status != 200 or not body:
+            self.notes.append(f"{self._row_label(row)}: download {url}: HTTP {status}")
+            return None
+        if kind == "pdf":
+            if body[:5] != b"%PDF-":
+                self.notes.append(f"{self._row_label(row)}: {url} is not a PDF — discarded")
+                return None
+            ext = "pdf"
+        else:
+            path = urllib.parse.urlsplit(url).path
+            ext = os.path.splitext(path)[1].lstrip(".").lower()
+            if ext not in IMAGE_EXTS:
+                self.notes.append(f"{self._row_label(row)}: {url} has extension "
+                                  f"{ext!r} (not in {sorted(IMAGE_EXTS)}) — discarded")
+                return None
+            if not self._is_image(body, ext):
+                self.notes.append(f"{self._row_label(row)}: {url} content does not "
+                                  f"match extension {ext} — discarded")
+                return None
+        os.makedirs(os.path.join(self.outdir, subdir), exist_ok=True)
+        dest = os.path.join(self.outdir, subdir, f"{name}.{ext}")
+        rel = f"{subdir}/{name}.{ext}"
+        if os.path.isfile(dest) and os.path.getsize(dest) > 0:
+            return {"url": url, "file": rel, "cached": True}
+        with open(dest, "wb") as f:
+            f.write(body)
+        return {"url": url, "file": rel}
+
+    @staticmethod
+    def _is_image(body, ext):
+        if ext == "png":
+            return body[:8] == b"\x89PNG\r\n\x1a\n"
+        if ext in ("jpg", "jpeg"):
+            return body[:3] == b"\xff\xd8\xff"
+        if ext == "webp":
+            return body[:4] == b"RIFF" and body[8:12] == b"WEBP"
+        if ext == "svg":
+            head = body[:4096].lstrip().lower()
+            return head.startswith(b"<") and b"<svg" in head
+        if ext == "bmp":
+            return body[:2] == b"BM"
+        return False
+
+    # -- providers ---------------------------------------------------------
+
+    def _search_mouser(self, row):
+        key = (self.keys.get("mouser") or "").strip()
+        if not key:
+            raise SkipProvider("no API key configured (providers.keys.mouser)")
+        self._polite()
+        if row["mpn"]:
+            url = "https://api.mouser.com/api/v1/search/partnumber?apiKey=" + \
+                urllib.parse.quote(key)
+            payload = {"SearchByPartRequest":
+                       {"mouserPartNumber": row["mpn"], "partSearchOptions": "Exact"}}
+        else:
+            url = "https://api.mouser.com/api/v1/search/keyword?apiKey=" + \
+                urllib.parse.quote(key)
+            payload = {"SearchByKeywordRequest": {"keywords": row["value"]}}
+        status, raw = http_post_json(url, payload, timeout=30)
+        if status != 200:
+            raise SkipProvider(f"HTTP {status}")
+        data = json.loads(raw.decode("utf-8", "replace"))
+        parts = (data.get("SearchResults") or {}).get("Parts") or []
+        if not parts:
+            raise SkipProvider("no hit")
+        p = parts[0]
+        ds = p.get("DataSheetUrl") or None
+        img = normalize_url(p.get("ImagePath") or "", "https://www.mouser.com")
+        return ds, img
+
+    def _search_farnell(self, row):
+        key = (self.keys.get("farnell") or "").strip()
+        if not key:
+            raise SkipProvider("no API key configured (providers.keys.farnell)")
+        self._polite()
+        term = f"manuPartNum:{row['mpn']}" if row["mpn"] else f"any:{row['value']}"
+        params = {
+            "term": term,
+            "storeInfo.id": "de.farnell.com",
+            "resultsSettings.offset": "0",
+            "resultsSettings.numberOfResults": "1",
+            "resultsSettings.responseGroup": "large",
+            "callInfo.responseDataFormat": "json",
+            "callInfo.apiKey": key,
+        }
+        url = "https://api.element14.com/catalog/products?" + urllib.parse.urlencode(params)
+        status, raw = http_get(url, timeout=30)
+        if status != 200:
+            raise SkipProvider(f"HTTP {status}")
+        data = json.loads(raw.decode("utf-8", "replace"))
+        prods = data.get("products") or []
+        if not prods:
+            raise SkipProvider("no hit")
+        p = prods[0]
+
+        def first_str(names):
+            for n in names:
+                v = p.get(n)
+                if isinstance(v, str) and v.strip():
+                    return v.strip()
+            return None
+        ds = first_str(("datasheet", "dataSheet", "datasheetUrl"))
+        img = normalize_url(first_str(("image", "imageUrl", "imagePath")) or "",
+                            "https://www.farnell.com")
+        return ds, (img or None)
+
+    def _search_reichelt(self, row):
+        return self._scrape("reichelt", row)
+
+    def _search_voelkner(self, row):
+        return self._scrape("voelkner", row)
+
+    def _scrape(self, name, row):
+        """Best-effort product-page extraction. Search pages that are
+        JS-rendered shells yield no hit — that is expected and not an error."""
+        tpl = (self.url_templates.get(name) or "").strip()
+        if not tpl:
+            raise SkipProvider("no URL template configured (providers.urls.%s)" % name)
+        self._polite()
+        url = tpl.format(mpn=row["mpn"], value=row["value"])
+        status, raw = http_get(url, headers={"Accept": "text/html"}, timeout=30)
+        if status != 200:
+            raise SkipProvider(f"HTTP {status}")
+        html_text = raw.decode("utf-8", "replace")
+        ds_m = re.search(r'href=["\']([^"\'<>]+?\.pdf)["\']', html_text, re.I)
+        img_m = re.search(
+            r'<img[^>]+src=["\']([^"\'<>]+?\.(?:png|jpe?g|webp|svg|bmp))["\']',
+            html_text, re.I)
+        ds = urllib.parse.urljoin(url, ds_m.group(1)) if ds_m else None
+        img = urllib.parse.urljoin(url, img_m.group(1)) if img_m else None
+        if not ds and not img:
+            raise SkipProvider("no product data on page (JS-rendered shell?)")
+        return ds, img
+
+
+# ----------------------------------------------------------------------------
+# init wizard (first-run config)
+# ----------------------------------------------------------------------------
+
+def _ask(prompt, default=""):
+    try:
+        val = input(prompt).strip()
+    except EOFError:
+        return default
+    return val or default
+
+
+def _ask_secret(prompt, default=""):
+    if sys.stdin.isatty():
+        try:
+            return getpass.getpass(prompt) or default
+        except (EOFError, KeyboardInterrupt):
+            return default
+    return default
+
+
+def _write_auth_file(path, user, password):
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(f"{user}\n{password}\n")
+    os.chmod(path, 0o600)
+
+
+def _api_status(wiki_url, user, password):
+    """→ (ok: bool, message). Probes the API with HTTP Basic Auth."""
+    import base64
+    auth = "Basic " + base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+    url = wiki_url.rstrip("/") + "?plm=/api/v1/content/status"
+    status, body = http_get(url, headers={"Authorization": auth}, timeout=20)
+    if status in (401, 403):
+        return False, f"login failed (HTTP {status}) — check username/password"
+    if status != 200:
+        return False, f"API probe returned HTTP {status}: {body[:200]!r}"
+    return True, "auth OK"
+
+
+def cmd_init(args):
+    project = resolve_project(args.project)
+    cfg_path = os.path.abspath(args.config) if args.config else \
+        project_config_path(project)
+    if os.path.exists(cfg_path) and not args.force:
+        print(f"config already exists: {cfg_path}")
+        print("(use --force to re-run the wizard and overwrite it)")
+        return 2
+
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    wiki = (args.wiki_url or _ask("Wiki URL (…/doku.php): ")).strip()
+    if not wiki:
+        print("ERROR: wiki_url is required")
+        return 2
+    try:
+        status, _ = http_get(wiki.rstrip("/") + "?do=index", timeout=15)
+    except EnvError as e:
+        print(f"ERROR: wiki unreachable: {e}")
+        return 2
+    if status >= 400:
+        print(f"WARNING: reachability check returned HTTP {status}")
+
+    auth_file = os.path.expanduser(args.auth_file or cfg["auth_file"])
+    user = (args.username or _ask("DokuWiki username: ")).strip()
+    if not user:
+        print("ERROR: username is required")
+        return 2
+    if args.password is not None:
+        password = args.password
+    elif args.password_file:
+        with open(args.password_file, "r", encoding="utf-8") as f:
+            password = f.readline().strip()
+    else:
+        password = _ask_secret("DokuWiki password: ")
+    if not password:
+        print("ERROR: password is required")
+        return 2
+
+    _write_auth_file(auth_file, user, password)
+    print(f"auth file written: {auth_file} (chmod 600)")
+
+    ok, msg = _api_status(wiki, user, password)
+    if ok:
+        print(f"login verified: {msg}")
+    else:
+        print(f"WARNING: {msg}")
+        print("continuing anyway (the export works offline; fix the PLM API or "
+              "credentials before importing)")
+
+    # default part category
+    category = (args.category or "").strip()
+    if category:
+        name = category
+    else:
+        status, body = http_get(wiki.rstrip("/") + "?plm=/api/v1/content/categories")
+        cats = json.loads(body.decode("utf-8", "replace")) if status == 200 else None
+        if cats:
+            print("Available part categories:")
+            for i, c in enumerate(cats, 1):
+                print(f"  {i}: {c.get('name')}")
+            pick = _ask("Default part category (number or name): ")
+            if pick.isdigit() and 1 <= int(pick) <= len(cats):
+                name = cats[int(pick) - 1]["name"]
+            elif any(c.get("name", "").casefold() == pick.casefold() for c in cats):
+                name = pick
+            else:
+                print(f"ERROR: unknown category {pick!r}")
+                return 2
+        else:
+            print(f"WARNING: cannot list categories (HTTP {status}) — enter the name")
+            name = _ask("Default part category name (exact, e.g. ELP): ")
+            if not name:
+                print("ERROR: default_category is required")
+                return 2
+
+    prefix = (args.prefix or _ask("IPN prefix [ELP-]: ", "ELP-")).strip() or "ELP-"
+    mouser_key = (args.mouser_key or _ask_secret("Mouser API key (empty = none): ")).strip()
+    farnell_key = (args.farnell_key or _ask_secret("Farnell API key (empty = none): ")).strip()
+    reichelt_url = (args.reichelt_url or
+                    _ask("Reichelt search URL template, e.g. "
+                         "https://www.reichelt.de/search.html?query={mpn} (empty = none): ")).strip()
+    voelkner_url = (args.voelkner_url or
+                    _ask("Völkner search URL template (empty = none): ")).strip()
+
+    cfg["wiki_url"] = wiki
+    cfg["auth_file"] = auth_file
+    cfg["default_category"] = name
+    cfg["naming"]["prefix"] = prefix
+    cfg["providers"]["keys"]["mouser"] = mouser_key
+    cfg["providers"]["keys"]["farnell"] = farnell_key
+    cfg["providers"]["urls"]["reichelt"] = reichelt_url
+    cfg["providers"]["urls"]["voelkner"] = voelkner_url
+
+    os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    print(f"\nconfig written: {cfg_path}")
+    print("naming templates / normalization / provider order: edit the JSON by hand "
+          "as needed (defaults are shown in the file).")
+    print(f"next step: python3 kicad_export.py export <file.kicad_sch> …")
+    return 0
+
+
+# ----------------------------------------------------------------------------
+# export command
+# ----------------------------------------------------------------------------
+
+def cmd_export(args):
+    for f in args.files:
+        if not f.endswith(".kicad_sch"):
+            print(f"ERROR: not a .kicad_sch file: {f}")
+            return 2
+        if not os.path.isfile(f):
+            print(f"ERROR: file not found: {f}")
+            return 2
+    project = resolve_project(args.project, hint=args.files[0])
+    cfg = load_config(project, args.config)
+    outdir = EXPORT_DIR
+    os.makedirs(outdir, exist_ok=True)
+
+    instances, warnings = [], []
+    for f in args.files:
+        version, inst, warns = parse_schematic(f)
+        instances.extend(inst)
+        warnings.extend(warns)
+    if not instances:
+        print("ERROR: no symbol instances found in the input file(s)")
+        return 1
+
+    rows, errors, warns = aggregate(instances, cfg.get("field_mapping"))
+    warnings.extend(warns)
+    if errors:
+        for e in errors:
+            print(f"ERROR: {e}")
+        return 1
+
+    # Hard rule: DNP rows are never exported (no opt-in).
+    exported = [r for r in rows if r["dnp"] != "Y"]
+    skipped = [r for r in rows if r["dnp"] == "Y"]
+
+    # KiCad has no category field — fall back to the config default.
+    default_category = (cfg.get("default_category") or "").strip()
+    for r in exported:
+        if not r["category"]:
+            r["category"] = default_category
+    n_nocat = sum(1 for r in exported if not r["category"])
+    if n_nocat:
+        warnings.append(f"{n_nocat} row(s) have no category — set "
+                        f"default_category in the config")
+
+    bom_path = os.path.join(outdir, "bom.csv")
+    write_bom_csv(bom_path, exported)
+
+    manifest_rows = [{"csv_row": i, "mpn": r["mpn"], "value": r["value"],
+                      "datasheet": None, "image": None}
+                     for i, r in enumerate(exported, 1)]
+    n_ds = n_img = 0
+    if not args.no_fetch:
+        fetcher = Fetcher(cfg, outdir)
+        for mr, r in zip(manifest_rows, exported):
+            ds, img = fetcher.fetch_row(r)
+            mr["datasheet"] = ds
+            mr["image"] = img
+            n_ds += ds is not None
+            n_img += img is not None
+        warnings.extend(fetcher.notes)
+
+    manifest = {
+        "source": [os.path.relpath(f, project) for f in args.files],
+        "generated": iso_now(),
+        "rows": manifest_rows,
+    }
+    manifest_path = os.path.join(outdir, "export-manifest.json")
+    with open(manifest_path, "w", encoding="utf-8") as f:
+        json.dump(manifest, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+
+    print(f"KiCad export — {project}")
+    print(f"  input:    {len(args.files)} file(s), {len(instances)} symbol instances")
+    print(f"  rows:     {len(exported)} exported"
+          + (f", {len(skipped)} skipped (DNP)" if skipped else ""))
+    if not args.no_fetch:
+        print(f"  fetch:    {n_ds} datasheets, {n_img} images, "
+              f"{len(fetcher.notes)} note(s)")
+    print(f"  bom.csv:   {bom_path}")
+    print(f"  manifest:  {manifest_path}")
+    if warnings:
+        print("  notes:")
+        for w in warnings:
+            print(f"    - {w}")
+    print("next step: part-import skill → python3 part_import.py plan")
+    return 0
+
+
+# ----------------------------------------------------------------------------
+# main
+# ----------------------------------------------------------------------------
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        description="KiCad *.kicad_sch → canonical PLM BOM (see SKILL.md)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_init = sub.add_parser("init", help="first-run wizard: create "
+                                         "<plugin>/build/<projekt>/plm-config.json")
+    p_init.add_argument("--project", help="PCB project dir (contains .kicad_pro)")
+    p_init.add_argument("--config", help="config path (default <plugin>/build/"
+                                         "<projekt>/plm-config.json)")
+    p_init.add_argument("--force", action="store_true", help="overwrite existing config")
+    p_init.add_argument("--wiki-url", help="wiki doku.php URL (skip prompt)")
+    p_init.add_argument("--username", help="DokuWiki username (skip prompt)")
+    p_init.add_argument("--password", help="DokuWiki password (skip prompt)")
+    p_init.add_argument("--password-file", help="file whose first line is the password")
+    p_init.add_argument("--auth-file", help="credentials file path (skip default)")
+    p_init.add_argument("--category", help="default part category name (skip prompt)")
+    p_init.add_argument("--prefix", help="IPN prefix (default ELP-)")
+    p_init.add_argument("--mouser-key", help="Mouser API key (skip prompt)")
+    p_init.add_argument("--farnell-key", help="Farnell API key (skip prompt)")
+    p_init.add_argument("--reichelt-url", help="Reichelt search URL template")
+    p_init.add_argument("--voelkner-url", help="Völkner search URL template")
+
+    p_exp = sub.add_parser("export", help="parse + aggregate + fetch → bom.csv + manifest")
+    p_exp.add_argument("files", nargs="+", help="*.kicad_sch file(s)")
+    p_exp.add_argument("--project", help="PCB project dir (default: walk up from input)")
+    p_exp.add_argument("--config", help="config path override")
+    p_exp.add_argument("--no-fetch", action="store_true",
+                       help="skip the provider fetcher (no datasheets/images)")
+
+    args = ap.parse_args(argv)
+    try:
+        if args.cmd == "init":
+            return cmd_init(args)
+        return cmd_export(args)
+    except EnvError as e:
+        print(f"ENV ERROR: {e}")
+        return 2
+    except ExportError as e:
+        print(f"ERROR: {e}")
+        return 1
+    except KeyboardInterrupt:
+        print("interrupted")
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

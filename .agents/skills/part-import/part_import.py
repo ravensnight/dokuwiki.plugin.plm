@@ -1,0 +1,911 @@
+#!/usr/bin/env python3
+"""part_import.py — canonical PLM BOM → PLM via REST API (skill: part-import).
+
+Step 2 of the two-step PLM PCB workflow (plan: .agents/plans/pcb-bom-import-skill-plan.md).
+Reads the canonical bom.csv (plus the export-manifest.json with datasheet/image
+asset paths) produced by the kicad-export skill, or a foreign BOM CSV with an
+explicit column mapping, and imports everything into the PLM exclusively
+through the REST API — no database or media-folder access anywhere.
+
+Two-phase, interactive by design:
+  plan   → resolves every row (existence check MPN-first), builds the import
+           proposal, writes <plugin>/build/part-import/import-plan.json. Nothing is
+           written to the PLM.
+  apply  → executes an (optionally user-edited) plan. Refuses plans with
+           errors, re-checks preconditions against the live PLM, and stops on
+           the first failure (no partial-by-accident: state is idempotent per
+           row, re-running is safe).
+
+Python 3 standard library only.
+
+Exit codes:
+  0  success
+  1  content error (bad CSV, unresolved rows, precondition failed)
+  2  environment error (config missing, auth failed, wiki unreachable)
+"""
+
+import argparse
+import base64
+import csv
+import json
+import os
+import re
+import sys
+import uuid
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime
+
+USER_AGENT = "plm-part-import/1.0 (Python stdlib urllib)"
+SUPPORTED_VERSIONS_NOTE = "KiCad 7/8"  # informational, handled by kicad-export
+
+# Build layout: all artifacts live in the PLM plugin's build/ dir (never in the
+# KiCad project dir) — same layout as the kicad-export skill (single-file skills,
+# so the constants are duplicated rather than shared).
+PLUGIN_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                          "..", "..", ".."))
+BUILD_DIR = os.path.join(PLUGIN_DIR, "build")
+EXPORT_DIR = os.path.join(BUILD_DIR, "kicad-export")
+IMPORT_DIR = os.path.join(BUILD_DIR, "part-import")
+
+
+def project_config_path(project):
+    """<plugin>/build/<projektordner>/plm-config.json (one config per project)."""
+    name = os.path.basename(os.path.abspath(project).rstrip(os.sep))
+    if name in ("kicad-export", "part-import"):
+        raise EnvError(f"project dir name {name!r} collides with a build "
+                       f"sub-dir {name!r}")
+    return os.path.join(BUILD_DIR, name, "plm-config.json")
+CSV_COLUMNS = ["references", "value", "description", "mpn", "manufacturer",
+               "quantity", "dnp", "category", "extra"]
+DEFAULT_CONFIG = {
+    "wiki_url": "",
+    "auth_file": "~/.config/dokuwiki/plm/credentials",
+    "default_category": "",
+    "datasheet_category": "Datasheet",
+    "company_type": "MAN",
+    "skip_dnp": True,
+    "field_mapping": {"mpn": "mpn", "manufacturer": "manufacturer", "category": "category"},
+    "column_mapping": {},
+    "naming": {
+        "prefix": "ELP-",
+        "templates": {
+            "resistor": "{prefix}R{value}-{power}-{size}",
+            "capacitor": "{prefix}C{value}-{size}",
+            "default": "{prefix}{value}",
+        },
+        "normalization": {},
+    },
+}
+MIME_BY_EXT = {
+    "pdf": "application/pdf",
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "webp": "image/webp",
+    "svg": "image/svg+xml",
+    "bmp": "image/bmp",
+    "csv": "text/csv",
+}
+SMD_SIZES = ["01005", "0201", "0402", "0504", "0603", "0805", "1206", "1210",
+             "1806", "1812", "2010", "2512", "2816", "3216", "3225", "5127"]
+
+
+class ContentError(Exception):
+    """CSV/row/resolution error → exit 1."""
+
+
+class EnvError(Exception):
+    """Environment error (config/auth/wiki) → exit 2."""
+
+
+def iso_now():
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def collapse(text):
+    return re.sub(r"\s+", " ", text or "").strip()
+
+
+def slugify(text):
+    s = re.sub(r"[^A-Za-z0-9._-]+", "-", text or "").strip("-")
+    return s or "part"
+
+
+# ----------------------------------------------------------------------------
+# HTTP / API plumbing
+# ----------------------------------------------------------------------------
+
+class PlmApi:
+    def __init__(self, wiki_url, user, password, timeout=30):
+        self.base = wiki_url.rstrip("/").split("?")[0] + "?plm=/api/v1"
+        self.auth = "Basic " + base64.b64encode(
+            f"{user}:{password}".encode("utf-8")).decode("ascii")
+
+    def _request(self, method, path, headers=None, data=None, timeout=30):
+        url = self.base + "/" + path.lstrip("/")
+        req = urllib.request.Request(url, data=data, method=method)
+        req.add_header("User-Agent", USER_AGENT)
+        req.add_header("Authorization", self.auth)
+        for k, v in (headers or {}).items():
+            req.add_header(k, v)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+        except urllib.error.URLError as e:
+            raise EnvError(f"cannot reach {wiki_url}: {e.reason}")
+
+    def get(self, path, params=None):
+        if params:
+            path = path + "?" + urllib.parse.urlencode(params)
+        status, body = self._request("GET", path)
+        if status in (401, 403):
+            raise EnvError(f"login failed (HTTP {status}) — check the auth file")
+        if status != 200:
+            raise ContentError(f"GET {path}: HTTP {status}: {body[:300]!r}")
+        try:
+            return json.loads(body.decode("utf-8", "replace"))
+        except json.JSONDecodeError as e:
+            raise ContentError(f"GET {path}: invalid JSON: {e}")
+
+    def post_json(self, path, payload):
+        data = json.dumps(payload).encode("utf-8")
+        status, body = self._request("POST", path,
+                                     headers={"Content-Type": "application/json"},
+                                     data=data)
+        if status in (401, 403):
+            raise EnvError(f"login failed (HTTP {status})")
+        if status >= 400:
+            raise ContentError(f"POST {path}: HTTP {status}: {body[:300]!r}")
+        try:
+            return json.loads(body.decode("utf-8", "replace"))
+        except json.JSONDecodeError:
+            return {}
+
+    def post_multipart(self, path, field_name, file_path, extra_fields=None):
+        """Upload a single file as multipart/form-data. extra_fields: list of
+        (name, value) form fields."""
+        if not os.path.isfile(file_path):
+            raise ContentError(f"asset file not found: {file_path}")
+        with open(file_path, "rb") as f:
+            content = f.read()
+        ext = os.path.splitext(file_path)[1].lstrip(".").lower()
+        ctype = MIME_BY_EXT.get(ext, "application/octet-stream")
+        boundary = "----plm" + uuid.uuid4().hex
+        body = bytearray()
+        for name, value in (extra_fields or []):
+            body += (f"--{boundary}\r\n"
+                     f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+                     f"{value}\r\n").encode("utf-8")
+        body += (f"--{boundary}\r\n"
+                 f'Content-Disposition: form-data; name="{field_name}"; '
+                 f'filename="{os.path.basename(file_path)}"\r\n'
+                 f"Content-Type: {ctype}\r\n\r\n").encode("utf-8")
+        body += content + b"\r\n"
+        body += f"--{boundary}--\r\n".encode("utf-8")
+        status, raw = self._request(
+            "POST", path,
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            data=bytes(body))
+        if status in (401, 403):
+            raise EnvError(f"login failed (HTTP {status})")
+        if status >= 400:
+            raise ContentError(f"POST {path}: HTTP {status}: {raw[:300]!r}")
+        try:
+            return json.loads(raw.decode("utf-8", "replace"))
+        except json.JSONDecodeError:
+            return {}
+
+
+# ----------------------------------------------------------------------------
+# Config / auth / project
+# ----------------------------------------------------------------------------
+
+def find_project_dir(start):
+    d = os.path.abspath(start)
+    if os.path.isfile(d):
+        d = os.path.dirname(d)
+    while True:
+        if os.path.isfile(os.path.join(d, ".kicad_pro")):
+            return d
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+
+
+def resolve_project(override=None, hint=None):
+    if override:
+        d = os.path.abspath(override)
+        if os.path.isfile(os.path.join(d, ".kicad_pro")):
+            return d
+        raise EnvError(f"--project {d} does not contain a .kicad_pro file")
+    start = hint or os.getcwd()
+    p = find_project_dir(start)
+    if p is None:
+        raise EnvError("no .kicad_pro found walking up from the hint — "
+                       "pass --project DIR")
+    return p
+
+
+def load_config(project, override=None):
+    path = os.path.abspath(override) if override else project_config_path(project)
+    if not os.path.isfile(path):
+        raise EnvError(f"no config at {path} — run the kicad-export skill "
+                       f"(`kicad_export.py init`) first")
+    with open(path, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    if not isinstance(cfg, dict) or not cfg.get("wiki_url"):
+        raise EnvError(f"config {path} is incomplete (wiki_url missing)")
+    merged = json.loads(json.dumps(DEFAULT_CONFIG))
+    merged.update(cfg)
+    return merged
+
+
+def load_credentials(cfg):
+    path = os.path.expanduser(cfg.get("auth_file") or "")
+    if not path or not os.path.isfile(path):
+        raise EnvError(f"auth file not found: {path!r} (config: auth_file)")
+    with open(path, "r", encoding="utf-8") as f:
+        lines = [ln.rstrip("\n") for ln in f.readlines() if ln.strip()]
+    if len(lines) < 2:
+        raise EnvError(f"auth file {path} must contain two lines: "
+                       "username / password")
+    return path, lines[0].strip(), lines[1].strip()
+
+
+def make_api(cfg):
+    _, user, password = load_credentials(cfg)
+    return PlmApi(cfg["wiki_url"], user, password)
+
+
+# ----------------------------------------------------------------------------
+# BOM reading
+# ----------------------------------------------------------------------------
+
+def parse_mapping(spec):
+    """'mpn=PartNumber,manufacturer=Vendor' → {mpn: PartNumber, ...}."""
+    mapping = {}
+    for pair in (spec or "").split(","):
+        pair = pair.strip()
+        if not pair:
+            continue
+        if "=" not in pair:
+            raise ContentError(f"bad --mapping entry {pair!r} (want field=column)")
+        field, column = pair.split("=", 1)
+        field, column = field.strip(), column.strip()
+        if field not in CSV_COLUMNS:
+            raise ContentError(f"unknown canonical field {field!r} in --mapping "
+                               f"(valid: {', '.join(CSV_COLUMNS)})")
+        mapping[field] = column
+    return mapping
+
+
+def read_bom(path, cfg):
+    """→ (rows, notes). rows: canonical dicts with parsed quantity/dnp.
+
+    Canonical header (== CSV_COLUMNS) is auto-detected; anything else is a
+    foreign CSV and needs a column_mapping (config or --mapping)."""
+    with open(path, "r", encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        header = reader.fieldnames or []
+        notes = []
+        if header == CSV_COLUMNS:
+            mapping = {}
+        else:
+            mapping = {k: v for k, v in (cfg.get("column_mapping") or {}).items()}
+            if not mapping:
+                raise ContentError(
+                    f"{path}: header {header} is not the canonical BOM format "
+                    f"({CSV_COLUMNS}) and no column_mapping is configured — "
+                    f"pass --mapping 'mpn=PartNumber,manufacturer=Vendor,…' "
+                    f"or set column_mapping in the config")
+            for field, col in mapping.items():
+                if col not in header:
+                    raise ContentError(f"column {col!r} (mapped to {field!r}) "
+                                       f"not in {path}: header is {header}")
+
+        rows = []
+        for i, raw in enumerate(reader, start=2):  # 2 = first data line
+            def get(field):
+                col = mapping.get(field, field)
+                v = raw.get(col)
+                return collapse(v) if isinstance(v, str) else ""
+
+            value = get("value")
+            mpn = get("mpn")
+            ipn = get("ipn") if "ipn" in mapping else ""
+            description = get("description") or collapse(value)
+            qty_raw = get("quantity") or "1"
+            try:
+                qty = max(1, int(float(qty_raw)))
+            except ValueError:
+                notes.append(f"line {i}: quantity {qty_raw!r} not numeric — "
+                             f"using 1")
+                qty = 1
+            dnp = get("dnp").casefold() in ("y", "yes", "true", "1")
+            extra = {}
+            try:
+                extra_raw = get("extra")
+                if extra_raw:
+                    extra = json.loads(extra_raw)
+            except json.JSONDecodeError:
+                notes.append(f"line {i}: extra column is not valid JSON — ignored")
+            if not value and not mpn and not ipn:
+                notes.append(f"line {i}: no value/mpn/ipn — row skipped")
+                continue
+            rows.append({
+                "csv_row": i,
+                "references": get("references"),
+                "value": value,
+                "description": description,
+                "mpn": mpn,
+                "ipn": ipn,
+                "manufacturer": get("manufacturer"),
+                "category": get("category"),
+                "quantity": qty,
+                "dnp": dnp,
+                "extra": extra,
+            })
+        return rows, notes
+
+
+def load_manifest(path, base_dir):
+    """→ {csv_row: {datasheet: abs, image: abs}} (missing file paths kept,
+    apply/plan check existence)."""
+    if not path or not os.path.isfile(path):
+        return {}
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    assets = {}
+    for row in data.get("rows", []):
+        entry = {}
+        for kind in ("datasheet", "image"):
+            ref = row.get(kind)
+            if isinstance(ref, dict) and ref.get("file"):
+                entry[kind] = os.path.join(base_dir, ref["file"])
+        assets[row.get("csv_row")] = entry
+    return assets
+
+
+# ----------------------------------------------------------------------------
+# PLM indexes
+# ----------------------------------------------------------------------------
+
+def fetch_indexes(api):
+    """Live read of everything the import needs. → dict of indexes."""
+    cats = api.get("content/categories") or []
+    doc_cats = api.get("content/documentcategories") or []
+    companies = api.get("content/companies") or []
+    ctypes = api.get("content/companytypes") or []
+    parts = api.get("content/parts") or []
+
+    def by_name(items, key="name"):
+        idx = {}
+        for item in items:
+            nm = (item.get(key) or "").strip()
+            if nm:
+                idx.setdefault(nm.casefold(), item)
+        return idx
+
+    mpn_index = {}
+    for p in parts:
+        for m in (p.get("manufacturer") or []):
+            mpn = (m.get("mpn") or "").strip()
+            if mpn:
+                mpn_index.setdefault(mpn.casefold(), p["id"])
+    return {
+        "categories": by_name(cats),
+        "doc_categories": by_name(doc_cats),
+        "companies": by_name(companies),
+        "company_types": by_name(ctypes),
+        "parts_by_ipn": { (p.get("ipn") or "").casefold(): p for p in parts
+                          if p.get("ipn") },
+        "mpn_index": mpn_index,
+    }
+
+
+def company_type_id(idx, name):
+    item = idx["company_types"].get((name or "MAN").casefold())
+    if item is None:
+        raise ContentError(f"company type {name!r} not found (live list: "
+                           f"{sorted(idx['company_types'])})")
+    return item["id"]
+
+
+# ----------------------------------------------------------------------------
+# IPN generation
+# ----------------------------------------------------------------------------
+
+def _fmt(tpl, kw):
+    return re.sub(r"\{(\w+)\}", lambda m: str(kw.get(m.group(1), "")), tpl)
+
+
+def _extract_attrs(text):
+    """→ (value, power, size) extracted from the (normalized) source text.
+
+    power: fractional ('1/10 W' → '0.1W') or absolute ('1 W' → '1W') wattage;
+    the expression is removed from the remainder.
+    size:  first SMD code found (digit-bounded), removed from the remainder.
+    value: everything that remains, collapsed (the '{value}' template token)."""
+    t = text
+    power = ""
+    m = re.search(r"(\d+(?:[.,]\d+)?)\s*/\s*(\d+(?:[.,]\d+)?)\s*W\b", t, re.I)
+    if m:  # fractional wattage: 1/10 W → 0.1W, 1/4 W → 0.25W
+        den = float(m.group(2).replace(",", "."))
+        if den:
+            power = "%gW" % (float(m.group(1).replace(",", ".")) / den)
+        t = t[:m.start()] + t[m.end():]
+    else:
+        m = re.search(r"(\d+(?:[.,]\d+)?)\s*W\b", t, re.I)
+        if m:
+            power = m.group(1).replace(",", ".") + "W"
+            t = t[:m.start()] + t[m.end():]
+    size = ""
+    for s in SMD_SIZES:
+        if re.search(r"(?<!\d)" + s + r"(?!\d)", t):
+            size = s
+            t = re.sub(r"(?<!\d)" + s + r"(?!\d)", "", t)
+            break
+    return collapse(t), power, size
+
+
+def generate_ipn(row, cfg):
+    """Per-type extractors (plan §6.4): the normalization map is applied to the
+    source text first, then value/power/size are extracted as separate template
+    attributes. Worked example: resistor '100k 1/10W 0805' with template
+    '{prefix}R{value}-{power}-{size}' → 'ELP-R100k-0.1W-0805'."""
+    naming = cfg.get("naming", {}) or {}
+    templates = naming.get("templates", {}) or {}
+    text = row.get("value", "") or row.get("description", "")
+    for old, new in (naming.get("normalization") or {}).items():
+        text = text.replace(old, new)
+    value, power, size = _extract_attrs(text)
+    compact = re.sub(r"\s+", "", value)
+    ref = row.get("references", "").split(",")[0].strip().casefold()
+    if re.search(r"Ω|ohm|resistor", text, re.I) or ref.startswith("r"):
+        kind = "resistor"
+    elif re.search(r"µf|uf|nf|pf|farad|cap|(?<=\d)n\b", text, re.I) or \
+            ref.startswith("c"):
+        kind = "capacitor"
+    else:
+        kind = "default"
+    tpl = templates.get(kind) or templates.get("default") or "{prefix}{value}"
+    ipn = _fmt(tpl, {"prefix": naming.get("prefix", ""), "value": compact,
+                     "power": power, "size": size}).strip("-_ ")
+    # drop empty template segments left by missing power/size
+    ipn = re.sub(r"[--]{2,}", "-", ipn).strip("-_ ")
+    return ipn
+
+
+# ----------------------------------------------------------------------------
+# plan command
+# ----------------------------------------------------------------------------
+
+def build_plan(project, cfg, api, rows, manifest, notes):
+    idx = fetch_indexes(api)
+    default_category = (cfg.get("default_category") or "").strip()
+    if not default_category:
+        raise ContentError("config: default_category is empty — no fallback "
+                           "category for parts without a category")
+    datasheet_category = (cfg.get("datasheet_category") or "Datasheet").strip()
+
+    to_create_cats = []
+    to_create_companies = []
+    plan_rows = []
+    for row in rows:
+        if row["dnp"] and cfg.get("skip_dnp", True):
+            plan_rows.append({**_row_base(row), "action": "skip-dnp",
+                              "notes": ["all instances DNP"]})
+            continue
+
+        notes_row = []
+        # category
+        cat_name = row["category"] or default_category
+        if cat_name.casefold() not in idx["categories"]:
+            if cat_name not in to_create_cats:
+                to_create_cats.append(cat_name)
+
+        # manufacturer
+        man_name = row["manufacturer"]
+        man_entry = None
+        if man_name:
+            comp = idx["companies"].get(man_name.casefold())
+            if comp:
+                man_entry = {"name": man_name, "company_id": comp["id"],
+                             "exists": True}
+            else:
+                man_entry = {"name": man_name, "exists": False}
+                if man_name not in to_create_companies:
+                    to_create_companies.append(man_name)
+
+        # existence check — MPN first
+        part_id, match = None, None
+        if row["mpn"]:
+            hit = idx["mpn_index"].get(row["mpn"].casefold())
+            if hit is not None:
+                part_id, match = hit, "mpn"
+        if part_id is None and row["ipn"]:
+            hit = idx["parts_by_ipn"].get(row["ipn"].casefold())
+            if hit is not None:
+                part_id, match = hit["id"], "ipn"
+
+        assets = manifest.get(row["csv_row"], {})
+        base = _row_base(row)
+        if part_id is not None:
+            plan_rows.append({
+                **base, "action": "skip", "match": match,
+                "existing_part_id": part_id,
+                "notes": [f"part already exists (matched by {match})"]
+                          + notes_row,
+            })
+            continue
+
+        # create path
+        ipn = row["ipn"] or generate_ipn(row, cfg)
+        # a generated IPN is only usable when there was a value/description to
+        # derive it from; an empty source yields a prefix-only IPN ("ELP") which
+        # the user must replace — flag the row instead of creating a junk IPN.
+        if not row["ipn"] and not (row.get("value") or row.get("description")).strip():
+            notes_row.append("no IPN derivable (no value/description) — row needs manual IPN")
+        elif ipn.casefold() in idx["parts_by_ipn"]:
+            notes_row.append(f"IPN {ipn!r} already used by part "
+                             f"{idx['parts_by_ipn'][ipn.casefold()]['id']} "
+                             f"but no MPN match — row flagged as error")
+        plan_rows.append({
+            **base, "action": "create",
+            "ipn": ipn, "description": row["description"],
+            "category": cat_name,
+            "manufacturer": man_entry,
+            "assets": {k: v for k, v in assets.items()
+                       if os.path.isfile(v)},
+            "assets_missing": [v for k, v in assets.items()
+                               if not os.path.isfile(v)],
+            "notes": notes_row,
+            "error": any("needs manual IPN" in n or "already used by part" in n
+                         for n in notes_row),
+        })
+
+    flagged = [r for r in plan_rows if r.get("error")]
+    plan = {
+        "generated": iso_now(),
+        "project": project,
+        "wiki_url": cfg["wiki_url"],
+        "bom_csv": os.path.join(IMPORT_DIR, "source-bom.csv"),
+        "datasheet_category": datasheet_category,
+        "company_type": cfg.get("company_type", "MAN"),
+        "create_categories": to_create_cats,
+        "create_companies": to_create_companies,
+        "rows": plan_rows,
+        "summary": {
+            "total": len(plan_rows),
+            "create": sum(1 for r in plan_rows if r["action"] == "create"),
+            "skip_existing": sum(1 for r in plan_rows if r["action"] == "skip"),
+            "skip_dnp": sum(1 for r in plan_rows if r["action"] == "skip-dnp"),
+            "errors": len(flagged),
+        },
+    }
+    return plan, idx
+
+
+def _row_base(row):
+    return {
+        "csv_row": row["csv_row"],
+        "references": row["references"],
+        "value": row["value"],
+        "quantity": row["quantity"],
+        "mpn": row["mpn"],
+        "ipn": row["ipn"] or None,
+        "category": row["category"] or None,
+        "manufacturer": row["manufacturer"] or None,
+    }
+
+
+def print_plan(plan):
+    s = plan["summary"]
+    print(f"Import proposal — {plan['project']}")
+    print(f"  rows: {s['total']} total | {s['create']} create | "
+          f"{s['skip_existing']} already exist | {s['skip_dnp']} DNP | "
+          f"{s['errors']} error(s)")
+    if plan["create_companies"]:
+        print(f"  new companies:   {', '.join(plan['create_companies'])}")
+    if plan["create_categories"]:
+        print(f"  new categories:  {', '.join(plan['create_categories'])}")
+    print()
+    hdr = f"{'line':>4}  {'action':<13} {'IPN':<28} {'MPN':<24} {'cat':<16} {'mfr':<16} assets"
+    print(hdr)
+    print("-" * len(hdr))
+    for r in plan["rows"]:
+        if r["action"] == "skip-dnp":
+            print(f"{r['csv_row']:>4}  {'skip-dnp':<13} {r['value'][:28]:<28} "
+                  f"{r['mpn'][:24]:<24}")
+            continue
+        act = r["action"] + (" *" if r.get("error") else "")
+        ipn = (r.get("ipn") or "—")[:28]
+        mfr = (r["manufacturer"] or "—")[:16]
+        assets = []
+        if r.get("assets", {}).get("datasheet"):
+            assets.append("datasheet")
+        if r.get("assets", {}).get("image"):
+            assets.append("image")
+        if r.get("assets_missing"):
+            assets.append("MISSING:" + ",".join(
+                os.path.basename(p) for p in r["assets_missing"]))
+        print(f"{r['csv_row']:>4}  {act:<13} {ipn:<28} {r['mpn'][:24]:<24} "
+              f"{(r.get('category') or '—')[:16]:<16} {mfr:<16} {' '.join(assets)}")
+    for r in plan["rows"]:
+        for n in r.get("notes", []):
+            print(f"  note line {r['csv_row']}: {n}")
+    print()
+    print("Edit the plan file to modify rows (action → skip, ipn, category, …), "
+          "then run:")
+    print("  python3 part_import.py apply")
+
+
+def cmd_plan(args):
+    project = resolve_project(args.project, hint=args.bom)
+    cfg = load_config(project, args.config)
+    if args.mapping:
+        cfg["column_mapping"] = parse_mapping(args.mapping)
+    bom = os.path.abspath(args.bom or os.path.join(EXPORT_DIR, "bom.csv"))
+    if not os.path.isfile(bom):
+        raise ContentError(f"BOM not found: {bom} (run kicad-export first)")
+    manifest_path = os.path.abspath(args.manifest or os.path.join(
+        EXPORT_DIR, "export-manifest.json"))
+    if args.manifest and not os.path.isfile(manifest_path):
+        raise ContentError(f"manifest not found: {manifest_path}")
+    assets_base = os.path.dirname(manifest_path) if os.path.isfile(manifest_path) \
+        else EXPORT_DIR
+
+    rows, notes = read_bom(bom, cfg)
+    if not rows:
+        raise ContentError(f"no usable rows in {bom}")
+    manifest = load_manifest(manifest_path, assets_base)
+
+    api = make_api(cfg)  # raises EnvError on bad auth
+    api.get("content/status")  # probe: fail closed before planning
+
+    plan, _ = build_plan(project, cfg, api, rows, manifest, notes)
+    for n in notes:
+        print(f"note: {n}")
+
+    outdir = IMPORT_DIR
+    os.makedirs(outdir, exist_ok=True)
+    # keep the source BOM next to the plan so the plan is self-contained
+    src_copy = os.path.join(outdir, "source-bom.csv")
+    with open(bom, "r", encoding="utf-8-sig", newline="") as f:
+        src = f.read()
+    with open(src_copy, "w", encoding="utf-8", newline="") as f:
+        f.write(src)
+    plan_path = os.path.join(outdir, "import-plan.json")
+    with open(plan_path, "w", encoding="utf-8") as f:
+        json.dump(plan, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+
+    print_plan(plan)
+    print(f"\nplan written: {plan_path}")
+    if plan["summary"]["errors"]:
+        print("\nERROR: flagged rows above — fix the plan or the BOM, then "
+              "re-run plan.")
+        return 1
+    return 0
+
+
+# ----------------------------------------------------------------------------
+# apply command
+# ----------------------------------------------------------------------------
+
+def apply_plan(plan, cfg, api):
+    # precondition re-check
+    idx = fetch_indexes(api)
+    company_type = company_type_id(idx, plan.get("company_type", "MAN"))
+    datasheet_category = plan.get("datasheet_category", "Datasheet")
+
+    # resolve / create shared entities
+    def resolve_category(name):
+        item = idx["categories"].get((name or "").casefold())
+        if item:
+            return item["id"], False
+        created = api.post_json("content/categories",
+                                {"name": name, "active": True})
+        idx["categories"][name.casefold()] = created
+        return created["id"], True
+
+    def resolve_doc_category(name):
+        item = idx["doc_categories"].get((name or "").casefold())
+        if item:
+            return item["id"], False
+        created = api.post_json("content/documentcategories",
+                                {"name": name, "active": True})
+        idx["doc_categories"][name.casefold()] = created
+        return created["id"], True
+
+    def resolve_company(name):
+        item = idx["companies"].get((name or "").casefold())
+        if item:
+            return item["id"], False
+        created = api.post_json("content/companies",
+                                {"name": name, "typeId": company_type,
+                                 "description": ""})
+        idx["companies"][name.casefold()] = created
+        return created["id"], True
+
+    resolve_doc_category(datasheet_category)
+    for name in plan.get("create_categories", []):
+        resolve_category(name)
+    for name in plan.get("create_companies", []):
+        resolve_company(name)
+
+    created, skipped, failed = [], [], []
+    for r in plan["rows"]:
+        line = r["csv_row"]
+        try:
+            if r["action"] in ("skip", "skip-dnp"):
+                skipped.append(r)
+                continue
+
+            # precondition: IPN still free
+            ipn = (r.get("ipn") or "").strip()
+            if not ipn:
+                raise ContentError(f"line {line}: plan row has no ipn")
+            if ipn.casefold() in idx["parts_by_ipn"]:
+                raise ContentError(f"line {line}: IPN {ipn!r} now exists "
+                                   f"(part {idx['parts_by_ipn'][ipn.casefold()]['id']}) — "
+                                   f"change the plan (action → skip) and re-apply")
+
+            # part
+            cat_id, cat_created = resolve_category(r.get("category"))
+            part = api.post_json("content/parts", {
+                "ipn": ipn,
+                "description": r.get("description") or r.get("value", ""),
+                "categoryId": cat_id,
+            })
+            part_id = part["id"]
+            idx["parts_by_ipn"][ipn.casefold()] = part
+
+            # auto-revision (status 1)
+            revs = api.get("content/versions", {"partId": part_id})
+            rev = next((v for v in revs if v.get("statusId") == 1), None)
+            if rev is None:
+                raise ContentError(f"line {line}: no active revision for new "
+                                   f"part {part_id}")
+            rev_id = rev["id"]
+
+            # manufacturer + MPN link
+            man_id = None
+            if r.get("manufacturer"):
+                man_id, _ = resolve_company(r["manufacturer"])
+            if man_id is not None and r.get("mpn"):
+                api.post_json("content/partmanu", {
+                    "partId": part_id, "manufacturerId": man_id,
+                    "mpn": r["mpn"]})
+                idx["mpn_index"][r["mpn"].casefold()] = part_id
+
+            # assets
+            doc_id = None
+            ds = r.get("assets", {}).get("datasheet")
+            if ds and os.path.isfile(ds):
+                resp = api.post_multipart(
+                    f"documents/{rev_id}", "file", ds,
+                    extra_fields=[("category", datasheet_category)])
+                doc_id = resp.get("id")
+            logo = r.get("assets", {}).get("image")
+            logo_ok = False
+            if logo and os.path.isfile(logo):
+                api.post_multipart(f"logo/{rev_id}", "file", logo)
+                logo_ok = True
+
+            created.append({"csv_row": line, "ipn": ipn, "part_id": part_id,
+                            "revision_id": rev_id, "mpn": r.get("mpn"),
+                            "document_id": doc_id, "logo": logo_ok,
+                            "category_created": cat_created})
+        except (ContentError, EnvError) as e:
+            failed.append({"csv_row": line, "error": str(e)})
+            print(f"FAILED line {line}: {e}")
+            print("Stopping — fix the cause, adjust the plan if needed, "
+                  "and re-run apply (already-created rows are detected as "
+                  "existing on the next pass).")
+            break
+
+    return created, skipped, failed, idx
+
+
+def cmd_apply(args):
+    project = resolve_project(args.project, hint=args.plan)
+    cfg = load_config(project, args.config)
+    plan_path = os.path.abspath(args.plan or os.path.join(
+        IMPORT_DIR, "import-plan.json"))
+    if not os.path.isfile(plan_path):
+        raise ContentError(f"plan not found: {plan_path} (run plan first)")
+    with open(plan_path, "r", encoding="utf-8") as f:
+        plan = json.load(f)
+    flagged = [r for r in plan.get("rows", []) if r.get("error")]
+    if flagged:
+        raise ContentError(f"plan has {len(flagged)} flagged row(s) "
+                           f"(lines {', '.join(str(r['csv_row']) for r in flagged)}) — "
+                           f"fix them in the plan first")
+
+    api = make_api(cfg)
+    api.get("content/status")
+
+    created, skipped, failed, idx = apply_plan(plan, cfg, api)
+
+    result = {
+        "applied": iso_now(),
+        "plan": plan_path,
+        "created": created,
+        "skipped": [r["csv_row"] for r in skipped],
+        "failed": failed,
+    }
+    outdir = IMPORT_DIR
+    os.makedirs(outdir, exist_ok=True)
+    result_path = os.path.join(outdir, "import-result.json")
+    with open(result_path, "w", encoding="utf-8") as f:
+        json.dump(result, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+
+    print()
+    print(f"Applied: {len(created)} part(s) created, "
+          f"{len(skipped)} skipped, {len(failed)} failed")
+    for c in created:
+        bits = [f"part {c['part_id']} rev {c['revision_id']} ({c['ipn']})"]
+        if c.get("mpn"):
+            bits.append(f"mpn {c['mpn']}")
+        if c.get("document_id"):
+            bits.append(f"document {c['document_id']}")
+        if c.get("logo"):
+            bits.append("logo")
+        print(f"  line {c['csv_row']}: " + ", ".join(bits))
+    print(f"result: {result_path}")
+    return 1 if failed else 0
+
+
+# ----------------------------------------------------------------------------
+# main
+# ----------------------------------------------------------------------------
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        description="Canonical PLM BOM → PLM via REST API (see SKILL.md)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--project", help="PCB project dir (contains .kicad_pro)")
+    common.add_argument("--config", help="config path override")
+
+    p_plan = sub.add_parser("plan", parents=[common],
+                            help="build the import proposal (no writes)")
+    p_plan.add_argument("--bom", help="BOM CSV (default "
+                                      "<plugin>/build/kicad-export/bom.csv)")
+    p_plan.add_argument("--manifest",
+                        help="export manifest (default next to the BOM)")
+    p_plan.add_argument("--mapping",
+                        help="foreign CSV column mapping: 'mpn=PartNumber,…'")
+
+    p_apply = sub.add_parser("apply", parents=[common],
+                             help="execute the (possibly edited) plan")
+    p_apply.add_argument("--plan",
+                         help="plan file (default "
+                                "<plugin>/build/part-import/import-plan.json)")
+
+    args = ap.parse_args(argv)
+    try:
+        if args.cmd == "plan":
+            return cmd_plan(args)
+        return cmd_apply(args)
+    except EnvError as e:
+        print(f"ENV ERROR: {e}")
+        return 2
+    except ContentError as e:
+        print(f"ERROR: {e}")
+        return 1
+    except KeyboardInterrupt:
+        print("interrupted")
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
