@@ -1,442 +1,609 @@
-# PCB BOM → PLM part import — new skill (plan)
+# PCB BOM → PLM part import — two skills (plan)
 
-> Status: **PROPOSED — not implemented. Awaiting user approval (Change Management Protocol).**
-> Authored 2026-12-10. All schema/API facts below verified against the working tree
-> (plugin at `c1cd8d8`).
+> Status: **PROPOSED — not implemented. Awaiting user approval for implementation (Change
+> Management Protocol).**
+> Restructured 2026-12-13 (was: single skill with direct DB writes). All API facts below
+> verified against the working tree (plugin at `89a6cf4`) and the live instance
+> (DokuWiki 2026-07-14d "Mort", Apache2 + mod_php 8.5).
 >
-> This plan defines a **new agent skill** under `<plm-plugin>/.agents/skills/` that
-> imports **parts + part revisions** from a PCB bill of materials into the PLM
-> database. It is deliberately scoped to **parts + revisions** only — no product,
-> variant or BOM-structure (parent/child) import (see §2.4).
+> This plan defines **two agent skills** under `<plm-plugin>/.agents/skills/`:
+> 1. **`kicad-export`** — read KiCad schematic(s) (`*.kicad_sch`, no other input) and produce
+>    a canonical `bom.csv` plus fetched datasheets and images per part.
+> 2. **`part-import`** — read the canonical `bom.csv` (or a foreign BOM CSV via column
+>    mapping) and import parts, manufacturer links, datasheets and images into the PLM
+>    **exclusively through the REST API** of a running DokuWiki/PLM instance.
+>
+> **No direct DB or media-library access anywhere.** The scripts never open
+> `plmdb.sqlite3` and never touch `data/media/` — everything goes through HTTP.
 
 ---
 
 ## 1. Goal & non-goals
 
-**Goal.** Give the agent a reusable, deterministic way to get PLM master data out of a
-PCB project:
+**Goal.** Give the agent a reusable, deterministic way to get PLM master data out of a PCB
+project in two steps, with intermediate files under the project's `build/` directory:
 
-- **Path A — CSV:** import a BOM CSV (default mapping: **KiCad** export; other
-  exporters supported via a documented **column mapping**).
-- **Path B — KiCad schematic:** read `*.kicad_sch` directly (symbols → parts)
-  with the same resolution pipeline as Path A.
+- **Step 1 — `kicad-export`:** `*.kicad_sch` → canonical `build/kicad-export/bom.csv` +
+  per-part datasheets and images fetched from the part's distributors (Mouser, Farnell,
+  Reichelt, Völkner — API where available).
+- **Step 2 — `part-import`:** `bom.csv` → PLM via REST API. Existence check is **MPN-first**
+  (KiCad files carry only the MPN). New parts get a generated IPN (naming template), a
+  manufacturer company (created when missing) + MPN link, the datasheet attached to the
+  revision (document category "Datasheet", created automatically) and the image attached
+  as the revision logo.
 
-Both paths resolve rows against existing `plm_part` rows and, after a **dry-run** that
-reports every resolution, import **all-or-nothing**: if any row cannot be resolved
-satisfactorily, *nothing* is written.
+Both skills share one project-local config (`build/plm-config.json`, created on first use)
+and an auth file. The import presents its full **import proposal** before applying — the
+user can modify rows or say "accept" (analogous to a plan approval).
 
 **Non-goals (this plan):**
 
-- Importing BOM *structure* (which part is used where, quantities per parent) — that is
-  the `plm_product`/`plm_product_variant`/`plm_part_item` world and a separate effort.
+- Importing BOM *structure* (which part is used where, quantities per parent) — that is the
+  `plm_product`/`plm_product_variant`/`plm_part_item` world and a separate effort.
 - Supplier (SPN) data.
-- Any change to the PHP/JS UI. The skill is CLI/agent-side only.
+- Any change to the PHP/JS UI or the plugin's PHP/DB layer. The skills are CLI/agent-side
+  only; the known `content/*` role-gate gap (§9.1) is documented, not fixed.
+- Direct DB writes, media-folder writes, or `sqlite3` usage of any kind.
 
-## 2. Decisions already fixed by the user (2026-12-10)
-
-These were asked and answered; they are **not** open options:
-
-1. **Input formats:** column mapping with **KiCad CSV as the default**; plus
-   **direct KiCad schematic** support (Path B).
-2. **Part identity:** waterfall **MPN → IPN → description**.
-3. **Master-data gaps:** **dry-run first; all-or-nothing apply.** If any row would
-   fail, reject the whole import and report which row(s) failed.
-4. **Artifact location:** `<plm-plugin>/.agents/skills/part-import/` with `SKILL.md`
-   and Python script(s) (name per §5).
-
-## 3. Domain facts (verified)
-
-### 3.1 Target tables
-
-| Table | Columns (import-relevant) | Notes |
-|---|---|---|
-| `plm_part` | `id`, `ipn` **UNIQUE NOT NULL**, `description`, `category_id` (nullable FK → `plm_categories`) | The identity key is `ipn`; description is *data*, not an identity key at the DB level. |
-| `plm_part_revision` | `id`, `part_id` (FK RESTRICT), `revision_tag` **UNIQUE (globally!)**, `status_id` | `revision_tag` is globally unique — import must generate tags, not reuse `v1` everywhere. |
-| `plm_manufacturer_part` | `id`, `part_ipn_id` (FK RESTRICT), `manufacturer_id` (FK RESTRICT), `mpn` **UNIQUE NOT NULL**, `description` | MPN is globally unique across all parts; the waterfall's MPN step means: if MPN X is already attached to *any* part, that part is the match — regardless of which part the row "looks like". |
-| `plm_categories` | `id`, `name` UNIQUE, `description`, `sort_order`, `active`, `isComposite` | `isComposite` must be set correctly: BOM parts imported here are **components** (typically `isComposite=0`); misclassifying as composite makes them appear expandable in the BOM tree. |
-| `plm_companies` | `id`, `name` UNIQUE, `type_id` (FK → `plm_company_types`), `description` | Manufacturer companies. No `active` column. |
-| `plm_company_types` | `id`, `name` UNIQUE, … | Live DB has `MAN`/`SUP`/`BOT` — manufacturer companies use type `MAN` (§3.2a). The script resolves the type by name (default `MAN`) and fails if it is absent. |
-| `plm_status` | `id`, `name` UNIQUE, `active` | Revision status; import picks one (see §6.4). |
-
-**Implication:** the import can create rows in `plm_categories`, `plm_companies`,
-`plm_part`, `plm_part_revision`, `plm_manufacturer_part`. Everything else is read-only.
-
-### 3.2 DB access
-
-- Live DB file: `<wiki>/data/meta/plmdb.sqlite3` (per plugin AGENTS.md §3.5; the
-  script must locate it by walking up from the script's own path to the wiki root —
-  i.e. `<script>/../../../..` for `<plm>/.agents/skills/part-import/` — and **verify**
-  by checking for the `plm_part` table before touching anything).
-- The script is **idempotent** by design: it re-resolves against the *current* DB on
-  every run; re-running after a successful import produces a no-op report.
-- Writes happen in a **single `sqlite3` transaction** (all-or-nothing is then a
-  property of the transaction, on top of the dry-run gate).
-- Python 3 standard library only (`sqlite3`, `csv`, `argparse`) — no new dependencies
-  (Python 3.14 verified available on this machine).
-
-### 3.2a Live-DB facts (verified 2026-12-10, read-only)
-
-- `plm_status`: `1 In Progress`, `2 Released`, `3 Obsolete` (all active) — **there is
-  no "New" status.** The import's default status is therefore **`In Progress`**
-  (override with `--status`); §6.4's "missing status → exit 2" guard still applies.
-- `plm_company_types`: `1 MAN`, `2 SUP`, `3 BOT` — **there is no type literally named
-  "Manufacturer"**; manufacturer companies carry type `MAN`. The script resolves the
-  manufacturer type by name, defaulting to **`MAN`** (`--company-type` overrides);
-  a missing type is a hard environment error, never a guess.
-- `plm_categories` are short codes (`ELP`, `MEP`, `EMP`, `ASY`, `MOD`, `MAT`, `HMI`,
-  `MAN`) — a KiCad BOM will essentially **never** carry a category column, so the
-  common case is "no category" (§6.3: `category_id = NULL` + per-row warning) or a
-  `default_category` from the mapping file.
-- Live data at the time of writing: 28 parts, 28 revisions, 1 MPN, 3 companies
-  (all type `BOT`). Import runs in this environment hit the small-data code paths
-  first; the scratch-DB replay (§10.4) must also test against a DB with ≥2 rows
-  colliding on the identity waterfall steps.
-
-### 3.3 What a "row" is
-
-A BOM row = one distinct part type. KiCad aggregates identical references into one
-BOM row with a quantity; the script must also **re-aggregate** rows that differ only
-in whitespace/case, so the same physical part is never imported twice.
-
-## 4. Path A — CSV import
-
-### 4.1 Canonical column set
-
-The skill defines a **canonical model**; every input format is mapped onto it:
-
-| Canonical field | Meaning | Required |
-|---|---|---|
-| `references` | designator string, e.g. `R1, R2, R3` (not stored — PLM parts carry no designators; used for reporting only) | yes |
-| `description` | human-readable value, e.g. `10 kΩ resistor` | yes |
-| `mpn` | manufacturer part number, may be empty | no |
-| `manufacturer` | manufacturer name, may be empty (only used when `mpn` present) | no |
-| `quantity` | integer ≥ 1 | yes |
-| `category` | target PLM category name (see §6.3) | no |
-| `dnp` | do-not-place flag (`Y`/`N`, KiCad) | no |
-
-### 4.2 Default mapping — KiCad BOM CSV
-
-KiCad "Build BOM" CSV export, first row the header:
+## 2. Skill artifact layout
 
 ```
-Reference,Value,Footprint,DNP,Quantity,LCSC
-R1, R2,10k,Resistor_SMD:R_0603_1608Metric,N,2,C12345
-```
-
-- Column names are matched **case-insensitively**, whitespace-trimmed, so
-  minor header variations still work.
-- Default canonical mapping: `Reference`→`references`, `Value`→`description`,
-  `Footprint`→(stored nowhere by default; see §6.5 option), `DNP`→`dnp`,
-  `Quantity`→`quantity`, `LCSC`→(`manufacturer`=LCSC, `mpn`=value of LCSC column).
-  A `Manufacturer Part Number` column, if present, takes precedence over LCSC.
-
-### 4.3 Custom mapping
-
-For non-KiCad exporters (JLC, Altium, …) the script takes `--mapping FILE`
-(or `--map "canonical=column,canonical=column,..."`):
-
-- `FILE` is a two-column CSV or a simple `canonical=column` line list (no BOM,
-  UTF-8). It must cover at least `description` and `references`;
-  `quantity` defaults to `1` per row when unmapped.
-- Unknown exporter columns are ignored (reported in the summary); unmapped
-  canonical fields get their defaults (`mpn`/`manufacturer`/`category` empty,
-  `dnp` = N).
-- `SKILL.md` ships a worked example: **JLC extended BOM** (`Designator,
-  Footprint,Description,Package,MPN,LCSC,Qty` → `references=Designator,
-  description=Description, mpn=MPN, manufacturer=LCSC? no: MPN's manufacturer is
-  not in the file, so `mpn=MPN` and `manufacturer` left empty, `quantity=Qty`).
-
-### 4.4 CSV parsing rules
-
-- UTF-8, BOM tolerated; `csv` module with sniffed delimiter (`,`/`;`) — KiCad on
-  some locales exports `;`.
-- A row missing `description` (after trimming) is a **hard error** (it is the
-  fallback identity — §6.2).
-- `quantity` must parse as an integer ≥ 1, else hard error.
-- Blank lines and trailing whitespace are skipped silently.
-
-## 5. Skill artifact layout
-
-```
-lib/plugins/plm/.agents/skills/part-import/
+lib/plugins/plm/.agents/skills/kicad-export/
 ├── SKILL.md                  # frontmatter (name/description) + agent-facing guide
-├── pcb_bom_import.py         # the CLI (single file, stdlib only)
-└── README.md                 # human docs: mapping tables, examples (optional, thin)
+└── kicad_export.py           # the CLI (single file, stdlib only)
+
+lib/plugins/plm/.agents/skills/part-import/
+├── SKILL.md
+└── part_import.py            # the CLI (single file, stdlib only)
 ```
 
-`SKILL.md` frontmatter (modelled on the existing `bye` skill):
+Both scripts are **Python 3 standard library only** (`urllib`, `csv`, `json`, `argparse`,
+`html`) — no `requests`, no new dependencies.
+
+`SKILL.md` frontmatter (modelled on the existing `bye` skill), e.g. for part-import:
 
 ```yaml
 ---
 name: Part Import
-description: Import parts + part revisions from a PCB BOM (CSV with column mapping,
-  default KiCad) or directly from KiCad *.kicad_sch files into the PLM database.
-  Always dry-run first, then apply all-or-nothing. Use when the user asks to import
-  a BOM, a PCB's parts, or a KiCad project's parts into the PLM.
+description: Import PCB parts (from a canonical bom.csv or a foreign BOM CSV with column
+  mapping) into the PLM via the REST API only. Generates IPNs from a naming template,
+  checks/creates manufacturers, attaches datasheets and images. Always plan first, then
+  apply only the user-accepted import plan. Use when the user asks to import a BOM or a
+  KiCad project's parts into the PLM.
 ---
 ```
 
-CLI contract:
+## 3. File layout & configuration
+
+### 3.1 Intermediate files (per project, not checked in)
+
+The skills operate inside a **PCB project directory** (the directory containing the
+`.kicad_pro` file). Intermediate files live under `<projekt>/build/` and are **not** part
+of any git repository (the project's `.gitignore` should ignore `build/`; if it doesn't,
+the first run adds the entry when the project is a git repo):
 
 ```
-pcb_bom_import.py preview --csv FILE [--mapping FILE | --map "…"] [--include-dnp]
-pcb_bom_import.py preview --kicad FILE [FILE …] [--include-dnp]
-pcb_bom_import.py apply   --csv FILE [same options as preview]
-pcb_bom_import.py apply   --kicad FILE [FILE …] [same options as preview]
+<projekt>/build/
+├── plm-config.json            # shared config (§3.2)
+├── kicad-export/
+│   ├── bom.csv                # canonical BOM
+│   ├── export-manifest.json   # per-row assets: datasheet/image file + source URL
+│   ├── datasheets/            # <mpn>.pdf (or <slug>.pdf when no MPN)
+│   └── images/                # <mpn>.<ext>
+└── part-import/
+    ├── import-plan.json       # the resolved, user-acceptance-ready plan (§6.8)
+    └── reports/               # human-readable reports (per run, timestamped)
 ```
 
-- `preview` **never writes** (it opens the DB read-only, `mode=ro`).
-- `apply` runs the identical resolution, then writes in one transaction.
-  Exit codes: `0` = nothing to do or success, `1` = resolution failure (details
-  on stdout), `2` = environment error (DB not found, tables missing, …).
-- The agent's workflow per `SKILL.md`: always `preview` first, show the user the
-  report, get confirmation, then `apply`. The script itself refuses `apply`
-  without the same resolution passing.
+### 3.2 Shared config — `<projekt>/build/plm-config.json`
 
-## 6. Resolution pipeline (shared by both paths)
+The plugin is a **public GitHub repo**, so no instance-specific values ship with it;
+everything below is created/asked on **first use** (§3.4):
 
-### 6.1 Aggregation & normalization
+```json
+{
+  "wiki_url": "http://<host>/doku.php",
+  "auth_file": "~/.config/dokuwiki/plm/credentials",
+  "default_category": "ELP",
+  "datasheet_category": "Datasheet",
+  "company_type": "MAN",
+  "skip_dnp": true,
+  "column_mapping": { "references": "Reference", "description": "Value", … },
+  "naming": {
+    "prefix": "ELP-",
+    "templates": {
+      "resistor":  "{prefix}R{value}-{power}-{size}",
+      "capacitor": "{prefix}C{value}-{size}",
+      "default":   "{prefix}{value}-{size}"
+    },
+    "normalization": { "1/10": "0.1", "100k": "R10k" }
+  },
+  "providers": {
+    "order": ["mouser", "farnell", "reichelt", "voelkner"],
+    "keys": { "mouser": "", "farnell": "" }
+  }
+}
+```
 
-Rows are normalized (trim, collapse internal whitespace, casefold for matching) and
-grouped by the **identity key** of §6.2. Quantities of merged rows are summed;
-reference lists concatenated (reporting only). If two *different* physical parts
-end up with the same identity key, that is a **hard error** (ambiguous BOM),
-reported with both reference lists.
-
-### 6.2 Identity waterfall (per fixed decision)
-
-For each aggregated row, in order:
-
-1. **MPN** — `mpn` non-empty → look up `plm_manufacturer_part.mpn` (exact match
-   after trim/casefold). If found: that MPN row's `part_ipn_id` **is** the part,
-   unconditionally (MPN is globally unique, so this cannot be ambiguous).
-2. **IPN** — `mpn` empty → the row must supply an IPN. In KiCad CSV the IPN is not a
-   standard column; the default mapping therefore **derives the IPN from the
-   description** (see §6.2a below) and looks it up in `plm_part.ipn`. A mapping file
-   can map a real IPN column (e.g. an internal number column) and the lookup uses it.
-3. **Description** — no IPN derivable/supplied → exact, casefold+normalized match
-   against `plm_part.description` **within the row's category** (when the row has a
-   category), else across all parts. If *more than one* part matches, it is a
-   **hard error** (ambiguous description); the report lists every candidate with its
-   IPN so the user can disambiguate by editing the BOM or the DB.
-
-#### 6.2a Deriving an IPN (default, no IPN column)
-
-Deterministic, reversible-ish derivation so re-imports hit the same rows:
-`IPN = "P-" + sha1(casefold(description) + "|" + (mpn or ""))[:10]` (uppercase hex).
-The mapping file may set `ipn=Column` to override with a real internal number
-column; when it does, §6.2 step 2 uses that column value directly and step 3 is
-still the last resort (description match) — a row with an IPN column whose value
-matches no part is **created** with that exact IPN (never derived), because an
-explicit internal number must be honored verbatim.
-
-### 6.3 Category resolution
-
-- Row carries a `category` (column-mapped) → resolve by name against
-  `plm_categories` (casefold). Unknown → the row is **provisional**: the dry-run
-  proposes to **create** the category (`isComposite = 0`, `active = 1`,
-  `sort_order` = max+1, description from the row's category text if any) and the
-  report lists it under "master data to create". All-or-nothing covers this: if the
-  user disagrees, they fix the BOM or the DB and re-run.
-- Row carries **no** category → the part is created/kept with `category_id = NULL`.
-  A NULL category is legal (`plm_part.category_id` is nullable) but the report flags
-  every such row as a warning (uncategorized parts are invisible to the
-  composite/component tree logic — `isComposite()` returns false for unknown ids,
-  which is actually correct for components).
-- A mapping file may pin a default category for all rows
-  (`default_category=Name` line) — still reported, still all-or-nothing.
-
-### 6.4 Revision creation
-
-- **Existing part** (matched in §6.2): the import does **not** create a revision —
-  the part already has at least one revision; inventing revisions would be noise.
-  The report says "existing, unchanged".
-- **New part**: create one revision with
-  `revision_tag = "v1" + suffix` where the suffix is a 4-char zero-padded counter
-  scoped to the run to keep the *global* `revision_tag` UNIQUE column happy even
-  when several parts are created in one import (e.g. `v1-0001`, `v1-0002`, …).
-  (Alternative: per-part `v1` with a pre-check that `v1` is globally free — rejected
-  because "v1 free" is not a meaningful invariant once multiple parts exist.)
-- **Status**: resolved by name from `plm_status` (casefold, `active=1` rows only).
-  Default **`In Progress`** (no "New" status exists in the DB — §3.2a);
-  `--status NAME` overrides. Missing/unknown status name →
-  environment error (exit 2) — the script will not guess.
-
-### 6.5 Manufacturer/company & MPN link
-
-When the row has `mpn` (and it was *not* already resolved by an existing MPN row —
-that case is covered by "existing, unchanged"):
-
-- `manufacturer` name present → resolve `plm_companies` by name (casefold, join
-  `type_id` to a company type named **`MAN`** — the DB has no "Manufacturer" type,
-  §3.2a — for validation; `--company-type NAME` overrides the type name). Unknown
-  company → proposed company creation (type resolved by name; **hard error** if
-  that type is missing — never guess a type).
-- `manufacturer` empty but `mpn` present → **hard error**: an MPN without a
-  manufacturer is meaningless in `plm_manufacturer_part` (NOT NULL FK). The report
-  tells the user to add the manufacturer column to the BOM. (KiCad LCSC export
-  always has the manufacturer implicit = LCSC; the default mapping sets it.)
-- New MPN link: `mpn` must be globally unique — guaranteed because the row was
-  unresolved (no existing MPN row with that value), and aggregation guarantees one
-  link per MPN per run; a second row with the same MPN in the same file is merged
-  in §6.1, a collision with an *existing* part is impossible by the waterfall order
-  (MPN would have matched in step 1).
-
-### 6.6 Edge cases (all hard errors unless stated)
-
-| Case | Behavior |
+| Field | Meaning |
 |---|---|
-| DNP row (`dnp = Y`) | **skipped by default**; `--include-dnp` imports it (it is still a part that exists in the catalogue). Report lists skipped DNP rows either way. |
-| Duplicate reference lists within one file (same part, different rows) | merged in §6.1. |
-| Same description, different MPN (or vice versa) | **hard error** — ambiguous; report both. |
-| Description present, MPN present, but MPN belongs to a *different* part with a different description | the MPN wins (waterfall order); the report notes the mismatch so the user can see the part was identified by MPN, not by the BOM's value text. |
-| Empty file / header only | exit 0, "nothing to import". |
-| DB locked by another connection | exit 2, clear message (SQLite single-writer). |
-| Non-UTF-8 CSV | exit 2 with the byte offset; suggest re-export. |
-| `quantity` < 1 or non-numeric | hard error, row reported. |
-| Category name maps to an **inactive** category | **hard error** (inactive rows are retired; importing into them would hide the part from dropdowns). |
+| `wiki_url` | Full URL of the wiki's `doku.php`. **Explicit, fail-closed** — never guessed from env vars or the network. All API calls go to `<wiki_url>?plm=/api/v1/…`. |
+| `auth_file` | Path to the credentials file (§3.3). |
+| `default_category` | Part category used for new parts (the API **requires** a valid `categoryId` — see §4.3); chosen interactively from `GET content/categories`. |
+| `datasheet_category` | Document category name for datasheet uploads (default `Datasheet`; created automatically, §6.7). |
+| `company_type` | Company type name for manufacturers (live DB: `MAN`/`SUP`/`BOT`; default `MAN`). |
+| `skip_dnp` | DNP handling (§5.4). |
+| `column_mapping` | Canonical-field → CSV-column map for **foreign** BOM CSVs (§6.1); empty for the canonical file. |
+| `naming` | IPN generation template + value normalization (§6.4). |
+| `providers` | Provider order + optional API keys (§5.6). |
 
-## 7. Path B — KiCad schematic (`.kicad_sch`)
+### 3.3 Auth file
 
-### 7.1 What it reads
+Created on first use by the wizard: `<auth_file>` (default
+`~/.config/dokuwiki/plm/credentials`), **chmod 600**, two lines:
 
-A `*.kicad_sch` file's `(symbol (lib_id …) (at …) (property "Value" "…")
-(property "Reference" "…") (property "Footprint" "…") (property "DNP" "Y"|"N"
-(invisible …)) …)` instances. Per schematic: collect symbol instances; each
-instance yields a raw row: `references` = its Reference, `description` = its Value,
-plus optional DNP and footprint. Instances with an empty Value are **hard errors**
-(unresolved symbols in the design). Multiple schematic files → rows merged through
-the identical §6 pipeline (one BOM per run, same as Path A).
+```
+<username>
+<password>
+```
 
-The **symbol's value text** is the only part-data KiCad reliably carries in the
-schematic; footprint is metadata only. MPN/manufacturer/category are **not** in the
-schematic → in Path B the waterfall always runs steps 2→3 (IPN-derived / description),
-and category resolution uses `default_category` from a mapping file or none.
-`SKILL.md` states this explicitly: Path B is for "get the *parts that exist*" when no
-BOM CSV is available; for full fidelity use Path A.
+The wiki uses `authplain` (verified `conf/dokuwiki.php`). The scripts authenticate with
+**HTTP Basic Auth** (`Authorization: Basic <user:pass>`) on every request — this is
+supported natively by this DokuWiki version (§4.1), so no session cookies or form tokens
+are involved. The file path (not the credentials) lives in the config, so the config can
+safely sit inside the project's `build/` dir.
 
-### 7.2 Parsing approach — **two options (decision needed)**
+### 3.4 First-run wizard
 
-Both are pure-stdlib, read-only, and stop at the per-symbol level (no sheet
-instances, no netlist — out of scope).
+Neither script ships config. On first use (no `plm-config.json` in `<projekt>/build/`):
 
-| | **Option B1 — strict nested S-expression parser (recommended)** | **Option B2 — line-based heuristic** |
+1. Ask for `wiki_url`; verify reachability (`GET <wiki_url>?do=index` or a light API GET).
+2. Ask for username + password; write the auth file (chmod 600); verify login
+   (`GET content/status` authenticated; 401 = hard stop).
+3. List `GET content/categories`, let the user pick `default_category`.
+4. Show the naming template; let the user edit prefix/templates/normalization (the
+   resistor example from the requirement: 100 kΩ, 1/10 W, 0805 → `ELP-R10k-0.1W-0805`).
+5. Ask for provider API keys (Mouser/Farnell, optional) and provider order.
+6. Write `plm-config.json`.
+
+Re-runs skip the wizard; `--config PATH` overrides the location.
+
+## 4. Verified API facts
+
+### 4.1 Access & auth
+
+- URL shape: `<wiki_url>?plm=/api/v1/…` — the `plm` input param is the API entry
+  (`action.php`, hook `DOKUWIKI_STARTED`).
+- **Basic Auth works for CLI clients:** `inc/auth.php` (Mort) parses
+  `Authorization: Basic …` into the login flow (lines 84–97); the web server is
+  Apache2 + **mod_php 8.5**, which passes the header to PHP natively.
+- `AbstractApi::requireAuthentication()` treats empty `REMOTE_USER` as 401. The scripts
+  treat **any 401/403 as a hard environment error** (exit 2) and stop.
+- **Known gap (documented, out of scope):** `ContentApi` calls neither
+  `requireAuthentication` nor `requireRole` — `content/*` routes are currently
+  ungated. The scripts still authenticate and still fail on 401.
+
+### 4.2 `ContentApi` — generic CRUD
+
+| Method | Route | Notes |
 |---|---|---|
-| How | ~80-line tokenizer → tree; walk `(symbol …)` nodes, read `(property "Value" …)` / `"Reference"` / `"Footprint"` / `"DNP"`. | Regex per line: match `(symbol` … collect `(property "X" "Y")` until balanced close; split on parentheses only inside quotes. |
-| Pros | Correct on any valid KiCad file; handles quoted strings with spaces/parens (values like `"10 kΩ (±5%)"`); easy to unit-test with fixtures; the tree is reusable if Path B ever extends to footprints/units. | ~30 lines; zero parser edge cases to reason about in review. |
-| Cons | A few more lines of code to review; must handle the file-level `(kicad_sch (version …) (symbol …)* )` wrapper. | Fragile to value strings containing `)` outside quotes (KiCad *does* quote them, but hand-edited or third-party files may not); silent data loss risk if a line wraps. |
-| Risk | Low — KiCad's own format is strict; fixtures in the repo cover it. | Medium — hard failures are detectable (missing Reference/Value), *silent* mis-parses are not. |
+| GET | `content/<view>` | list; optional query params passed to the service |
+| GET | `content/<view>/<id>` | single object |
+| POST | `content/<view>` | create; JSON body; server strips `id` |
+| PUT | `content/<view>/<id>` | update; JSON body |
+| DELETE | `content/<view>/<id>` | delete |
 
-**Recommendation: B1.** The strictness is exactly what makes Path B trustworthy; the
-parser is small enough that the whole skill stays stdlib-only.
+Errors: HTTP 400 + `{"status":400,"message":…,"trace":…}`; 401 when unauthenticated.
+Views (from `PlmMgrService::getSubService`): `parts`, `versions`, `products`, `variants`,
+`companies`, `companytypes`, `categories`, `documentcategories`, `status`, `bom`, …
 
-### 7.3 Version guard
+### 4.3 Payloads (verified in `src/service/`)
 
-Read `(version N)` from the header; the script supports the format versions it was
-tested against (KiCad 8 = version 20240101, KiCad 7 = 20221018 — verified against
-one sample of each at implementation time; unsupported → exit 2 with the version
-seen). This prevents silent breakage when KiCad bumps its format.
+- **Part** (`PlmMgrParts::create`): `ipn` (required, non-empty, unique),
+  `categoryId` (**required** — must exist, `NULL` impossible, missing → throw),
+  `description` (optional). Creating a part **auto-creates the revision**
+  `"<ipn> / Rev. A"` with status id 1 (no separate revision call needed; old-plan §6.4 /
+  §9.1 obsolete). `update` requires `id` + `ipn`; a missing `categoryId` defaults to 1.
+- **Category** (`PlmMgrCategories::create`): `name` required; `description`/`active`/
+  `sortorder`/`composite` optional (defaults `''`/`false`/`0`/`false`).
+- **Company** (`PlmMgrCompanies::create`): `name` required, `typeId` required (must
+  exist), `description` optional. Read shape: `{id, name, description, typeId}`.
+  Live company types: **1=MAN**, 2=SUP, 3=BOT → manufacturers use `typeId` of type `MAN`
+  (resolved by name from `GET content/companytypes`; a missing type is a hard env error).
+- **Document category** (`PlmMgrDocumentCategories::create`): `name` required;
+  `description`/`active`/`sortOrder` optional. The live DB currently has **no**
+  "Datasheet" category (ROHS/REACH-Conformity, Schematic, CAD Drawing, PCB Drawing,
+  Other) — the import creates it automatically and idempotently (§6.7).
+- **Manufacturer part** (`PlmMgrPartManufacturer::create`): `partId` +
+  `manufacturerId` + `mpn` (non-empty) required. **MPN is globally unique**
+  (`assertMpnFree`); a duplicate (part, manufacturer) link is rejected; the company must
+  exist.
+- **Part read shape** (`WebObjectsFactory::buildPartData`):
+  `{id, ipn, description, categoryId, manufacturer:[{manufacturerId, mpn}]}`.
+- **Revision read shape** (`buildRevisionData`):
+  `{id, revisionTag, statusId, part_id, part_ipn, …}` → `GET content/versions` filtered
+  by `part_id` yields the auto-created revision's id (needed for the attachment routes).
+- **Document upload** (`POST documents/<revisionId>`, role author): multipart field
+  `file` + optional field `category` (category **name**, resolved server-side; unknown →
+  default "Other"). Stored under the media base; bytes served only via the authed
+  download route.
+- **Logo upload** (`POST logo/<revisionId>`, role author): multipart `file`,
+  **image extensions only**, one logo per revision (replace-on-reupload).
 
-## 8. Report format (stdout, identical for preview & apply)
+### 4.4 Provider facts (researched 2026-12-13)
+
+- **Mouser** — official API (api.mouser.com, search by part number) — **API key required**.
+- **Farnell / element14** — official API — **API key required**.
+- **Reichelt**, **Völkner** — no public API → product-page extraction (datasheet PDF link
+  + product image), best-effort.
+- Without a key, a provider's API path is simply skipped (§9.6); without any working
+  provider for a row, the row still exports/imports — attachments are optional.
+
+## 5. Skill 1 — `kicad-export`
+
+### 5.1 Input
+
+**Only** `*.kicad_sch` files (one or more per run). No CSV input — this skill's output is
+the canonical CSV.
 
 ```
-PLM part import — preview (csv: kicad_bom.csv, 23 rows → 18 aggregated)
-DB: /mnt/…/synthhead-wiki/data/meta/plmdb.sqlite3 (ro)
+kicad_export.py export FILE [FILE …] [--include-dnp] [--no-fetch]
+```
 
-MATCHED (existing, unchanged)      12
-  R1,R2  10k            [mpn C12345 → part 7 "Resistor 10kΩ 0603"]
-  …
+- `--no-fetch` skips the provider fetcher (rows without datasheet/image in the manifest).
+- Exit codes: `0` success (possibly with per-row fetch warnings), `1` parse/content
+  error, `2` environment error (config missing → run the wizard; file not a kicad_sch).
+
+### 5.2 Parsing — strict S-expression parser (fixed decision)
+
+A ~80-line pure-stdlib tokenizer → tree (old-plan option **B1**): walk `(symbol …)`
+nodes, read `(property "Value" …)` / `"Reference"` / `"Footprint"` / `"DNP"`, and **all
+additional custom properties** (e.g. `MPN`, `Manufacturer`, `LCSC` — §5.5). Handles quoted
+strings with spaces/parens/Ω correctly. Version guard: read `(version N)` from the
+header; supported versions are those tested at implementation time (KiCad 8 = 20240101,
+KiCad 7 = 20221018); unsupported → exit 2 with the version seen. No sheet instances, no
+netlist — out of scope.
+
+### 5.3 Canonical `bom.csv`
+
+Columns (header row, UTF-8, `csv` module):
+
+| Column | Meaning | Required |
+|---|---|---|
+| `references` | designators `R1, R2, …` (reporting only — PLM parts carry no designators) | yes |
+| `value` | raw symbol Value text | yes |
+| `description` | value, trimmed/whitespace-collapsed | yes |
+| `mpn` | from custom symbol field when present (§5.5), else empty | no |
+| `manufacturer` | from custom symbol field when present, else empty | no |
+| `quantity` | integer ≥ 1 (instances of the same part are aggregated) | yes |
+| `dnp` | `Y`/`N` | no |
+| `category` | optional explicit category name | no |
+
+Aggregation: instances are grouped by (casefolded `mpn` when present, else casefolded
+`value`); quantities summed, references concatenated. Two *different* physical parts
+colliding on the group key is a hard error (exit 1, both reference lists reported).
+
+### 5.4 Footprint & DNP
+
+- **Footprint is ignored** (not a PLM concept; fixed decision, old §9.3 A).
+- **DNP rows are skipped by default** (fixed decision, old §9.4 A); `--include-dnp`
+  exports them. Skipped rows are reported either way.
+
+### 5.5 Custom symbol fields (open design point)
+
+MPN/manufacturer/category are **not** standard schematic properties. The parser collects
+**all** non-standard properties per symbol instance into the row; which field names map
+to `mpn`/`manufacturer`/`category` (e.g. `MPN`, `Manufacturer`, `LCSC Part #`) is
+project-library dependent and is decided on the **first real project** (then recorded in
+the config as `field_mapping`). Until then: unknown field names are copied verbatim into
+a free-form `extra` JSON column in `bom.csv` so no information is lost, and `mpn` stays
+empty.
+
+### 5.6 Provider fetcher (datasheet + image per row)
+
+For each aggregated row, in the configured provider order (default
+`mouser → farnell → reichelt → voelkner`):
+
+- **Mouser** (key set): API search by MPN (or value text when MPN empty) → datasheet
+  URL + product-image URL.
+- **Farnell** (key set): same via its API.
+- **Reichelt / Völkner** (no API): site search by MPN/value, parse the first plausible
+  product page, extract the datasheet PDF link and the main product image. Best-effort
+  — any failure (network, layout change, no hit) logs a warning and moves to the next
+  provider. **A provider failure never fails the export.**
+- Politeness: short delay between requests; per-row cache — files already present in
+  `datasheets/`/`images/` are not re-fetched (re-runs are cheap and idempotent).
+- Downloads are validated: datasheets must be non-empty and PDF (or another document
+  MIME); images must be a decodable image of an allowed extension (`png/jpg/jpeg/webp/
+  svg` — the logo route allows exactly the image extensions the plugin uses). Anything
+  else is discarded with a warning.
+
+### 5.7 Output files & manifest
+
+- `bom.csv` per §5.3.
+- `datasheets/<mpn>.pdf` / `images/<mpn>.<ext>` (`<slug>` derived from the value when
+  the row has no MPN).
+- `export-manifest.json`:
+
+```json
+{
+  "source": ["board.kicad_sch"],
+  "generated": "2026-12-13T…",
+  "rows": [
+    {
+      "csv_row": 1,
+      "mpn": "RC0805FR-0710KL",
+      "datasheet": { "url": "https://…", "file": "datasheets/RC0805FR-0710KL.pdf" },
+      "image":     { "url": "https://…", "file": "images/RC0805FR-0710KL.png" }
+    }
+  ]
+}
+```
+
+Rows without a fetchable asset carry `"datasheet": null` / `"image": null` (or are
+absent). The part-import skill reads `bom.csv` **plus** this manifest; the files are
+referenced by path relative to `build/kicad-export/`.
+
+## 6. Skill 2 — `part-import`
+
+### 6.1 Input
+
+- **Canonical:** `<projekt>/build/kicad-export/bom.csv` + `export-manifest.json` + the
+  asset files (the normal path after step 1).
+- **Foreign BOM CSV** (JLC, Altium, …): any CSV, mapped via `column_mapping` in the
+  config (`--mapping` CLI override). Must cover at least `description` (+ `references`
+  when available); `quantity` defaults to 1 per unmapped row. Attachments are only
+  available when a manifest is provided (`--manifest`); otherwise the row imports as
+  part + MPN link only. `SKILL.md` ships a worked JLC example.
+- CSV rules: UTF-8 (BOM tolerated), delimiter sniffed (`,`/`;`), header matched
+  case-insensitively; missing `description` → hard error; `quantity` must be an integer
+  ≥ 1.
+
+```
+part_import.py plan  [--bom FILE] [--manifest FILE] [--mapping FILE | --map "…"]
+part_import.py apply --plan FILE
+```
+
+### 6.2 Login & connectivity
+
+- Credentials from `auth_file` (§3.3); every request carries `Authorization: Basic`.
+- Startup checks (any failure → exit 2, nothing written): wiki reachable, login OK,
+  `GET content/status` answers. **401/403 is always a hard stop.**
+
+### 6.3 Existence check — **MPN-first** (fixed decision)
+
+Matching index (loaded once, 6 GETs): `content/parts` (incl. `manufacturer[]`),
+`content/categories`, `content/companies`, `content/companytypes`,
+`content/documentcategories`, `content/status`. Resolution runs **client-side**:
+
+1. **MPN (primary).** Row has `mpn` → exact match (trimmed, casefolded) against
+   `parts[].manufacturer[].mpn`. A hit means: that part **is** the match
+   (MPN is globally unique — unambiguous by construction). If the row also carries a
+   `manufacturer` name that differs from the matched link's company name, the proposal
+   notes the mismatch (the user can correct the row before acceptance).
+   Rationale: KiCad files carry only the MPN — properties/IPN are not reliable keys.
+2. **IPN (fallback, MPN-less rows only).** Exact match of the **generated IPN**
+   (§6.4) against `parts[].ipn` — this makes re-runs idempotent.
+3. **Description (last resort, MPN-less rows only).** Exact, casefold+normalized match
+   against `parts[].description`. More than one candidate → **hard error** (ambiguous);
+   the report lists all candidates.
+
+A row that matches nothing is **planned for creation** (new part + generated IPN).
+
+### 6.4 IPN generation (naming template)
+
+For rows **planned for creation**, the IPN is generated from the row's attributes via
+the `naming` config (§3.2):
+
+- Attribute extraction from `value`/`description` text (value, power, size, …) using
+  small per-type extractors (resistor/capacitor/…) plus the `normalization` map
+  (e.g. `1/10 → 0.1`, `100k → R10k`).
+- Template selection by part type; `{prefix}` etc. from config. Worked example (from the
+  requirement): resistor `100k 1/10W 0805` → **`ELP-R10k-0.1W-0805`**.
+- The generated IPN is **always shown in the import proposal** — the user may edit any
+  generated IPN before acceptance (edits land in `import-plan.json`, §6.8).
+- Existing (matched) parts keep their IPN — generation never rewrites it.
+- Determinism: same input + same config → same IPN, so re-runs match (step 2).
+
+### 6.5 Category
+
+- The API **requires** a valid `categoryId` on part creation (NULL impossible).
+- Row carries `category` → resolve by name (casefold) against the index; unknown →
+  planned **category creation** (`POST content/categories {name, description}`), listed
+  in the proposal under "master data to create".
+- No `category` on the row → `default_category` from the config (chosen in the wizard).
+- An **inactive** category target is a hard error (retired rows would hide the part).
+
+### 6.6 Manufacturer check & MPN link
+
+For every row carrying an `mpn`:
+
+- Resolve the manufacturer **company** by name (case-insensitive) against
+  `content/companies`. Missing → planned **company creation**:
+  `POST content/companies {name, typeId: <id of type MAN>, description: ""}`
+  (type resolved by name from `content/companytypes`; a missing type is a hard env
+  error — never guess).
+- Plan the MPN link: `POST content/partmanu {partId, manufacturerId, mpn}`.
+  - Matched part without that (company, mpn) link → planned.
+  - Matched part **with** the link already → skipped (reported).
+  - MPN already used by a *different* part than the row resolved to → **conflict** in
+    the proposal (the global uniqueness makes a second link impossible); the user must
+    edit the row (usually: accept the MPN-matched part instead of creating a new one).
+- Row has `mpn` but no `manufacturer` name → **hard error** (an MPN without a
+  manufacturer is meaningless — `manufacturerId` is a NOT NULL FK); the report tells
+  the user to add the field (or fix the KiCad symbol fields).
+
+### 6.7 Attachments (datasheet → document, image → revision logo)
+
+- **Document category "Datasheet" is created automatically and idempotently** before
+  the first upload: name check against `content/documentcategories`; missing →
+  `POST content/documentcategories {name: "Datasheet"}`. (Live DB currently has no such
+  category.)
+- **Datasheet:** `POST documents/<revisionId>` — multipart `file` (the PDF from
+  `build/kicad-export/datasheets/`) + field `category` = `datasheet_category` config
+  value.
+- **Image:** `POST logo/<revisionId>` — multipart `file` (from `build/kicad-export/
+  images/`), image extension only (the route rejects anything else).
+- **Revision id:** new parts' auto-revision (`"<ipn> / Rev. A"`) is resolved via
+  `GET content/versions` filtered by `part_id` (read shape verified, §4.3).
+- **Scope:** attachments are planned for **new parts** (their auto-revision). For
+  matched (existing) parts, attachments are listed in the proposal as optional
+  per-row actions (default: skipped) — the existing revision is likewise resolved via
+  `content/versions`.
+- Missing asset file (null in the manifest) → simply no attachment planned; never an
+  error.
+
+### 6.8 Interactive import proposal (mandatory before apply)
+
+`plan` **never writes anything to the PLM**. It:
+
+1. Loads the matching index (§6.3), resolves every row (match / create / conflicts),
+   generates IPNs (§6.4), plans categories/companies/links/attachments.
+2. Prints a human-readable report to stdout (format below) **and** writes the machine
+   form `<projekt>/build/part-import/import-plan.json` — every planned operation with
+   its payload, one entry per row:
+
+```json
+{
+  "wiki": "…", "generated": "…",
+  "operations": [
+    { "op": "create_company",  "payload": { "name": "Yageo", "typeId": 1 } },
+    { "op": "create_category", "payload": { "name": "ELP" } },
+    { "op": "create_doc_category", "payload": { "name": "Datasheet" } },
+    { "op": "create_part", "row": 1,
+      "payload": { "ipn": "ELP-R10k-0.1W-0805", "categoryId": 1,
+                   "description": "100k 1/10W 0805" },
+      "then": [ { "op": "create_partmanu",
+                  "payload": { "mpn": "RC0805FR-0710KL", "manufacturer": "Yageo" } },
+                { "op": "upload_document", "file": "datasheets/…pdf",
+                  "category": "Datasheet" },
+                { "op": "upload_logo", "file": "images/….png" } ] }
+  ],
+  "matched": [ { "row": 2, "partId": 7, "ipn": "…", "via": "mpn",
+                 "missing": [] } ],
+  "errors": []
+}
+```
+
+3. **The agent then presents the proposal to the user — analogous to a plan:**
+   the full report plus the per-row table (action, IPN, category, manufacturer+MPN,
+   datasheet, image, match source). The user may **modify** any row (change IPN,
+   category, manufacturer, skip a row, add/remove an attachment — the agent edits
+   `import-plan.json` accordingly and re-presents) or say **"accept"**.
+4. Only the **accepted** plan file is applied:
+   `apply --plan <projekt>/build/part-import/import-plan.json`. The script refuses to
+   apply a plan containing entries in `errors`, and re-verifies each payload's
+   preconditions (e.g. MPN still free) before issuing it; a precondition that no longer
+   holds aborts with a clear message (the user re-runs `plan`).
+
+Report format (stdout, `plan` and `apply` share it):
+
+```
+PLM part import — plan (bom: build/kicad-export/bom.csv, 23 rows → 18 aggregated)
+Wiki: http://… (auth OK as <user>)
+
+MATCHED (existing)                12
+  R1,R2  10k 1/10W 0603   via mpn C12345 → part 7 "…"
 NEW PARTS                          5
-  C7       100n 0603    → part "P-1A2B3C4D5E" (cat "ELP", status In Progress)
-                              + mpn C2204210 @ LCSC (company exists)
-MASTER DATA TO CREATE              1
-  category "ELP" (isComposite=0)
+  C7     100n 0603        → "ELP-C100n-0603" (cat "ELP")
+                               + mpn C2204210 @ LCSC (company exists)
+                               + datasheet datasheets/C2204210.pdf (→ "Datasheet")
+                               + image images/C2204210.png (→ revision logo)
+MASTER DATA TO CREATE              2
+  company "Yageo" (type MAN)      category "ELP"
+CONFLICTS / ERRORS                 0
 SKIPPED (DNP)                      2
-  J3         CONN USB
-ERRORS                             1
-  ✗ row 17: MPN "C999" without manufacturer (add a manufacturer column)
 
-RESULT: FAIL — 1 error. Fix the BOM and re-run preview.
+RESULT: OK — plan written to build/part-import/import-plan.json
+        → present to user; apply only after "accept".
 ```
 
-On `apply` success, the same report plus a final line
-`RESULT: OK — 5 parts, 5 revisions, 1 category created (transaction committed).`
+### 6.9 All-or-nothing & idempotency (API-only semantics)
 
-The report is deliberately human-shaped: the agent shows it verbatim to the user;
-`SKILL.md` says so.
+- **Resolution-level gate:** if any row is unresolved (hard errors above), the plan is
+  marked FAIL and **nothing** is applied — same semantics as the old plan, now enforced
+  by the plan/accept flow instead of a DB transaction.
+- **Idempotent re-runs:** a re-run after a successful apply matches every created part
+  again (MPN or generated IPN), so the new plan is a no-op (or only the missing
+  attachments).
+- **Documented risk:** there is no cross-HTTP transaction. If `apply` dies mid-way
+  (network drop, server 500), some operations may already be committed. Mitigations:
+  the plan lists operations in a safe order (§6.10), every operation is individually
+  idempotent or precondition-checked, and a re-run of `plan` + `apply` converges to the
+  intended state. This is explicitly accepted ("wir versuchen den API-Weg").
 
-## 9. Options (open decisions — approval required)
+### 6.10 Apply order
 
-### 9.1 Revision tagging for new parts (§6.4)
+1. `create_doc_category` ("Datasheet") — once, if planned.
+2. `create_company` entries (payloads carry the resolved `typeId`).
+3. `create_category` entries.
+4. Per row, in CSV order: `create_part` → capture `partId` → `GET content/versions`
+   (filter `part_id`) → `create_partmanu` (manufacturer resolved to id) →
+   `upload_document` → `upload_logo`.
+   On the first **unexpected** error (not a precondition re-check failure) the apply
+   **stops**, reports exactly which operations completed, and tells the user to re-run
+   `plan` (the completed operations are then matched/skipped, the rest re-planned).
+5. Final report: operations executed, skipped (already present), failed.
 
-- **A (recommended):** `v1-NNNN` per run — globally unique by construction, no
-  pre-check queries, monotonic within a run.
-- **B:** plain `v1` with a global pre-check (skip/overwrite logic needed when `v1`
-  is taken) — nicer tags, extra failure modes, and "v1 taken by another part" is
-  normal after the first import, so the pre-check becomes a permanent error path.
+Exit codes: `0` = success/no-op, `1` = resolution failure or apply stopped,
+`2` = environment error (config, auth, wiki unreachable, missing type, …).
 
-### 9.2 Path B parsing (§7.2)
+## 7. API call table (complete)
 
-- **A (recommended = B1):** strict nested S-expression parser.
-- **B (= B2):** line-based heuristic — smaller, riskier.
+| When | Method + route | Payload / body |
+|---|---|---|
+| index (plan) | `GET content/parts` | — |
+| index (plan) | `GET content/categories` | — |
+| index (plan) | `GET content/companies` | — |
+| index (plan) | `GET content/companytypes` | — |
+| index (plan) | `GET content/documentcategories` | — |
+| index (plan) | `GET content/status` | — (also the auth probe) |
+| apply | `GET content/versions` | — (client-filter by `part_id`) |
+| company missing | `POST content/companies` | `{name, typeId, description?}` |
+| category missing | `POST content/categories` | `{name, description?}` |
+| doc category missing | `POST content/documentcategories` | `{name}` |
+| new part | `POST content/parts` | `{ipn, categoryId, description}` |
+| MPN link | `POST content/partmanu` | `{partId, manufacturerId, mpn}` |
+| datasheet | `POST documents/<revisionId>` | multipart `file` + `category` (name) |
+| image | `POST logo/<revisionId>` | multipart `file` (image ext. only) |
 
-### 9.3 Footprint handling (both paths)
+No `PUT`/`DELETE` is used by the happy path; matched parts are never modified.
 
-- **A (recommended):** ignore footprint (not a PLM concept; keep the model minimal).
-- **B:** store in the part's `description` suffix (`"10k (0603)"`) — pollutes the
-  identity-derivation input and the description shown in UI; rejected unless the
-  user wants it.
+## 8. Test plan (executed only after implementation approval)
 
-### 9.4 DNP default (§6.6)
+1. **Unit (pure, no network):** s-expr parser fixtures (values with spaces, parens, Ω,
+   quotes), aggregation, DNP skip, delimiter sniffing, IPN generation + normalization
+   (the `ELP-R10k-0.1W-0805` case), waterfall precedence (MPN beats description).
+2. **Integration (live local instance, port 80):** the local wiki is the test target —
+   test data is created through the API with a **distinctive IPN prefix** (e.g.
+   `TST-…`) and deleted afterwards via `DELETE content/parts/<id>` (plus its
+   `partmanu` link); companies/categories created in tests are likewise removed or kept
+   only when harmless ("Datasheet" stays — it is desired state).
+   - `plan` on a 3-row fixture CSV: report + plan JSON correct; **zero** writes
+     (API-level: re-run `plan` produces an identical plan).
+   - `apply` of the accepted plan: parts exist (verified via `GET content/parts`),
+     manufacturer link present, datasheet + logo attached (verified via
+     `GET documents/<rev>` / `GET logo/<rev>`).
+   - Re-run `plan` after apply: all rows MATCHED (idempotency).
+   - Negative fixtures: MPN without manufacturer (exit 1, nothing applied);
+     ambiguous description (exit 1, candidates listed); 401 (exit 2, nothing sent
+     beyond the probe).
+3. **Error paths (local mock server):** a tiny stdlib HTTP server mimicking the API —
+   400 on `partmanu` (MPN taken), 500 mid-apply → verify the stop-and-report behavior
+   and the converging re-plan.
 
-- **A (recommended):** skip DNP rows by default, `--include-dnp` to import them.
-- **B:** import by default, `--skip-dnp` to drop them — DNP parts are still real
-  catalogue parts (someone placed them once); but a BOM import's usual intent is
-  "parts I actually use", hence A.
+## 9. Open points & known gaps
 
-## 10. Implementation checklist (executed only after approval)
-
-1. Create `<plm>/.agents/skills/part-import/` + files per §5.
-2. `pcb_bom_import.py`:
-   - DB discovery + `mode=ro` preview / single-transaction apply (§3.2).
-   - CSV reading + canonical mapping + `--mapping`/`--map` (§4).
-   - Normalization/aggregation (§6.1), waterfall (§6.2 incl. §6.2a IPN derivation),
-     category/company/MPN resolution incl. proposed creations (§6.3, §6.5),
-     revision + status handling (§6.4), edge cases (§6.6).
-   - KiCad path: version guard (§7.3) + parser per the approved §9.2 option (§7).
-   - Report per §8; exit codes per §5.
-3. `SKILL.md`: workflow (always preview → user confirms → apply), the two input
-   paths, the default KiCad mapping table, the JLC mapping example (§4.3), and the
-   "parts+revisions only" scope note (§1).
-4. Test fixtures: one KiCad CSV (default columns), one `;`-delimited variant, one
-   JLC-style CSV + its mapping file, one `*.kicad_sch` (with a value containing
-   spaces + a parenthesis inside quotes) — plus a scratch-DB replay (copy
-   `plmdb.sqlite3` to `/tmp/opencode/`, run preview/apply against the copy, diff the
-   `plm_*` tables; never touch the live DB from the test).
-5. Verify all-or-nothing: a fixture with one bad row must leave **zero** changed
-   rows after `apply` (transaction rollback observed, not just pre-check).
-6. Docs: update plugin `AGENTS.md` (§2 skill location convention: "skills live in
-   `.agents/skills/<name>/` with `SKILL.md`") — **only if** a second skill ever
-   appears, otherwise skip to avoid premature documentation.
-
-## 11. Verification
-
-- `preview` on a clean scratch DB copy: all rows reported, zero writes
-  (`PRAGMA integrity_check` before/after, plus table counts).
-- `apply` on the same copy: report numbers match the preview exactly (determinism);
-  re-running `preview` afterwards reports every row as MATCHED (idempotency).
-- Negative fixture (MPN without manufacturer): `apply` exits 1, **and**
-  `SELECT changes()` / table counts confirm no partial write.
-- KiCad fixture: parsed value strings with spaces/quotes/Ω characters byte-identical
-  in the report.
-- Manual: one real BOM through the skill against a scratch copy, then the PLM UI's
-  Parts list showing the new parts with correct category/composite flag.
-
-## 12. Risks & mitigations
-
-| Risk | Mitigation |
-|---|---|
-| Importing into the **live** DB by accident | DB path derived from script location; `preview` opens `mode=ro`; the apply path refuses to run if the discovered DB is not under a `synthhead-wiki/data/meta` path (fail-closed). |
-| IPN derivation colliding with a user-chosen IPN | derivation namespace is `P-` + 10 hex chars; a collision with an existing *user* IPN is detected in the waterfall (step 2 lookup would match it) — reported as MATCHED, which is the correct outcome either way. |
-| KiCad format drift | version guard (§7.3) + fixtures per KiCad version at implementation time. |
-| Globally-unique `mpn`/`revision_tag` surprises | both are handled structurally (§6.4, §6.5); no `INSERT OR REPLACE` anywhere — plain INSERTs so constraint violations surface as transaction aborts. |
+1. **`content/*` has no role gate** (verified gap in `ContentApi`) — documented here
+   and in the skills' SKILL.md; fixing it is a separate plugin change, out of scope.
+2. **Partial writes** on mid-apply failure are possible (no cross-HTTP transaction) —
+   accepted, mitigated per §6.9/§6.10.
+3. **Custom symbol field mapping** (§5.5): which KiCad fields carry MPN/manufacturer is
+   project-library dependent — decided on the first real project, recorded in config.
+4. **DNP** skipped by default (§5.4) — fixed.
+5. **Reichelt/Völkner extraction** is scraping-fragile — best-effort only; layout
+   changes degrade to "no asset for this row", never a failure (§5.6).
+6. **Provider API keys** (Mouser/Farnell) are optional — without a key the provider's
+   API path is skipped; keys live only in the project-local config, never in the repo.
+7. **Naming templates** are project-specific — the wizard (§3.4) sets them on first use;
+   sensible defaults ship in the script.
