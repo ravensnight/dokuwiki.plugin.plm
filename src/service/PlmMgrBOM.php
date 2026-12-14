@@ -159,15 +159,36 @@ class PlmMgrBOM extends PlmMgrBase {
 
         $parentId = $inputData['parentId'];
 
-        // Assign quantity
-        $quantity = $inputData['quantity'];
-        if ($quantity !== null) {
-            if ($quantity > 0) {
-                PartItemRef::addChild($db, $parentId, $childId, $quantity);
+        // Assign quantity and/or designators.
+        //
+        // Both keys are optional. When a key is absent, the existing row's
+        // value is preserved — a client that only updates the quantity must
+        // not wipe the designators (addChild defaults to NULL). An empty
+        // string explicitly clears the column.
+        $quantity = $inputData['quantity'] ?? null;
+        $designators = $inputData['designators'] ?? null;
+
+        if ($quantity !== null && $quantity > 0) {
+            // Keep the current designators when the client did not send the key.
+            if ($designators === null) {
+                $existing = PartItemRef::entry($db, $parentId, $childId);
+                if ($existing !== null) {
+                    $designators = $existing->designators;
+                }
             }
-            else {
-                PartItemRef::removeChild($db, $parentId, $childId);
+            PartItemRef::addChild($db, $parentId, $childId, $quantity, $designators);
+        }
+        elseif ($quantity !== null) {
+            PartItemRef::removeChild($db, $parentId, $childId);
+        }
+        elseif ($designators !== null) {
+            // No quantity change: update only the designators of the existing row.
+            $itemRef = PartItemRef::entry($db, $parentId, $childId);
+            if ($itemRef === null) {
+                throw new Exception("No bom element to assign designators to.");
             }
+            $itemRef->designators = $designators;
+            $itemRef->save($db);
         }
 
         // assign variant IDs

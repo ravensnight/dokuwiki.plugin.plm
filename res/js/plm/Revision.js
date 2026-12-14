@@ -162,7 +162,7 @@ class Revision  {
                     {
                         "name": "designators",
                         "label": "Designators",
-                        "hidden": true
+                        "editable": true
                     }
                 ]
             },
