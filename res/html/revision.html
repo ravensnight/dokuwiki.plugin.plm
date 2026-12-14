@@ -168,16 +168,18 @@
                     </div>
 
                     <!-- Upload Progress Display -->
-                    <div x-show="activeUpload && activeUpload.progress > 0" class="progress-area">
-                        <div class="progress-bar-container">
-                            <div
-                                :class="{ 'complete': activeUpload.progress === 100 }"
-                                :style="{ width: activeUpload.progress + '%' }"
-                                class="progress-fill"
-                            ></div>
+                    <template x-if="activeUpload && activeUpload.progress > 0">
+                        <div class="progress-area">
+                            <div class="progress-bar-container">
+                                <div
+                                    :class="{ 'complete': activeUpload.progress === 100 }"
+                                    :style="{ width: activeUpload.progress + '%' }"
+                                    class="progress-fill"
+                                ></div>
+                            </div>
+                            <p x-text="`Uploading ${activeUpload.fileName}: ${(activeUpload.progress || 0)}%`"></p>
                         </div>
-                        <p x-text="`Uploading ${activeUpload.fileName}: ${(activeUpload.progress || 0)}%`"></p>
-                    </div>
+                    </template>
                 </div>
                 
                 <!-- Upload Error Message -->
