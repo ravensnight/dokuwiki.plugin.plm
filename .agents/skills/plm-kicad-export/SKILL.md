@@ -107,11 +107,15 @@ Behavior:
   one.
 - DNP rows are always excluded (hard rule, see above).
 - Writes a single artifact `<stem>-export.json` under
-  `<plm-plugin>/build/plm-kicad-export/`: the full BOM rows (`row, references,
-  value, description, mpn, manufacturer, quantity, dnp, category, extra`)
-  plus, per row, the fetched assets as `datasheet` / `image` objects
-  (`{url, file, cached?}`; `file` relative to the artifact directory, null
-  when nothing was fetched) — no separate CSV, no positional join. The
+  `<plm-plugin>/build/plm-kicad-export/`: the full BOM rows in the **canonical
+  PLM BOM format** — the exact row dicts the plm-parts-import skill reads, so
+  the artifact can be imported without any field mapping: `csv_row,
+  references, value, description, mpn, ipn, manufacturer, quantity, dnp,
+  category, extra` — plus, per row, the fetched assets as `datasheet` /
+  `image` **relative file paths** (relative to the artifact directory, null
+  when nothing was fetched) and `datasheet_url` / `image_url` as provenance
+  only (the import ignores them). `ipn` is always empty in the export — the
+  import generates it. No separate CSV, no positional join. The
   datasheet/image files themselves are shared across all exports and
   projects (named by MPN in the sibling `datasheets/` / `images/` dirs,
   project-independent — one cached PDF serves every board that uses the part).

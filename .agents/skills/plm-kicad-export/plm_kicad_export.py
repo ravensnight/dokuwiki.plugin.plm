@@ -12,6 +12,12 @@ fetch failure never fails the export) into shared, MPN-named datasheets/ and
 images/ sub-dirs, and embeds the asset references into the per-row entries of
 the JSON (full BOM rows + assets in one file).
 
+The row entries are written in the canonical PLM BOM format (the row dicts
+of plm-parts-import) so the artifact can be imported without any field
+mapping: `csv_row, references, value, description, mpn, ipn, manufacturer,
+quantity, dnp, category, extra` plus `datasheet`/`image` as relative file
+paths and `datasheet_url`/`image_url` as provenance (import-ignored).
+
 Step 2 (the plm-parts-import skill) reads the export JSON and imports everything into
 the PLM exclusively through the REST API.
 
@@ -1174,24 +1180,39 @@ def cmd_export(args):
     export_rows = []
     n_ds = n_img = 0
     for i, r in enumerate(exported, 1):
+        # Rows are written in the canonical PLM BOM format (the row dicts of
+        # plm-parts-import's read_bom/read_export) so the artifact is
+        # importable without any field mapping: `datasheet`/`image` are the
+        # relative file paths (relative to the artifact dir), `*_url` is
+        # provenance only and ignored by the import, `ipn` stays empty (the
+        # import generates it).
         er = {
-            "row": i,
+            "csv_row": i,
             "references": r["references"],
             "value": r["value"],
             "description": r["description"],
             "mpn": r["mpn"],
+            "ipn": "",
             "manufacturer": r["manufacturer"],
             "quantity": r["quantity"],
             "dnp": r["dnp"] == "Y",
             "category": r["category"],
             "extra": r["extra"] or {},
             "datasheet": None,
+            "datasheet_url": None,
             "image": None,
+            "image_url": None,
         }
         if fetcher is not None:
-            er["datasheet"], er["image"] = fetcher.fetch_row(r)
-            n_ds += er["datasheet"] is not None
-            n_img += er["image"] is not None
+            ds, img = fetcher.fetch_row(r)
+            if ds is not None:
+                er["datasheet"] = ds["file"]
+                er["datasheet_url"] = ds["url"]
+                n_ds += 1
+            if img is not None:
+                er["image"] = img["file"]
+                er["image_url"] = img["url"]
+                n_img += 1
         export_rows.append(er)
     if fetcher is not None:
         warnings.extend(fetcher.notes)
