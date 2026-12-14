@@ -1,9 +1,9 @@
 # PCB BOM → PLM part import — two skills (plan)
 
-> Status: **`kicad-export`: implemented + tested** (iteration 2, MC1210F `pcb.rev2`
-> "main", 2026-12-13 — see `~/AI/plans/2026-12-13-kicad-export-rev2-test.md`;
+> Status: **`plm-kicad-export`: implemented + tested** (iteration 2, MC1210F `pcb.rev2`
+> "main", 2026-12-13 — see `~/AI/plans/2026-12-13-plm-kicad-export-rev2-test.md`;
 > iteration 4 re-test: 17 rows / 58 qty, same baseline).
-> **`part-import`: implemented (script), end-to-end test pending** — the `plan`
+> **`plm-parts-import`: implemented (script), end-to-end test pending** — the `plan`
 > run aborts at the connectivity probe because the wiki PLM API currently 404s
 > (`?plm=/api/v1/status`); known blocker, deferred with the import phase.
 > 2026-12-13 (iteration 3): build artifacts moved from `<projekt>/build/` to the PLM
@@ -16,16 +16,16 @@
 > each other; config split into the required **global** `build/plm-config.json`
 > (wiki/PLM-related, written by `init`) and the **optional per-project**
 > `build/<projekt>/kicad-config.json` (`field_mapping` / `column_mapping`);
-> `part_import.py` gained `--source <stem>` (unique export/plan → default, several →
+> `plm_parts_import.py` gained `--source <stem>` (unique export/plan → default, several →
 > required). Datasheets/images stay shared and MPN-named.
 > 2026-12-13 (iteration 5, approved + implemented, plan
-> `~/AI/plans/2026-12-13-kicad-export-help-summary.md`): the two export artifacts
+> `~/AI/plans/2026-12-13-plm-kicad-export-help-summary.md`): the two export artifacts
 > `<stem>-bom.csv` + `<stem>-manifest.json` were **merged into a single
 > `<stem>-export.json`** — full BOM rows with the per-row datasheet/image
 > references embedded (`{url, file, cached?}` or null; `file` relative to the
-> artifact dir). `kicad_export.py` gained a structured `--help` and a per-part
+> artifact dir). `plm_kicad_export.py` gained a structured `--help` and a per-part
 > summary (part / qty / ✓-marks + grouped fetch notes); the CSV writer and
-> `CSV_COLUMNS` are gone. `part_import.py` reads the export via `read_export()`
+> `CSV_COLUMNS` are gone. `plm_parts_import.py` reads the export via `read_export()`
 > (same row shape as `read_bom`, `row` → `csv_row`); `--manifest` /
 > `load_manifest` are gone, `--bom` dispatches by extension (`.json` → export,
 > anything else → foreign BOM CSV, mapping path intact), the source copy is
@@ -33,7 +33,7 @@
 > `bom` (was `bom_csv`). All artifact names in this plan below still show the
 > iteration-4 layout — the iteration-5 note is authoritative.
 > 2026-12-13 (iteration 6, approved + implemented, plan
-> `~/AI/plans/2026-12-13-kicad-export-datasheet-url.md`): the fetcher now
+> `~/AI/plans/2026-12-13-plm-kicad-export-datasheet-url.md`): the fetcher now
 > tries the row's own `Datasheet` symbol property (verbatim in `extra`) as a
 > direct datasheet URL **before** the provider loop (http(s) only; non-URL
 > values → note; failure → provider fallback); `Fetcher.direct_datasheet_url()`
@@ -44,9 +44,9 @@
 > "Mort", Apache2 + mod_php 8.5).
 >
 > This plan defines **two agent skills** under `<plm-plugin>/.agents/skills/`:
-> 1. **`kicad-export`** — read KiCad schematic(s) (`*.kicad_sch`, no other input) and produce
+> 1. **`plm-kicad-export`** — read KiCad schematic(s) (`*.kicad_sch`, no other input) and produce
 >    a canonical `<stem>-bom.csv` plus fetched datasheets and images per part.
-> 2. **`part-import`** — read the canonical `<stem>-bom.csv` (or a foreign BOM CSV via column
+> 2. **`plm-parts-import`** — read the canonical `<stem>-bom.csv` (or a foreign BOM CSV via column
 >    mapping) and import parts, manufacturer links, datasheets and images into the PLM
 >    **exclusively through the REST API** of a running DokuWiki/PLM instance.
 >
@@ -61,11 +61,11 @@
 project in two steps, with intermediate files under the **PLM plugin's `build/` directory**
 (never in the KiCad project dir itself):
 
-- **Step 1 — `kicad-export`:** `*.kicad_sch` → canonical
-  `build/kicad-export/<stem>-bom.csv` (`<stem>` = source file name without
+- **Step 1 — `plm-kicad-export`:** `*.kicad_sch` → canonical
+  `build/plm-kicad-export/<stem>-bom.csv` (`<stem>` = source file name without
   `.kicad_sch`) + per-part datasheets and images (shared, MPN-named) fetched from
   the part's distributors (Mouser, Farnell, Reichelt, Völkner — API where available).
-- **Step 2 — `part-import`:** `<stem>-bom.csv` → PLM via REST API (selected with
+- **Step 2 — `plm-parts-import`:** `<stem>-bom.csv` → PLM via REST API (selected with
   `--source <stem>`; unique export → default, several → required). Existence check
   is **MPN-first** (KiCad files carry only the MPN). New parts get a generated IPN
   (naming template), a manufacturer company (created when missing) + MPN link, the
@@ -73,7 +73,7 @@ project in two steps, with intermediate files under the **PLM plugin's `build/` 
   automatically) and the image attached as the revision logo.
 
 Both skills share the required **global** config `build/plm-config.json` (created
-on first use by the kicad-export `init` wizard), the optional per-project
+on first use by the plm-kicad-export `init` wizard), the optional per-project
 `build/<projekt>/kicad-config.json` (§3.2) and an auth file. The import presents
 its full **import proposal** before applying — the user can modify rows or say
 "accept" (analogous to a plan approval).
@@ -90,19 +90,19 @@ its full **import proposal** before applying — the user can modify rows or say
 ## 2. Skill artifact layout
 
 ```
-lib/plugins/plm/.agents/skills/kicad-export/
+lib/plugins/plm/.agents/skills/plm-kicad-export/
 ├── SKILL.md                  # frontmatter (name/description) + agent-facing guide
-└── kicad_export.py           # the CLI (single file, stdlib only)
+└── plm_kicad_export.py           # the CLI (single file, stdlib only)
 
-lib/plugins/plm/.agents/skills/part-import/
+lib/plugins/plm/.agents/skills/plm-parts-import/
 ├── SKILL.md
-└── part_import.py            # the CLI (single file, stdlib only)
+└── plm_parts_import.py            # the CLI (single file, stdlib only)
 ```
 
 Both scripts are **Python 3 standard library only** (`urllib`, `csv`, `json`, `argparse`,
 `html`) — no `requests`, no new dependencies.
 
-`SKILL.md` frontmatter (modelled on the existing `bye` skill), e.g. for part-import:
+`SKILL.md` frontmatter (modelled on the existing `bye` skill), e.g. for plm-parts-import:
 
 ```yaml
 ---
@@ -134,20 +134,20 @@ datasheet/image files stay **shared and MPN-named** (project-independent).
 ├── plm-config.json            # global config — wiki/PLM-related, required (§3.2)
 ├── <projekt>/
 │   └── kicad-config.json      # optional per-project config: field/column mapping
-├── kicad-export/
+├── plm-kicad-export/
 │   ├── <stem>-bom.csv         # canonical BOM, one per source schematic
 │   ├── <stem>-manifest.json   # per-row assets: datasheet/image file + source URL
 │   ├── datasheets/            # <mpn>.pdf (or <slug>.pdf when no MPN) — shared
 │   └── images/                # <mpn>.<ext> — shared
-└── part-import/
+└── plm-parts-import/
     ├── <stem>-import-plan.json   # the resolved, user-acceptance-ready plan (§6.8)
     ├── <stem>-source-bom.csv     # copy of the imported BOM next to the plan
     └── <stem>-import-result.json # apply report
 ```
 
-`part_import.py` resolves the source automatically: with `--source <stem>` explicit,
+`plm_parts_import.py` resolves the source automatically: with `--source <stem>` explicit,
 or — when omitted — from the **single** existing export (for `plan`) / import plan
-(for `apply`). Zero candidates → "run the kicad-export skill first"; several
+(for `apply`). Zero candidates → "run the plm-kicad-export skill first"; several
 candidates → hard error listing the `--source <stem>` choices (no guessing).
 
 ### 3.2 Config — global `build/plm-config.json` + optional per-project `build/<projekt>/kicad-config.json`
@@ -229,8 +229,8 @@ safely sit inside the plugin's `build/` dir (git-ignored).
 
 ### 3.4 First-run wizard
 
-Neither script ships config. The wizard is the kicad-export `init` subcommand
-(`python3 kicad_export.py init` — no project dir needed, it writes the **global**
+Neither script ships config. The wizard is the plm-kicad-export `init` subcommand
+(`python3 plm_kicad_export.py init` — no project dir needed, it writes the **global**
 file only; runs when `build/plm-config.json` is missing):
 
 1. Ask for `wiki_url`; verify reachability (`GET <wiki_url>?do=index` or a light API GET).
@@ -335,7 +335,7 @@ Views (from `PlmMgrService::getSubService`): `parts`, `versions`, `products`, `v
 - Without a key, a provider's API path is simply skipped (§9.6); without any working
   provider for a row, the row still exports/imports — attachments are optional.
 
-## 5. Skill 1 — `kicad-export`
+## 5. Skill 1 — `plm-kicad-export`
 
 ### 5.1 Input
 
@@ -343,7 +343,7 @@ Views (from `PlmMgrService::getSubService`): `parts`, `versions`, `products`, `v
 the canonical CSV.
 
 ```
-kicad_export.py export FILE [FILE …] [--include-dnp] [--no-fetch]
+plm_kicad_export.py export FILE [FILE …] [--include-dnp] [--no-fetch]
 ```
 
 - `--no-fetch` skips the provider fetcher (rows without datasheet/image in the manifest).
@@ -439,19 +439,19 @@ For each aggregated row, in the configured provider order (default
 }
 ```
 
-`datasheet` / `image` are the relative file path (relative to `build/kicad-export/`)
-or `null` when nothing was fetched. The part-import skill reads `<stem>-bom.csv`
+`datasheet` / `image` are the relative file path (relative to `build/plm-kicad-export/`)
+or `null` when nothing was fetched. The plm-parts-import skill reads `<stem>-bom.csv`
 **plus** `<stem>-manifest.json`; the asset paths are resolved against
-`build/kicad-export/`.
+`build/plm-kicad-export/`.
 
-## 6. Skill 2 — `part-import`
+## 6. Skill 2 — `plm-parts-import`
 
 ### 6.1 Input
 
-- **Canonical:** `<plm-plugin>/build/kicad-export/<stem>-bom.csv` +
+- **Canonical:** `<plm-plugin>/build/plm-kicad-export/<stem>-bom.csv` +
   `<stem>-manifest.json` + the asset files (the normal path after step 1). The stem is
   resolved by `--source <stem>`; omitted → the single existing export is used,
-  0 → "run the kicad-export skill first", several → hard error listing the candidates
+  0 → "run the plm-kicad-export skill first", several → hard error listing the candidates
   (no guessing which BOM to import).
 - **Foreign BOM CSV** (JLC, Altium, …): `plan --bom /path/to/foreign.csv` (explicit
   `--bom` always wins over source resolution), mapped via `column_mapping` in the
@@ -466,10 +466,10 @@ or `null` when nothing was fetched. The part-import skill reads `<stem>-bom.csv`
   ≥ 1.
 
 ```
-part_import.py plan  [--source STEM] [--bom FILE] [--manifest FILE]
+plm_parts_import.py plan  [--source STEM] [--bom FILE] [--manifest FILE]
                      [--mapping FILE | --map "…"] [--config FILE] [--kicad-config FILE]
                      [--project DIR] [--parent-revision REV]
-part_import.py apply [--source STEM] [--plan FILE] [--config FILE]
+plm_parts_import.py apply [--source STEM] [--plan FILE] [--config FILE]
                      [--project DIR]
 ```
 
@@ -553,9 +553,9 @@ For every row carrying an `mpn`:
   `POST content/documentcategories {name: "Datasheet"}`. (Live DB currently has no such
   category.)
 - **Datasheet:** `POST documents/<revisionId>` — multipart `file` (the PDF from
-  `build/kicad-export/datasheets/`) + field `category` = `datasheet_category` config
+  `build/plm-kicad-export/datasheets/`) + field `category` = `datasheet_category` config
   value.
-- **Image:** `POST logo/<revisionId>` — multipart `file` (from `build/kicad-export/
+- **Image:** `POST logo/<revisionId>` — multipart `file` (from `build/plm-kicad-export/
   images/`), image extension only (the route rejects anything else).
 - **Revision id:** new parts' auto-revision (`"<ipn> / Rev. A"`) is resolved via
   `GET content/versions` filtered by `part_id` (read shape verified, §4.3).
@@ -573,7 +573,7 @@ For every row carrying an `mpn`:
 1. Loads the matching index (§6.3), resolves every row (match / create / conflicts),
    generates IPNs (§6.4), plans categories/companies/links/attachments.
 2. Prints a human-readable report to stdout (format below) **and** writes the machine
-   form `<plm-plugin>/build/part-import/<stem>-import-plan.json` (plus a copy of the
+   form `<plm-plugin>/build/plm-parts-import/<stem>-import-plan.json` (plus a copy of the
    source BOM as `<stem>-source-bom.csv` next to it) — **one entry per BOM row**,
    each carrying its `action` (`create` / `skip` / `skip-dnp`), plus the master data
    to create:
@@ -583,7 +583,7 @@ For every row carrying an `mpn`:
   "generated": "2026-12-13T10:00:00+00:00",
   "project": "/path/to/projekt",
   "wiki_url": "https://wiki.example.org/doku.php",
-  "bom_csv": "/path/to/plm-plugin/build/part-import/<stem>-source-bom.csv",
+  "bom_csv": "/path/to/plm-plugin/build/plm-parts-import/<stem>-source-bom.csv",
   "datasheet_category": "Datasheet",
   "company_type": "MAN",
   "parent_revision": null,
@@ -594,8 +594,8 @@ For every row carrying an `mpn`:
       "mpn": "RC0805FR-0710KL", "ipn": "ELP-R10k-0.1W-0805", "category": "Resistor",
       "manufacturer": { "name": "Yageo", "company_id": 10, "exists": true },
       "action": "create", "description": "100k 1/10W 0805",
-      "assets": { "datasheet": "build/kicad-export/datasheets/RC0805FR-0710KL.pdf",
-                  "image": "build/kicad-export/images/RC0805FR-0710KL.png" },
+      "assets": { "datasheet": "build/plm-kicad-export/datasheets/RC0805FR-0710KL.pdf",
+                  "image": "build/plm-kicad-export/images/RC0805FR-0710KL.png" },
       "assets_missing": [], "notes": [] },
     { "csv_row": 4, "references": "C1, C2", "value": "100n", "quantity": 2,
       "mpn": "GRM155R71C104KA88D", "ipn": null, "category": "Capacitor",
@@ -637,7 +637,7 @@ the latest revision; editable before acceptance) and `bom_quantity` (the row's
 Report format (stdout, `plan` and `apply` share it):
 
 ```
-PLM part import — plan (bom: build/kicad-export/<stem>-bom.csv, 23 rows → 18 aggregated)
+PLM part import — plan (bom: build/plm-kicad-export/<stem>-bom.csv, 23 rows → 18 aggregated)
 Wiki: http://… (auth OK as <user>)
 
 MATCHED (existing)                12
@@ -652,7 +652,7 @@ MASTER DATA TO CREATE              2
 CONFLICTS / ERRORS                 0
 SKIPPED (DNP)                      2
 
-RESULT: OK — plan written to build/part-import/<stem>-import-plan.json
+RESULT: OK — plan written to build/plm-parts-import/<stem>-import-plan.json
         → present to user; apply only after "accept".
 ```
 

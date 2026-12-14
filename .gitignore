@@ -1,6 +1,6 @@
 .aider*
 plans
-# build artifacts of the kicad-export / part-import skills (git-ignored, regenerated)
+# build artifacts of the plm-kicad-export / plm-parts-import skills (git-ignored, regenerated)
 build/
 # Python bytecode caches from the skill scripts
 __pycache__/

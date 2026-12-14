@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""part_import.py — canonical PLM BOM → PLM via REST API (skill: part-import).
+"""plm_parts_import.py — canonical PLM BOM → PLM via REST API (skill: plm-parts-import).
 
 Step 2 of the two-step PLM PCB workflow (plan: .agents/plans/pcb-bom-import-skill-plan.md).
 Reads the canonical <stem>-export.json (full BOM rows with the per-row
-datasheet/image asset references embedded) produced by the kicad-export skill,
+datasheet/image asset references embedded) produced by the plm-kicad-export skill,
 or a foreign BOM CSV with an explicit column mapping, and imports everything
 into the PLM exclusively through the REST API — no database or media-folder
 access anywhere.
 
 Two-phase, interactive by design:
   plan   → resolves every row (existence check MPN-first), builds the import
-           proposal, writes <plugin>/build/part-import/<stem>-import-plan.json.
+           proposal, writes <plugin>/build/plm-parts-import/<stem>-import-plan.json.
            Nothing is
            written to the PLM.
   apply  → executes an (optionally user-edited) plan. Refuses plans with
@@ -39,16 +39,16 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 
-USER_AGENT = "plm-part-import/1.0 (Python stdlib urllib)"
-SUPPORTED_VERSIONS_NOTE = "KiCad 7/8"  # informational, handled by kicad-export
+USER_AGENT = "plm-parts-import/1.0 (Python stdlib urllib)"
+SUPPORTED_VERSIONS_NOTE = "KiCad 7/8"  # informational, handled by plm-kicad-export
 
 # Build layout: all artifacts live in the PLM plugin's build/ dir (never in the
-# KiCad project dir) — same layout as the kicad-export skill (single-file skills,
+# KiCad project dir) — same layout as the plm-kicad-export skill (single-file skills,
 # so the constants are duplicated rather than shared). Exports are flat, named
-# after the source schematic: build/kicad-export/<stem>-export.json (full BOM
+# after the source schematic: build/plm-kicad-export/<stem>-export.json (full BOM
 # rows + per-row datasheet/image references; shared, MPN-named datasheets/ and
 # images/ sub-dirs). Import artifacts are named after the same stem:
-# build/part-import/<stem>-import-plan.json / -source-export.json (or
+# build/plm-parts-import/<stem>-import-plan.json / -source-export.json (or
 # -source-bom.csv for a foreign CSV source) / -import-result.json.
 # Config: the global build/plm-config.json (wiki/PLM-related, required) plus an
 # optional per-project build/<projekt>/kicad-config.json (KiCad-specific field
@@ -56,10 +56,10 @@ SUPPORTED_VERSIONS_NOTE = "KiCad 7/8"  # informational, handled by kicad-export
 PLUGIN_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                           "..", "..", ".."))
 BUILD_DIR = os.path.join(PLUGIN_DIR, "build")
-EXPORT_DIR = os.path.join(BUILD_DIR, "kicad-export")
-IMPORT_DIR = os.path.join(BUILD_DIR, "part-import")
+EXPORT_DIR = os.path.join(BUILD_DIR, "plm-kicad-export")
+IMPORT_DIR = os.path.join(BUILD_DIR, "plm-parts-import")
 CONFIG_PATH = os.path.join(BUILD_DIR, "plm-config.json")
-BUILD_SUBDIRS = ("kicad-export", "part-import")
+BUILD_SUBDIRS = ("plm-kicad-export", "plm-parts-import")
 
 
 def project_kicad_config_path(project):
@@ -71,7 +71,7 @@ def project_kicad_config_path(project):
     return os.path.join(BUILD_DIR, name, "kicad-config.json")
 CSV_COLUMNS = ["references", "value", "description", "mpn", "manufacturer",
                "quantity", "dnp", "category", "extra"]
-# Merge base for load_config(); kicad-export's init writes only the
+# Merge base for load_config(); plm-kicad-export's init writes only the
 # wiki/PLM-related subset to build/plm-config.json, field_mapping /
 # column_mapping live in the optional per-project kicad-config.json.
 DEFAULT_CONFIG = {
@@ -221,7 +221,7 @@ class PlmApi:
 
 def _is_project_dir(d):
     """True if `d` holds a bare .kicad_pro or a named <project>.kicad_pro
-    (same detection as the kicad-export skill)."""
+    (same detection as the plm-kicad-export skill)."""
     if not os.path.isdir(d):
         return False
     try:
@@ -263,8 +263,8 @@ def load_config(project, override=None, kicad_override=None):
     (optional, missing file → defaults)."""
     path = os.path.abspath(override) if override else CONFIG_PATH
     if not os.path.isfile(path):
-        raise EnvError(f"no config at {path} — run the kicad-export skill "
-                       f"(`kicad_export.py init`) first")
+        raise EnvError(f"no config at {path} — run the plm-kicad-export skill "
+                       f"(`plm_kicad_export.py init`) first")
     with open(path, "r", encoding="utf-8") as f:
         gcfg = json.load(f)
     if not isinstance(gcfg, dict) or not gcfg.get("wiki_url"):
@@ -292,14 +292,14 @@ def _candidates(suffix, directory):
 def resolve_source(source, directory, suffix, what):
     """Resolve the per-source stem. An explicit --source <stem> wins; otherwise
     the artifacts matching <suffix> in <directory> must be unambiguous:
-    exactly one → that stem, none → 'run kicad-export first', several → hard
+    exactly one → that stem, none → 'run plm-kicad-export first', several → hard
     error with the candidate list (never guess which BOM to import)."""
     if source:
         return source
     stems = [fn[:-len(suffix)] for fn in _candidates(suffix, directory)]
     if not stems:
         raise ContentError(f"no {what} found in {directory} — "
-                           f"run the kicad-export skill first")
+                           f"run the plm-kicad-export skill first")
     if len(stems) > 1:
         raise ContentError(
             f"ambiguous — multiple {what} in {directory}: "
@@ -417,7 +417,7 @@ def read_bom(path, cfg):
 
 
 def read_export(path):
-    """Canonical <stem>-export.json (kicad-export) → (rows, notes).
+    """Canonical <stem>-export.json (plm-kicad-export) → (rows, notes).
 
     Returns the same canonical row dicts as read_bom() (incl. `csv_row`,
     here from the 1-based `row` field), with the embedded datasheet/image
@@ -724,7 +724,7 @@ def print_plan(plan, stem):
     print()
     print("Edit the plan file to modify rows (action → skip, ipn, category, …), "
           "then run:")
-    print(f"  python3 part_import.py apply --source {stem}")
+    print(f"  python3 plm_parts_import.py apply --source {stem}")
 
 
 def _artifact_stem(filename, suffix, fallback_suffix=".csv"):
@@ -747,7 +747,7 @@ def cmd_plan(args):
         stem = resolve_source(args.source, EXPORT_DIR, "-export.json", "export")
         bom = os.path.join(EXPORT_DIR, f"{stem}-export.json")
     if not os.path.isfile(bom):
-        raise ContentError(f"BOM not found: {bom} (run kicad-export first)")
+        raise ContentError(f"BOM not found: {bom} (run plm-kicad-export first)")
     stem = _artifact_stem(os.path.basename(bom), "-export.json")
     is_export = bom.endswith(".json")
 
@@ -989,7 +989,7 @@ def main(argv=None):
     p_plan = sub.add_parser("plan", parents=[common],
                             help="build the import proposal (no writes)")
     p_plan.add_argument("--bom", help="BOM file (default <plugin>/build/"
-                                      "kicad-export/<source>-export.json; a "
+                                      "plm-kicad-export/<source>-export.json; a "
                                        "foreign CSV works with --mapping)")
     p_plan.add_argument("--mapping",
                         help="foreign CSV column mapping: 'mpn=PartNumber,…'")
@@ -997,7 +997,7 @@ def main(argv=None):
     p_apply = sub.add_parser("apply", parents=[common],
                              help="execute the (possibly edited) plan")
     p_apply.add_argument("--plan",
-                         help="plan file (default <plugin>/build/part-import/"
+                         help="plan file (default <plugin>/build/plm-parts-import/"
                               "<source>-import-plan.json)")
 
     args = ap.parse_args(argv)

@@ -1,27 +1,27 @@
 ---
-name: kicad-export
-description: Step 1 of the PLM PCB workflow. Export a KiCad schematic (*.kicad_sch) into a single PLM export artifact <stem>-export.json (flat under the PLM plugin's build/kicad-export/ directory, named after the source schematic so multiple schematics never overwrite each other): the full BOM rows plus the per-row datasheet/image references, with best-effort asset fetching (shared, MPN-named files) from Mouser, Farnell, Reichelt and Völkner, and a structured per-part summary. Use when the user wants to export a KiCad project for PLM import, generate a BOM from a schematic, or fetch part datasheets/images before importing into the PLM.
+name: plm-kicad-export
+description: Step 1 of the PLM PCB workflow. Export a KiCad schematic (*.kicad_sch) into a single PLM export artifact <stem>-export.json (flat under the PLM plugin's build/plm-kicad-export/ directory, named after the source schematic so multiple schematics never overwrite each other): the full BOM rows plus the per-row datasheet/image references, with best-effort asset fetching (shared, MPN-named files) from Mouser, Farnell, Reichelt and Völkner, and a structured per-part summary. Use when the user wants to export a KiCad project for PLM import, generate a BOM from a schematic, or fetch part datasheets/images before importing into the PLM.
 ---
 
-# kicad-export — KiCad → PLM BOM
+# plm-kicad-export — KiCad → PLM BOM
 
 Step 1 of a two-step workflow (master plan:
 `.agents/plans/pcb-bom-import-skill-plan.md`):
 
-1. **`kicad-export`** (this skill): `*.kicad_sch` → a single
+1. **`plm-kicad-export`** (this skill): `*.kicad_sch` → a single
    `<stem>-export.json` (full BOM rows + per-row datasheet/image references)
    + shared per-MPN datasheet/image files, all under the PLM plugin's
-   `build/kicad-export/` directory (flat, named after the source schematic
+   `build/plm-kicad-export/` directory (flat, named after the source schematic
    file — different schematics of one project never overwrite each other;
    the KiCad project dir is never written to).
-2. **`part-import`** (separate skill): `<stem>-export.json` → PLM,
+2. **`plm-parts-import`** (separate skill): `<stem>-export.json` → PLM,
    exclusively via the REST API.
 
 `<stem>` = the source file name without `.kicad_sch` (e.g. `board-main` from
 `board-main.kicad_sch`); when several input files are exported in one run the
 project directory name is used instead.
 
-The script is `kicad_export.py` next to this file. Python 3 standard library only,
+The script is `plm_kicad_export.py` next to this file. Python 3 standard library only,
 no third-party packages. It never touches the PLM database or media folder.
 
 ## Hard rules
@@ -45,7 +45,7 @@ A *project dir* is a directory holding a bare `.kicad_pro` or at least one
 named `<projekt>.kicad_pro` file (KiCad allows multiple projects per folder).
 
 ```sh
-python3 kicad_export.py init
+python3 plm_kicad_export.py init
 ```
 
 The wizard creates the **global** config `<plm-plugin>/build/plm-config.json`
@@ -69,7 +69,7 @@ Global config essentials (`build/plm-config.json`):
   category field, so the export fills the BOM `category` column with it
   (rows without a category are flagged when it is empty)
 - `naming` — IPN prefix, per-class templates, `normalization` map
-  (value → replacement applied before templating). Used by part-import.
+  (value → replacement applied before templating). Used by plm-parts-import.
 - `providers` — order, API keys (`mouser`, `farnell`), search-URL templates
   (`reichelt`, `voelkner`), `delay` between requests.
 
@@ -81,12 +81,12 @@ Per-project config essentials (`build/<projekt>/kicad-config.json`, optional):
   the mapping before exporting — unknown properties land verbatim in the
   free-form `extra` JSON field of the export.
 - `column_mapping` — foreign BOM CSV column names → canonical BOM fields
-  (used by part-import, not by this skill).
+  (used by plm-parts-import, not by this skill).
 
 ## Export
 
 ```sh
-python3 kicad_export.py export board.kicad_sch [more.kicad_sch …]
+python3 plm_kicad_export.py export board.kicad_sch [more.kicad_sch …]
     --project <projekt>          # default: walk up from the input file
     --no-fetch                   # skip datasheet/image fetching
     --config FILE                # override the global config path
@@ -107,7 +107,7 @@ Behavior:
   one.
 - DNP rows are always excluded (hard rule, see above).
 - Writes a single artifact `<stem>-export.json` under
-  `<plm-plugin>/build/kicad-export/`: the full BOM rows (`row, references,
+  `<plm-plugin>/build/plm-kicad-export/`: the full BOM rows (`row, references,
   value, description, mpn, manufacturer, quantity, dnp, category, extra`)
   plus, per row, the fetched assets as `datasheet` / `image` objects
   (`{url, file, cached?}`; `file` relative to the artifact directory, null
@@ -144,7 +144,7 @@ auth failure, bad input).
    defaults `MPN` / `Manufacturer` / `Category` do not match).
 4. Run `export`, review the printed summary + notes, fix config issues,
    re-run until the notes are clean.
-5. Hand over to the `part-import` skill: `python3 part_import.py plan
+5. Hand over to the `plm-parts-import` skill: `python3 plm_parts_import.py plan
    --source <stem>` (the export prints the exact command).
 
 ## Caveats

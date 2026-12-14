@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""kicad_export.py — KiCad *.kicad_sch → PLM export (skill: kicad-export).
+"""plm_kicad_export.py — KiCad *.kicad_sch → PLM export (skill: plm-kicad-export).
 
 Step 1 of the two-step PLM PCB workflow (plan: .agents/plans/pcb-bom-import-skill-plan.md).
 Reads one or more KiCad schematic files, aggregates component instances into a
-single export file <plm-plugin>/build/kicad-export/<stem>-export.json (flat, named
+single export file <plm-plugin>/build/plm-kicad-export/<stem>-export.json (flat, named
 after the source schematic file — multiple schematics never overwrite each other;
 the KiCad project dir itself is never written to), optionally fetches per-part
 datasheets and images (first the row's own `Datasheet` symbol property URL, then
@@ -12,7 +12,7 @@ fetch failure never fails the export) into shared, MPN-named datasheets/ and
 images/ sub-dirs, and embeds the asset references into the per-row entries of
 the JSON (full BOM rows + assets in one file).
 
-Step 2 (the part-import skill) reads the export JSON and imports everything into
+Step 2 (the plm-parts-import skill) reads the export JSON and imports everything into
 the PLM exclusively through the REST API.
 
 Python 3 standard library only. Never touches the PLM database or the media folder.
@@ -85,7 +85,7 @@ MOUSER_HEADERS_IMG = {
 
 # Build layout: all artifacts live in the PLM plugin's build/ dir (never in the
 # KiCad project dir). Exports are flat, named after the source schematic:
-# <plugin>/build/kicad-export/<stem>-export.json (full BOM rows + per-row
+# <plugin>/build/plm-kicad-export/<stem>-export.json (full BOM rows + per-row
 # datasheet/image references), with shared MPN-named datasheets/ and images/
 # sub-dirs. Config: the global <plugin>/build/ plm-config.json (wiki/PLM-related,
 # required) plus an optional per-project <plugin>/build/<projekt>/kicad-config.json
@@ -93,9 +93,9 @@ MOUSER_HEADERS_IMG = {
 PLUGIN_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                           "..", "..", ".."))
 BUILD_DIR = os.path.join(PLUGIN_DIR, "build")
-EXPORT_DIR = os.path.join(BUILD_DIR, "kicad-export")
+EXPORT_DIR = os.path.join(BUILD_DIR, "plm-kicad-export")
 CONFIG_PATH = os.path.join(BUILD_DIR, "plm-config.json")
-BUILD_SUBDIRS = ("kicad-export", "part-import")
+BUILD_SUBDIRS = ("plm-kicad-export", "plm-parts-import")
 
 # Config split: wiki/PLM-related fields live in the global file, KiCad-specific
 # fields (field names, foreign-BOM column mapping) in the per-project file.
@@ -124,7 +124,7 @@ DEFAULT_CONFIG = {
     # KiCad symbol property name (casefolded) → canonical BOM field.
     # Everything not mapped here lands verbatim in the free-form `extra` field.
     "field_mapping": {"mpn": "mpn", "manufacturer": "manufacturer", "category": "category"},
-    # Canonical-field → CSV-column map, used by part-import for foreign BOM CSVs.
+    # Canonical-field → CSV-column map, used by plm-parts-import for foreign BOM CSVs.
     "column_mapping": {},
     "naming": {
         "prefix": "ELP-",
@@ -264,7 +264,7 @@ def load_config(project, override=None, kicad_override=None):
     (optional, missing file → defaults)."""
     path = os.path.abspath(override) if override else CONFIG_PATH
     if not os.path.isfile(path):
-        raise EnvError(f"no config at {path} — run first: python3 kicad_export.py init")
+        raise EnvError(f"no config at {path} — run first: python3 plm_kicad_export.py init")
     with open(path, "r", encoding="utf-8") as f:
         gcfg = json.load(f)
     if not isinstance(gcfg, dict) or not gcfg.get("wiki_url"):
@@ -1092,7 +1092,7 @@ def cmd_init(args):
           "build/<projekt>/kicad-config.json (field_mapping, column_mapping).")
     print("naming templates / normalization / provider order: edit the JSON by hand "
           "as needed (defaults are shown in the file).")
-    print(f"next step: python3 kicad_export.py export <file.kicad_sch> …")
+    print(f"next step: python3 plm_kicad_export.py export <file.kicad_sch> …")
     return 0
 
 
@@ -1236,7 +1236,7 @@ def cmd_export(args):
                   f"{'✓' if er['image'] else '—':>4}")
             for n in by_part.get(label, []):
                 print(f"    - {n[len(label) + 2:]}")
-    print(f"next step: part-import skill → python3 part_import.py plan --source {stem}")
+    print(f"next step: plm-parts-import skill → python3 plm_parts_import.py plan --source {stem}")
     return 0
 
 
@@ -1247,20 +1247,20 @@ def cmd_export(args):
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description=(
-            "KiCad *.kicad_sch → PLM export (skill: kicad-export).\n"
+            "KiCad *.kicad_sch → PLM export (skill: plm-kicad-export).\n"
             "Step 1 of the two-step PLM PCB workflow: parse and aggregate one "
             "or more KiCad schematics into a single export file\n"
-            "  <plugin>/build/kicad-export/<stem>-export.json\n"
+            "  <plugin>/build/plm-kicad-export/<stem>-export.json\n"
             "containing the full BOM rows plus the per-row datasheet/image "
             "references (shared, MPN-named asset files in the same directory). "
             "See SKILL.md for the full documentation."),
         epilog=(
             "examples:\n"
-            "  python3 kicad_export.py init                        one-time "
+            "  python3 plm_kicad_export.py init                        one-time "
             "setup wizard (global config + auth)\n"
-            "  python3 kicad_export.py export my_sch.kicad_sch     parse + "
+            "  python3 plm_kicad_export.py export my_sch.kicad_sch     parse + "
             "fetch assets → my_sch-export.json\n"
-            "  python3 kicad_export.py export a.kicad_sch b.kicad_sch --no-fetch"
+            "  python3 plm_kicad_export.py export a.kicad_sch b.kicad_sch --no-fetch"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)

@@ -1,20 +1,20 @@
 ---
-name: part-import
-description: Step 2 of the PLM PCB workflow. Import a canonical PLM BOM (<stem>-export.json from the kicad-export skill, with the per-row datasheet/image references embedded, or a foreign BOM CSV with a column mapping) into the PLM exclusively via the REST API: MPN-first existence check, generated IPNs, manufacturer company + MPN link, datasheet as document (category "Datasheet", auto-created) and image as revision logo. Import artifacts are named per source (<stem>-import-plan.json etc.); --source picks the source when several exports exist. Always plan first, present the proposal, and only apply after the user accepts. Use when the user wants to import a BOM into the PLM, sync parts from a KiCad export, or register manufacturers/MPNs.
+name: plm-parts-import
+description: Step 2 of the PLM PCB workflow. Import a canonical PLM BOM (<stem>-export.json from the plm-kicad-export skill, with the per-row datasheet/image references embedded, or a foreign BOM CSV with a column mapping) into the PLM exclusively via the REST API: MPN-first existence check, generated IPNs, manufacturer company + MPN link, datasheet as document (category "Datasheet", auto-created) and image as revision logo. Import artifacts are named per source (<stem>-import-plan.json etc.); --source picks the source when several exports exist. Always plan first, present the proposal, and only apply after the user accepts. Use when the user wants to import a BOM into the PLM, sync parts from a KiCad export, or register manufacturers/MPNs.
 ---
 
-# part-import — PLM BOM → PLM (REST API only)
+# plm-parts-import — PLM BOM → PLM (REST API only)
 
 Step 2 of the two-step workflow (master plan:
-`.agents/plans/pcb-bom-import-skill-plan.md`). Step 1 is the `kicad-export`
+`.agents/plans/pcb-bom-import-skill-plan.md`). Step 1 is the `plm-kicad-export`
 skill, which produces a single `<stem>-export.json` (full BOM rows with the
 per-row datasheet/image references) under the PLM plugin's
-`build/kicad-export/` directory, named after the source schematic file. All
+`build/plm-kicad-export/` directory, named after the source schematic file. All
 import artifacts carry the same `<stem>`: `<stem>-import-plan.json`,
 `<stem>-source-export.json` (or `-source-bom.csv` for a foreign CSV),
-`<stem>-import-result.json` under `build/part-import/`.
+`<stem>-import-result.json` under `build/plm-parts-import/`.
 
-The script is `part_import.py` next to this file. Python 3 standard library
+The script is `plm_parts_import.py` next to this file. Python 3 standard library
 only. **All PLM access goes through the REST API** (`doku.php?plm=/api/v1/…`)
 with HTTP Basic Auth — the script never touches the database, the media
 folder, the KiCad project dir, or any file outside the PLM plugin's `build/`
@@ -40,7 +40,7 @@ dir.
 ## Workflow
 
 1. **Preconditions:** the global config
-   `<plm-plugin>/build/plm-config.json` exists (created by the kicad-export
+   `<plm-plugin>/build/plm-config.json` exists (created by the plm-kicad-export
    `init` wizard — it holds `wiki_url`, `auth_file`, `default_category`,
    `datasheet_category`, `company_type`, `naming`). The optional per-project
    config `<plm-plugin>/build/<projekt>/kicad-config.json` adds
@@ -48,20 +48,20 @@ dir.
    The auth file (two lines: username / password, chmod 600) is readable.
 2. **Plan:**
    ```sh
-   python3 part_import.py plan --source <stem>
+   python3 plm_parts_import.py plan --source <stem>
    ```
    `<stem>` is the source key (schematic file name without `.kicad_sch`).
-   Omitted when there is exactly one export in `build/kicad-export/`; with
+   Omitted when there is exactly one export in `build/plm-kicad-export/`; with
    several exports it is **required** (hard error with the candidate list —
    no guessing which BOM to import).
-   - Reads `<plm-plugin>/build/kicad-export/<stem>-export.json` (assets
+   - Reads `<plm-plugin>/build/plm-kicad-export/<stem>-export.json` (assets
      are embedded per row, resolved relative to the artifact directory)
      and probes the live PLM (`categories`, `companies`, `companytypes`,
      `documentcategories`, `parts` incl. their MPN links).
    - Resolves each row: existing by MPN → `skip`; new → `create` with
      generated IPN (config `naming`: prefix, per-class templates,
      `normalization` map) or the IPN from the CSV for foreign BOMs.
-   - Writes `<plm-plugin>/build/part-import/<stem>-import-plan.json` (plus a
+   - Writes `<plm-plugin>/build/plm-parts-import/<stem>-import-plan.json` (plus a
      copy of the source as `<stem>-source-export.json` next to it) and prints
      a table: per line — action, IPN, MPN, category, manufacturer, assets;
      plus planned company/category creation.
@@ -69,7 +69,7 @@ dir.
 3. **Present** the proposal to the user. Wait for the decision.
 4. **Apply** (only after explicit acceptance):
    ```sh
-   python3 part_import.py apply --source <stem>
+   python3 plm_parts_import.py apply --source <stem>
    ```
    `<stem>` resolution as for `plan` (unique plan → default, several →
    required). Re-checks preconditions against the live PLM (IPN still free),
@@ -79,9 +79,9 @@ dir.
    (globally unique in the PLM), upload the datasheet as a document into the
    (auto-created) "Datasheet" document category, upload the image as the
    revision logo. Writes
-   `<plm-plugin>/build/part-import/<stem>-import-result.json`.
+   `<plm-plugin>/build/plm-parts-import/<stem>-import-result.json`.
 
-## Foreign BOM CSVs (no kicad-export)
+## Foreign BOM CSVs (no plm-kicad-export)
 
 `plan --bom /path/to/foreign.csv --mapping "mpn=PartNumber,manufacturer=Vendor,value=Value,quantity=Qty,description=Desc,references=Designator,category=Cat,ipn=IPN"`
 
@@ -90,7 +90,7 @@ not the canonical one; it can also live in the config as `column_mapping`.
 A foreign CSV carries no assets — parts are imported without
 datasheet/image. The import artifacts are named after the CSV file name
 (`foreign.csv` → `<stem>-import-plan.json` etc.), so a foreign BOM never
-clashes with a kicad-export artifact unless it shares the exact file name.
+clashes with a plm-kicad-export artifact unless it shares the exact file name.
 
 ## API facts relied on (verified against the plugin source)
 
