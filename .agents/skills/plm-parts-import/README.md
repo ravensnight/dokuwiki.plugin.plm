@@ -1,0 +1,87 @@
+# plm-parts-import — PLM-BOM → PLM (nur per REST-API)
+
+**Step 2** des zwei-Schritte-PLM-PCB-Workflows. Importiert eine PLM-BOM
+(entweder das `<stem>-export.json`-Artefakt aus Step 1 `plm-kicad-export`,
+oder eine fremde BOM-CSV mit Spalten-Mapping) **ausschließlich über die
+REST-API** ins PLM: MPN-first-Existenzcheck, generierte IPNs, Hersteller-
+Firma + MPN-Link, Datasheet als Dokument, Image als Revision-Logo.
+
+> Vollständige Doku, alle Regeln und die Feld-Details:
+> [`SKILL.md`](./SKILL.md). Dieses README ist die kurze, nutzerorientierte
+> Übersicht.
+
+## Was es tut
+
+- Prüft jede Zeile **MPN-first** (IPN/Description nur als Fallback) gegen das
+  live PLM und teilt in **create / skip / DNP / error** auf.
+- Erstellt fehlende Parts (+ Auto-Revision), die Hersteller-Firma, den MPN-
+  Link; lädt das Datasheet als Dokument (Kategorie „Datasheet") und das Image
+  als Revision-Logo.
+- Verlinkt optional **jede non-DNP-Zeile als BOM-Kind** einer Parent-
+  Revision (`plan --parent-revision <rev>`): Menge + Designators = die
+  KiCad-References.
+- Alle Artefakte sind **pro Source** benannt (`<stem>-…`); mit `--source`
+  wird die Quelle gewählt, wenn mehrere Exports im Build-Verzeichnis liegen.
+
+## Voraussetzungen
+
+- Python 3 (nur Standardbibliothek).
+- Globale Config `<plm-plugin>/build/plm-config.json` (wird vom
+  [`plm-kicad-export`](../plm-kicad-export/README.md) `init`-Wizard angelegt:
+  `wiki_url`, `auth_file`, `default_category`, …) + lesbares Auth-File
+  (zwei Zeilen: User / Passwort, chmod 600).
+
+## Workflow (immer so)
+
+```sh
+# 1. Vorschlag bauen — schreibt NICHTS ins PLM
+python3 plm_parts_import.py plan --source <stem> [--parent-revision <rev>]
+
+# 2. Vorschlag zeigen, Zeilen ggfs. im Plan-JSON anpassen
+
+# 3. Vorab-Check (nur GETs, keine Schreibungen; exit 1 bei would-fail-Zeilen)
+python3 plm_parts_import.py apply --source <stem> --dry-run
+
+# 4. erst nach Akzept ausführen
+python3 plm_parts_import.py apply --source <stem>
+```
+
+Wichtige Parameter:
+
+| Subkommando | Parameter | Bedeutung |
+|---|---|---|
+| `plan` / `apply` | `--source` | Source-Name (zwingend, wenn mehrere Exports existieren) |
+| `plan` / `apply` | `--project` | Projektordner (enthält `.kicad_pro`) |
+| `plan` | `--bom` | BOM-Datei (Default `<stem>-export.json`; fremde CSV mit `--mapping`) |
+| `plan` | `--mapping` | Spalten-Mapping für fremde CSV: `mpn=PartNumber,…` |
+| `plan` | `--parent-revision` | alle non-DNP-Zeilen als BOM-Kind dieser Revision verlinken |
+| `apply` | `--plan` | Plan-Datei (Default `<stem>-import-plan.json`) |
+| `apply` | `--dry-run` | Simulation, keine Schreibungen, exit 1 bei would-fail |
+
+Vollständige Hilfe: `python3 plm_parts_import.py plan --help` bzw.
+`apply --help`.
+
+## Input / Output
+
+- **Input:** das Export-Artefakt `<stem>-export.json` (bzw. fremde CSV mit
+  `--mapping`) + Config + Auth-File.
+- **Output (unter `<plm-plugin>/build/plm-parts-import/`):**
+  `<stem>-import-plan.json` (der Vorschlag, editierbar),
+  `<stem>-source-export.json` (Snapshot der Quelle) und nach `apply`
+  `<stem>-import-result.json` (was erstellt/gelinkt wurde).
+- **Exit-Codes:** `0` ok (bzw. dry-run ohne would-fail) · `1` Fehler /
+  would-fail-Zeile · `2` Umgebungsfehler (Config/Auth/401/403).
+
+## Wichtige Regeln (Kurzfassung)
+
+- **Immer erst `plan`,** den Vorschlag zeigen — **erst nach expliziter
+  Akzept** `apply`.
+- **MPN-first:** Die Existenzprüfung läuft über das MPN; IPN/Description nur
+  als Fallback.
+- **Fail closed:** Fehlende Config, unlesbares Auth oder HTTP 401/403 →
+  Abbruch mit exit 2, nie mit geratenem Login.
+- **Stop on first failure** während `apply`; der Lauf ist **idempotent**
+  (schon erstellte Parts werden erkannt und übersprungen) → Ursache beheben
+  und einfach erneut `apply`en.
+- **Nie Daten erfinden:** Leere BOM-Felder bleiben leer; eine Zeile ohne
+  auflösbaren IPN wird als Fehler markiert, nicht geraten.
