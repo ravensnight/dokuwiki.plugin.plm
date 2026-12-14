@@ -972,10 +972,15 @@ def apply_plan(plan, cfg, api):
                                    f"part {part_id}")
             rev_id = rev["id"]
 
-            # manufacturer + MPN link
+            # manufacturer + MPN link (create rows carry the plan's dict
+            # entry; tolerate a plain name string for hand-edited plans —
+            # same defensive handling as dry_run_plan)
             man_id = None
-            if r.get("manufacturer"):
-                man_id, _ = resolve_company(r["manufacturer"])
+            man_entry = r.get("manufacturer")
+            man_name = (man_entry.get("name") if isinstance(man_entry, dict)
+                        else man_entry) or ""
+            if man_name:
+                man_id, _ = resolve_company(man_name)
             if man_id is not None and r.get("mpn"):
                 api.post_json("content/partmanu", {
                     "partId": part_id, "manufacturerId": man_id,
