@@ -38,6 +38,21 @@
 > direct datasheet URL **before** the provider loop (http(s) only; non-URL
 > values → note; failure → provider fallback); `Fetcher.direct_datasheet_url()`
 > + pre-loop step in `fetch_row()`.
+> 2026-12-14 (round 2, plan `~/AI/plans/2026-12-14-kicad-import-round2.md`,
+> approved + implemented): (a) KiCad references are stored in the **existing**
+> `plm_part_item.designators` column — no schema change: `PlmMgrBOM::update()`
+> now accepts `designators` (key absent → existing value preserved, fixing the
+> silent-loss bug where quantity-only updates wiped designators), the Revision
+> Children tab makes the column editable, and the import script implements
+> §6.11 end-to-end (`plan --parent-revision`, BOM-link phase in `apply`,
+> references → `designators`); (b) `apply --dry-run` simulates the full run
+> (GETs only, `would …` report, exit 1 on would-fail rows); (c) the **export
+> writes rows in the canonical import format** — `csv_row`, `ipn` (empty),
+> `datasheet`/`image` as relative path strings, `datasheet_url`/`image_url`
+> provenance-only — so the import reads it with **no field mapping** (strict
+> reader; old-format artifacts rejected, deliberate break, no shim). §6.11 is
+> implemented; the export-format notes in §5.3/§5.7 show the pre-round-2
+> layout — this note is authoritative.
 > Restructured 2026-12-13 (was: single skill with direct DB writes). All API facts below
 > verified against the working tree (plugin at `89a6cf4`; BOM-link facts §4.3/§6.11
 > re-verified 2026-12-13 at `c02a7e4`) and the live instance (DokuWiki 2026-07-14d
@@ -681,15 +696,17 @@ RESULT: OK — plan written to build/plm-parts-import/<stem>-import-plan.json
    On the first **unexpected** error (not a precondition re-check failure) the apply
    **stops**, reports exactly which operations completed, and tells the user to re-run
    `plan` (the completed operations are then matched/skipped, the rest re-planned).
-5. BOM links (only when `parent_revision` is set in the plan): per row in CSV order,
-   `PUT content/bom/<bom_child_revision>` with `{parentId, bom_quantity}` (§6.11).
-   Upsert — safe to re-apply.
+5. BOM links (only when `parent_revision` is set in the plan **and no row
+   failed**): per row in CSV order, `PUT content/bom/<childRevisionId>` with
+   `{parentId, quantity, designators: <row references>, variantIDs: null}`
+   (§6.11, implemented 2026-12-14). Upsert — safe to re-apply.
 6. Final report: operations executed, skipped (already present), failed.
 
-Exit codes: `0` = success/no-op, `1` = resolution failure or apply stopped,
-`2` = environment error (config, auth, wiki unreachable, missing type, …).
+Exit codes: `0` = success/no-op, `1` = resolution failure, apply stopped,
+or `apply --dry-run` with would-fail rows, `2` = environment error (config,
+auth, wiki unreachable, missing type, …).
 
-### 6.11 BOM link — optional parent part-revision (requirement, 2026-12-13)
+### 6.11 BOM link — optional parent part-revision (implemented 2026-12-14)
 
 A BOM is usually imported **into** an existing assembly (e.g. the main board). The
 caller may pass the parent part-revision once, globally, so the PLM link is created
@@ -716,6 +733,22 @@ directly during import:
   aggregated as before, silently (explicit user decision, 2026-12-13: "Refs dürfen
   unberücksichtigt bleiben").
 
+**Implementation notes (2026-12-14, round 2):**
+- PUT payload is `{parentId, quantity, designators, variantIDs: null}` —
+  `variantIDs` is read unconditionally by `PlmMgrBOM::update()` (no `??`),
+  so the key must be present; `null` cleanly skips the variant block. The
+  KiCad references land in the **existing** `plm_part_item.designators`
+  column (no schema change; `PlmMgrBOM::update()` preserves the existing
+  value when the key is absent — fixes a silent-loss bug).
+- `GET content/versions/<id>` answers **200 with body `null`** when the
+  revision does not exist (verified against `PlmMgrVersions::forPk` +
+  `AbstractApi`) — the original spec's "404 → exit 1" assumption was wrong;
+  the script checks the body.
+- `plan` validates the parent and fills `bom_child_revision` per row
+  (create → `null` + note; matched → highest-pk revision + tag, editable
+  in the plan file). `apply` links only as a **last phase**, after the
+  whole row loop succeeded.
+
 ## 7. API call table (complete)
 
 | When | Method + route | Payload / body |
@@ -727,6 +760,7 @@ directly during import:
 | index (plan) | `GET content/documentcategories` | — |
 | index (plan) | `GET content/status` | — (also the auth probe) |
 | apply | `GET content/versions?partId=<partId>` | — (server-side filter; resolves the child revision for attachments + BOM links) |
+| parent revision (plan, `--parent-revision`) | `GET content/versions/<id>` | — (200 + body `null` when missing; matched rows additionally use `GET content/versions?partId=<id>` → highest pk) |
 | company missing | `POST content/companies` | `{name, typeId, description?}` |
 | category missing | `POST content/categories` | `{name, description?}` |
 | doc category missing | `POST content/documentcategories` | `{name}` |
@@ -734,7 +768,7 @@ directly during import:
 | MPN link | `POST content/partmanu` | `{partId, manufacturerId, mpn}` |
 | datasheet | `POST documents/<revisionId>` | multipart `file` + `category` (name) |
 | image | `POST logo/<revisionId>` | multipart `file` (image ext. only) |
-| BOM link (apply, `--parent-revision` set) | `PUT content/bom/<childRevisionId>` | `{parentId, quantity}` (upsert — §4.3/§6.11) |
+| BOM link (apply, `--parent-revision` set) | `PUT content/bom/<childRevisionId>` | `{parentId, quantity, designators: <row references>, variantIDs: null}` (upsert — §4.3/§6.11) |
 
 No `DELETE` is used anywhere; matched parts are never modified except for the
 optional BOM link.

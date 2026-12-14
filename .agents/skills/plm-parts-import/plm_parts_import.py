@@ -8,21 +8,37 @@ or a foreign BOM CSV with an explicit column mapping, and imports everything
 into the PLM exclusively through the REST API — no database or media-folder
 access anywhere.
 
+The export artifact's rows are already in the canonical PLM BOM format (the
+exact row dicts this script reads: csv_row, references, value, description,
+mpn, ipn, manufacturer, quantity, dnp, category, extra), so importing an
+export needs no field mapping — the KiCad→canonical mapping lives in the
+export. Old-format exports (no csv_row / asset objects) are rejected: re-run
+plm-kicad-export.
+
 Two-phase, interactive by design:
   plan   → resolves every row (existence check MPN-first), builds the import
            proposal, writes <plugin>/build/plm-parts-import/<stem>-import-plan.json.
-           Nothing is
-           written to the PLM.
+           Nothing is written to the PLM.
   apply  → executes an (optionally user-edited) plan. Refuses plans with
            errors, re-checks preconditions against the live PLM, and stops on
            the first failure (no partial-by-accident: state is idempotent per
            row, re-running is safe).
+  apply --dry-run  → simulates apply (GETs only: no writes, no result file)
+           and reports what would happen; exit 1 if any row would fail.
+
+BOM link (optional, plan --parent-revision <rev>): when a parent part-revision
+is given, every created/matched (non-DNP) row is also linked into it as a BOM
+child — the import issues PUT content/bom/<childRevision> with the row's
+quantity and designators (the row's references). Created rows use their
+auto-revision; matched rows default to the latest revision (editable in the
+plan). Without the flag, no BOM links are created.
 
 Python 3 standard library only.
 
 Exit codes:
-  0  success
-  1  content error (bad CSV, unresolved rows, precondition failed)
+  0  success (or dry-run with nothing to fail)
+  1  content error (bad CSV, unresolved rows, precondition failed) or
+     dry-run with at least one would-fail row
   2  environment error (config missing, auth failed, wiki unreachable)
 """
 
@@ -175,6 +191,20 @@ class PlmApi:
             raise EnvError(f"login failed (HTTP {status})")
         if status >= 400:
             raise ContentError(f"POST {path}: HTTP {status}: {body[:300]!r}")
+        try:
+            return json.loads(body.decode("utf-8", "replace"))
+        except json.JSONDecodeError:
+            return {}
+
+    def put_json(self, path, payload):
+        data = json.dumps(payload).encode("utf-8")
+        status, body = self._request("PUT", path,
+                                     headers={"Content-Type": "application/json"},
+                                     data=data)
+        if status in (401, 403):
+            raise EnvError(f"login failed (HTTP {status})")
+        if status >= 400:
+            raise ContentError(f"PUT {path}: HTTP {status}: {body[:300]!r}")
         try:
             return json.loads(body.decode("utf-8", "replace"))
         except json.JSONDecodeError:
@@ -419,34 +449,51 @@ def read_bom(path, cfg):
 def read_export(path):
     """Canonical <stem>-export.json (plm-kicad-export) → (rows, notes).
 
-    Returns the same canonical row dicts as read_bom() (incl. `csv_row`,
-    here from the 1-based `row` field), with the embedded datasheet/image
-    references resolved to absolute paths relative to the artifact dir."""
+    The export writes rows already in the canonical PLM BOM format (the exact
+    row dicts read_bom() produces), so this is a strict reader — no field
+    renaming or type coercion. `datasheet`/`image` are relative file paths,
+    resolved absolute against the artifact dir; `datasheet_url`/`image_url`
+    are provenance only and ignored. Old-format artifacts (missing `csv_row`,
+    or asset objects) are rejected: re-run plm-kicad-export."""
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
     base_dir = os.path.dirname(path)
+    name = os.path.basename(path)
     rows, notes = [], []
     for raw in data.get("rows", []):
+        if not isinstance(raw.get("csv_row"), int) or isinstance(raw.get("csv_row"), bool):
+            raise ContentError(
+                f"{name}: row {raw.get('row') or raw.get('csv_row') or '?'}: missing/invalid "
+                f"'csv_row' — this export is in the old format, re-run plm-kicad-export")
+        qty = raw.get("quantity")
+        if not isinstance(qty, int) or isinstance(qty, bool) or qty < 1:
+            raise ContentError(
+                f"{name}: row {raw['csv_row']}: quantity {qty!r} is not a positive int "
+                f"— malformed export")
+        dnp = raw.get("dnp")
+        if not isinstance(dnp, bool):
+            raise ContentError(
+                f"{name}: row {raw['csv_row']}: dnp {dnp!r} is not a bool — malformed export")
         row = {
-            "csv_row": raw.get("row"),
+            "csv_row": raw["csv_row"],
             "references": collapse(raw.get("references")),
             "value": collapse(raw.get("value")),
             "description": collapse(raw.get("description")),
             "mpn": collapse(raw.get("mpn")),
-            "ipn": "",
+            "ipn": collapse(raw.get("ipn")),
             "manufacturer": collapse(raw.get("manufacturer")),
             "category": collapse(raw.get("category")),
-            "quantity": int(raw.get("quantity") or 1),
-            "dnp": bool(raw.get("dnp")),
+            "quantity": qty,
+            "dnp": dnp,
             "extra": raw.get("extra") or {},
         }
-        if not row["value"] and not row["mpn"]:
-            notes.append(f"row {row['csv_row']}: no value/mpn — row skipped")
+        if not row["value"] and not row["mpn"] and not row["ipn"]:
+            notes.append(f"row {row['csv_row']}: no value/mpn/ipn — row skipped")
             continue
         for kind in ("datasheet", "image"):
             ref = raw.get(kind)
-            if isinstance(ref, dict) and ref.get("file"):
-                row[kind] = os.path.join(base_dir, ref["file"])
+            if isinstance(ref, str) and ref:
+                row[kind] = os.path.join(base_dir, ref)
         rows.append(row)
     return rows, notes
 
@@ -565,7 +612,19 @@ def generate_ipn(row, cfg):
 # plan command
 # ----------------------------------------------------------------------------
 
-def build_plan(project, cfg, api, rows, notes):
+def latest_revision(api, part_id):
+    """→ (revisionId, revisionTag) of the highest-pk revision of a part, or
+    (None, None) when the part has no revision (a part always gets an
+    auto-revision on create, so this should not happen for created parts)."""
+    revs = api.get("content/versions", {"partId": part_id}) or []
+    if not revs:
+        return None, None
+    latest = max(revs, key=lambda v: v["id"])
+    return latest["id"], latest.get("revisionTag")
+
+
+def build_plan(project, cfg, api, rows, notes, parent_revision=None,
+               parent_tag=None, parent_ipn=None):
     idx = fetch_indexes(api)
     default_category = (cfg.get("default_category") or "").strip()
     if not default_category:
@@ -618,9 +677,20 @@ def build_plan(project, cfg, api, rows, notes):
         assets = {k: row[k] for k in ("datasheet", "image") if k in row}
         base = _row_base(row)
         if part_id is not None:
+            bom = {}
+            if parent_revision is not None:
+                rev_id, tag = latest_revision(api, part_id)
+                bom = {"bom_child_revision": rev_id, "bom_child_revision_tag": tag}
+                if rev_id is None:
+                    notes_row.append(f"part {part_id} has no revision — "
+                                     "cannot plan a BOM link for this row")
+                else:
+                    notes_row.append(f"BOM link → revision {rev_id} "
+                                     f"({tag or 'untagged'}) — editable in the plan")
             plan_rows.append({
                 **base, "action": "skip", "match": match,
                 "existing_part_id": part_id,
+                **bom,
                 "notes": [f"part already exists (matched by {match})"]
                           + notes_row,
             })
@@ -637,6 +707,12 @@ def build_plan(project, cfg, api, rows, notes):
             notes_row.append(f"IPN {ipn!r} already used by part "
                              f"{idx['parts_by_ipn'][ipn.casefold()]['id']} "
                              f"but no MPN match — row flagged as error")
+        bom = {}
+        if parent_revision is not None:
+            # created part → its auto-revision is created on apply; the link is
+            # issued against it there. bom_child_revision stays null in the plan.
+            bom = {"bom_child_revision": None, "bom_child_revision_tag": None}
+            notes_row.append("BOM link → auto-revision (created on apply)")
         plan_rows.append({
             **base, "action": "create",
             "ipn": ipn, "description": row["description"],
@@ -646,6 +722,7 @@ def build_plan(project, cfg, api, rows, notes):
                        if os.path.isfile(v)},
             "assets_missing": [v for k, v in assets.items()
                                if not os.path.isfile(v)],
+            **bom,
             "notes": notes_row,
             "error": any("needs manual IPN" in n or "already used by part" in n
                          for n in notes_row),
@@ -657,6 +734,9 @@ def build_plan(project, cfg, api, rows, notes):
         "project": project,
         "wiki_url": cfg["wiki_url"],
         "bom": None,  # source copy path, set by cmd_plan once known
+        "parent_revision": parent_revision,
+        "parent_revision_tag": parent_tag,
+        "parent_ipn": parent_ipn,
         "datasheet_category": datasheet_category,
         "company_type": cfg.get("company_type", "MAN"),
         "create_categories": to_create_cats,
@@ -689,6 +769,10 @@ def _row_base(row):
 def print_plan(plan, stem):
     s = plan["summary"]
     print(f"Import proposal — {plan['project']}")
+    if plan.get("parent_revision") is not None:
+        print(f"  parent revision: {plan.get('parent_ipn') or '?'} / "
+              f"Rev. {plan.get('parent_revision_tag') or 'untagged'} "
+              f"(id {plan['parent_revision']}) — rows are linked as BOM children")
     print(f"  rows: {s['total']} total | {s['create']} create | "
           f"{s['skip_existing']} already exist | {s['skip_dnp']} DNP | "
           f"{s['errors']} error(s)")
@@ -707,7 +791,10 @@ def print_plan(plan, stem):
             continue
         act = r["action"] + (" *" if r.get("error") else "")
         ipn = (r.get("ipn") or "—")[:28]
-        mfr = (r["manufacturer"] or "—")[:16]
+        mfr = r["manufacturer"]
+        if isinstance(mfr, dict):  # create rows carry the plan's mfr entry
+            mfr = mfr.get("name") or "—"
+        mfr = (mfr or "—")[:16]
         assets = []
         if r.get("assets", {}).get("datasheet"):
             assets.append("datasheet")
@@ -761,7 +848,22 @@ def cmd_plan(args):
     api = make_api(cfg)  # raises EnvError on bad auth
     api.get("content/status")  # probe: fail closed before planning
 
-    plan, _ = build_plan(project, cfg, api, rows, notes)
+    # optional BOM parent: validate the revision before planning (a missing
+    # revision comes back as a null body, not a 404)
+    parent_revision, parent_tag, parent_ipn = None, None, None
+    if args.parent_revision is not None:
+        rev = api.get(f"content/versions/{args.parent_revision}")
+        if rev is None:
+            raise ContentError(
+                f"parent revision {args.parent_revision} not found "
+                f"(check the id, or pick the revision in the PLM UI)")
+        parent_revision = rev["id"]
+        parent_tag = rev.get("revisionTag")
+        parent_ipn = rev.get("part_ipn") or "?"
+
+    plan, _ = build_plan(project, cfg, api, rows, notes,
+                         parent_revision=parent_revision,
+                         parent_tag=parent_tag, parent_ipn=parent_ipn)
     for n in notes:
         print(f"note: {n}")
 
@@ -906,7 +1008,125 @@ def apply_plan(plan, cfg, api):
                   "existing on the next pass).")
             break
 
-    return created, skipped, failed, idx
+    # BOM links — last step, only when a parent revision is planned and
+    # nothing above failed. Upserts only (addChild); rows are processed in
+    # CSV order, created rows use their auto-revision, matched rows use the
+    # plan's bom_child_revision. No delete — removing a link stays manual.
+    parent_rev = plan.get("parent_revision")
+    bom_links = 0
+    if parent_rev is not None and not failed:
+        rev_by_line = {c["csv_row"]: c["revision_id"] for c in created}
+        for r in plan["rows"]:
+            line = r["csv_row"]
+            if r["action"] == "skip-dnp":
+                continue  # DNP rows are never linked
+            try:
+                if r["action"] == "skip":
+                    child_rev = r.get("bom_child_revision")
+                    if child_rev is None:
+                        raise ContentError(
+                            f"line {line}: plan has no bom_child_revision "
+                            f"for the BOM link (set it in the plan)")
+                else:  # create
+                    child_rev = rev_by_line.get(line)
+                    if child_rev is None:
+                        raise ContentError(
+                            f"line {line}: no created revision available "
+                            f"for the BOM link")
+                api.put_json(f"content/bom/{child_rev}", {
+                    "parentId": parent_rev,
+                    "quantity": r.get("quantity") or 1,
+                    "designators": r.get("references") or "",
+                    # null: no variant changes (the service reads the key
+                    # unconditionally)
+                    "variantIDs": None,
+                })
+                bom_links += 1
+            except (ContentError, EnvError) as e:
+                failed.append({"csv_row": line, "error": str(e)})
+                print(f"FAILED line {line}: {e}")
+                print("Stopping — fix the cause and re-run apply (BOM links "
+                      "are upserts; already-linked rows converge).")
+                break
+
+    return created, skipped, failed, idx, bom_links
+
+
+def dry_run_plan(plan, idx):
+    """Simulate apply_plan: GETs only (status + indexes), no writes at all.
+
+    Prints the per-row "would-…" report (incl. the planned BOM links) and
+    returns (would_create, would_skip, would_fail) — lists of csv_row
+    numbers. A row counted as would-fail is not counted in the other two."""
+    parent_rev = plan.get("parent_revision")
+    parent_tag = plan.get("parent_revision_tag")
+    parent_ipn = plan.get("parent_ipn") or "?"
+    would_create, would_skip, would_fail = [], [], []
+    for r in plan["rows"]:
+        line = r["csv_row"]
+        if r["action"] == "skip-dnp":
+            print(f"  line {line:>4}: would skip (DNP)")
+            would_skip.append(line)
+            continue
+        if r["action"] == "skip":
+            print(f"  line {line:>4}: would skip (exists: part "
+                  f"{r.get('existing_part_id')}, matched by {r.get('match')})")
+            would_skip.append(line)
+        else:  # create
+            ipn = (r.get("ipn") or "").strip()
+            if not ipn:
+                print(f"  line {line:>4}: WOULD FAIL — plan row has no ipn")
+                would_fail.append(line)
+                continue
+            if ipn.casefold() in idx["parts_by_ipn"]:
+                print(f"  line {line:>4}: WOULD FAIL — IPN {ipn!r} now exists "
+                      f"(part {idx['parts_by_ipn'][ipn.casefold()]['id']}) — "
+                      f"change the plan (action → skip) and re-apply")
+                would_fail.append(line)
+                continue
+            cat = r.get("category") or "—"
+            if cat.casefold() not in idx["categories"]:
+                cat += " [new]"
+            man_entry = r.get("manufacturer")
+            if isinstance(man_entry, dict):  # create rows carry the mfr entry
+                man = man_entry.get("name") or "—"
+                if not man_entry.get("exists"):
+                    man += " [new]"
+            else:
+                man = man_entry or "—"
+            ds = r.get("assets", {}).get("datasheet")
+            img = r.get("assets", {}).get("image")
+            ds_ok = bool(ds) and os.path.isfile(ds)
+            img_ok = bool(img) and os.path.isfile(img)
+            print(f"  line {line:>4}: would create part {ipn} "
+                  f"(category {cat}, mfr {man} + MPN {r.get('mpn') or '—'}, "
+                  f"assets: datasheet {'✓' if ds_ok else '✗'}, "
+                  f"image {'✓' if img_ok else '✗'}) + auto-revision")
+            would_create.append(line)
+        # planned BOM link for this row (create → auto-revision, matched →
+        # the plan's bom_child_revision)
+        if parent_rev is not None:
+            if r["action"] == "skip":
+                child_rev = r.get("bom_child_revision")
+                child_tag = r.get("bom_child_revision_tag")
+                if child_rev is None:
+                    print(f"  line {line:>4}: WOULD FAIL — no bom_child_"
+                          f"revision planned for the BOM link")
+                    if line in would_skip:
+                        would_skip.remove(line)
+                    would_fail.append(line)
+                    continue
+                child = f"revision {child_rev} ({child_tag or 'untagged'})"
+            else:
+                child = "auto-revision (created on apply)"
+            print(f"  line {line:>4}: would link BOM: parent {parent_rev} "
+                  f"({parent_ipn} / {parent_tag or 'untagged'}), "
+                  f"child {child}, qty {r.get('quantity') or 1}, "
+                  f"designators {r.get('references') or ''!r}")
+    print()
+    print(f"would create {len(would_create)}, would skip {len(would_skip)}, "
+          f"would fail {len(would_fail)} — dry-run made no changes")
+    return would_create, would_skip, would_fail
 
 
 def cmd_apply(args):
@@ -933,7 +1153,14 @@ def cmd_apply(args):
     api = make_api(cfg)
     api.get("content/status")
 
-    created, skipped, failed, idx = apply_plan(plan, cfg, api)
+    if args.dry_run:
+        # simulation only: GETs + report, nothing written (no result file)
+        idx = fetch_indexes(api)
+        print(f"Dry-run — {plan['project']} (plan: {os.path.basename(plan_path)})")
+        created, skipped, failed = dry_run_plan(plan, idx)
+        return 1 if failed else 0
+
+    created, skipped, failed, idx, bom_links = apply_plan(plan, cfg, api)
 
     result = {
         "applied": iso_now(),
@@ -941,6 +1168,7 @@ def cmd_apply(args):
         "created": created,
         "skipped": [r["csv_row"] for r in skipped],
         "failed": failed,
+        "bom_links": bom_links,
     }
     outdir = IMPORT_DIR
     os.makedirs(outdir, exist_ok=True)
@@ -952,6 +1180,10 @@ def cmd_apply(args):
     print()
     print(f"Applied: {len(created)} part(s) created, "
           f"{len(skipped)} skipped, {len(failed)} failed")
+    if plan.get("parent_revision") is not None:
+        print(f"BOM links: {bom_links} linked into parent revision "
+              f"{plan['parent_revision']} ({plan.get('parent_ipn') or '?'} / "
+              f"Rev. {plan.get('parent_revision_tag') or 'untagged'})")
     for c in created:
         bits = [f"part {c['part_id']} rev {c['revision_id']} ({c['ipn']})"]
         if c.get("mpn"):
@@ -994,11 +1226,22 @@ def main(argv=None):
     p_plan.add_argument("--mapping",
                         help="foreign CSV column mapping: 'mpn=PartNumber,…'")
 
+    p_plan.add_argument("--parent-revision", type=int, metavar="REV",
+                        help="link all created/matched (non-DNP) rows into this "
+                             "part-revision as BOM children (quantity + "
+                             "designators=references; PUTs issued on apply, "
+                             "child revisions planned per row)")
+
     p_apply = sub.add_parser("apply", parents=[common],
                              help="execute the (possibly edited) plan")
     p_apply.add_argument("--plan",
                          help="plan file (default <plugin>/build/plm-parts-import/"
                               "<source>-import-plan.json)")
+
+    p_apply.add_argument("--dry-run", action="store_true",
+                         help="simulate the apply (GETs only: no writes, no "
+                              "result file) and report what would happen; "
+                              "exit 1 if any row would fail")
 
     args = ap.parse_args(argv)
     try:

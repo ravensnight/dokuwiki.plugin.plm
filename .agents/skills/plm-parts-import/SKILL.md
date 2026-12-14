@@ -1,6 +1,6 @@
 ---
 name: plm-parts-import
-description: Step 2 of the PLM PCB workflow. Import a canonical PLM BOM (<stem>-export.json from the plm-kicad-export skill, with the per-row datasheet/image references embedded, or a foreign BOM CSV with a column mapping) into the PLM exclusively via the REST API: MPN-first existence check, generated IPNs, manufacturer company + MPN link, datasheet as document (category "Datasheet", auto-created) and image as revision logo. Import artifacts are named per source (<stem>-import-plan.json etc.); --source picks the source when several exports exist. Always plan first, present the proposal, and only apply after the user accepts. Use when the user wants to import a BOM into the PLM, sync parts from a KiCad export, or register manufacturers/MPNs.
+description: Step 2 of the PLM PCB workflow. Import a canonical PLM BOM (<stem>-export.json from the plm-kicad-export skill, with the per-row datasheet/image references embedded, or a foreign BOM CSV with a column mapping) into the PLM exclusively via the REST API: MPN-first existence check, generated IPNs, manufacturer company + MPN link, datasheet as document (category "Datasheet", auto-created) and image as revision logo. Optionally links every non-DNP row as BOM child of a parent part revision (`plan --parent-revision <rev>`; KiCad references → `designators`); `apply --dry-run` simulates the full run without writing anything. Import artifacts are named per source (<stem>-import-plan.json etc.); --source picks the source when several exports exist. Always plan first, present the proposal, and only apply after the user accepts. Use when the user wants to import a BOM into the PLM, sync parts from a KiCad export, or register manufacturers/MPNs.
 ---
 
 # plm-parts-import — PLM BOM → PLM (REST API only)
@@ -19,6 +19,17 @@ only. **All PLM access goes through the REST API** (`doku.php?plm=/api/v1/…`)
 with HTTP Basic Auth — the script never touches the database, the media
 folder, the KiCad project dir, or any file outside the PLM plugin's `build/`
 dir.
+
+The export artifact's rows are already in the **canonical import format**
+(the exact row dicts this script reads: `csv_row`, `references`, `value`,
+`description`, `mpn`, `ipn`, `manufacturer`, `quantity`, `dnp`, `category`,
+`extra`), so importing a plm-kicad-export artifact needs **no field mapping**
+— the KiCad→canonical mapping lives in the export. The reader is strict:
+`csv_row` must be present, `quantity` an int ≥ 1, `dnp` a bool; old-format
+exports (no `csv_row`, asset objects instead of path strings) are rejected
+with a clear error — re-run plm-kicad-export. `datasheet` / `image` are
+relative path strings (resolved against the artifact dir); `datasheet_url` /
+`image_url` are provenance-only and ignored by the import.
 
 ## Hard rules
 
@@ -48,7 +59,7 @@ dir.
    The auth file (two lines: username / password, chmod 600) is readable.
 2. **Plan:**
    ```sh
-   python3 plm_parts_import.py plan --source <stem>
+   python3 plm_parts_import.py plan --source <stem> [--parent-revision <rev>]
    ```
    `<stem>` is the source key (schematic file name without `.kicad_sch`).
    Omitted when there is exactly one export in `build/plm-kicad-export/`; with
@@ -66,10 +77,22 @@ dir.
      a table: per line — action, IPN, MPN, category, manufacturer, assets;
      plus planned company/category creation.
    - Exit 1 if any row is flagged (e.g. IPN collision without MPN match).
+   - `--parent-revision <rev>` (optional): the **pk** of the parent part
+     revision (e.g. the main board's revision — the BOM is imported *into*
+     that assembly). Validated via `GET content/versions/<id>` (missing
+     revision → error, exit 1). When set, the plan stores
+     `parent_revision` (+ tag/IPN for display, shown in the proposal
+     header) and every non-DNP row carries a planned BOM link:
+     create rows → the auto-revision created on apply
+     (`bom_child_revision: null` + note); matched rows → that part's
+     **latest revision (highest pk)** (`bom_child_revision` +
+     `bom_child_revision_tag`, editable in the plan file before
+     acceptance). Without the flag the import behaves exactly as before
+     (no BOM link).
 3. **Present** the proposal to the user. Wait for the decision.
 4. **Apply** (only after explicit acceptance):
    ```sh
-   python3 plm_parts_import.py apply --source <stem>
+   python3 plm_parts_import.py apply --source <stem> [--dry-run]
    ```
    `<stem>` resolution as for `plan` (unique plan → default, several →
    required). Re-checks preconditions against the live PLM (IPN still free),
@@ -78,8 +101,23 @@ dir.
    manufacturer company (type from config, default `MAN`), link the MPN
    (globally unique in the PLM), upload the datasheet as a document into the
    (auto-created) "Datasheet" document category, upload the image as the
-   revision logo. Writes
-   `<plm-plugin>/build/plm-parts-import/<stem>-import-result.json`.
+   revision logo. **Last phase** (only when the plan carries
+   `parent_revision` and no row failed): link every non-DNP row as BOM
+   child of the parent revision — `PUT content/bom/<childRevisionId>`
+   with `{parentId, quantity, designators, variantIDs: null}`; the
+   row's KiCad **references** land in the PLM's `designators` column.
+   Upsert semantics → a re-apply converges; the script **never**
+   deletes BOM links. Writes
+   `<plm-plugin>/build/plm-parts-import/<stem>-import-result.json`
+   (includes a `bom_links` count).
+   - **`--dry-run`** (simulation only): simulates the full apply with
+     **GETs only** — per row a `would create …` / `would skip …` line,
+     plus a `would link BOM: parent <rev> (tag), qty N, designators
+     '<refs>'` line per linked row; the IPN-collision re-check flags
+     `WOULD FAIL` rows. Footer: `would create N, would skip M, would
+     fail K — dry-run made no changes`. Exit `0` if nothing would fail,
+     else `1` (a pre-apply gate). **No file is written** (no result
+     JSON, no plan edit).
 
 ## Foreign BOM CSVs (no plm-kicad-export)
 
@@ -109,6 +147,14 @@ clashes with a plm-kicad-export artifact unless it shares the exact file name.
   `active: true`; created categories are inactive by default).
 - Logo upload: `POST logo/<revisionId>` multipart field `file`, image
   extensions only.
+- BOM link: `PUT content/bom/<childRevisionId>` with `{parentId,
+  quantity, designators, variantIDs: null}` — upserts the `plm_part_item`
+  row (quantity + designators). `variantIDs: null` is **required** in
+  the body: the service reads the key unconditionally; `null` skips the
+  variant block.
+- `GET content/versions/<id>` answers **200 with body `null`** for a
+  missing revision (not 404) — validation must check the body, not the
+  status code.
 - Part category create: `POST content/categories` with `active: true`
   (also inactive by default).
 - All read shapes: parts `{id, ipn, description, categoryId,
@@ -116,5 +162,6 @@ clashes with a plm-kicad-export artifact unless it shares the exact file name.
 
 ## Exit codes
 
-0 ok · 1 content error (CSV, flagged rows, IPN/MPN collision, apply stopped)
-· 2 environment error (config/auth/wiki)
+0 ok · 1 content error (CSV, flagged rows, IPN/MPN collision, apply
+stopped; `apply --dry-run` with would-fail rows) · 2 environment error
+(config/auth/wiki)
