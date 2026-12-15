@@ -166,9 +166,11 @@ class Products {
                         {
                             "name": "statusId",
                             "label": "Status",
-                            "choice": this.statusList,
-                            'selectFilter' : true,
-                            'selectState' : (item, f) => { return this.variant != null && item.status == this.variant.status; }
+                            'choice': this.statusList,
+                            // Header dropdown filter over the status enum
+                            // (checkbox list of the values present in the
+                            // table, multiple selectable).
+                            'filter': true,
                         },
                         {
                             "name": "assign",
