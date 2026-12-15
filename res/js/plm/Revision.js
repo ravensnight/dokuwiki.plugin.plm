@@ -16,7 +16,6 @@ class Revision  {
         this.revision = null;
         this.variantList = null;
         this.selectedChild = null;
-        this.selectedCategory = null;
         this.tab = 'documents'
 
         // Document / upload state
@@ -59,7 +58,6 @@ class Revision  {
             var api = new Api('content/categories');
             this.categories = await api.all();
         }
-        this.selectedCategory = -1;
 
         // Document categories (drop canvases); loaded once.
         if ((this.docCategories == null) || (this.docCategories.length === 0)) {
@@ -110,7 +108,6 @@ class Revision  {
             {
                 "title": null, // title is set in html
                 'select': (item, field) => this.childSelect(item, field),
-                'softFilter': (item) => { return this.childFilter(item) },
                 'actions': {
                     "edit" : {
                         'icon': 'fa fa-pencil-square-o',
@@ -137,6 +134,9 @@ class Revision  {
                         "name" : "part_categoryId",
                         "label" : "Category",
                         "choice" : this.categories,
+                        // Header dropdown filter over the category enum
+                        // (replaces the old radio-choice list).
+                        "filter" : true,
                         // Table cell: <icon> <name> (the editor dropdown is
                         // untouched — "html" only affects the table).
                         "html": (item) => this.categoryCellHtml(item, 'part_categoryId')
@@ -152,6 +152,10 @@ class Revision  {
                         "editable" : false,
                         // Editing the variant assignment is a write operation.
                         "select" : this.canWrite,
+                        // Checkbox-style column: the click opens the variant
+                        // editor but must not collapse the table into focus
+                        // mode.
+                        "noFocus" : true,
                         "value" : (item) => { return this.getVariantsField(item); }
                     },
                     {
@@ -164,6 +168,9 @@ class Revision  {
                         "label": "Is Child",
                         // Toggling the child flag is a write operation.
                         "select" : this.canWrite,
+                        // Checkbox-style column: the click performs the write
+                        // but must not collapse the table into focus mode.
+                        "noFocus" : true,
                         "value": (item) => { return item.quantity > 0 ? 'true' : 'false'; },
                         "html": (item) => { return (item.quantity > 0) ? "<i class='fa fa-check-square-o' >" : "<i class='fa fa-square-o' >"; }
                     },
@@ -271,17 +278,6 @@ class Revision  {
         }
 
         return;
-    }
-
-    childFilter(childItem) {
-        if (this.selectedCategory == -1) return true;
-
-        var res = (childItem.part_categoryId == this.selectedCategory);
-        if ((res == false) && (this.childList.current != null) && (this.childList.current.id == childItem.id)) {
-            this.childList.doSelect(null, null);
-        }
-
-        return res;
     }
 
     async setTab(tab) {
@@ -834,6 +830,9 @@ class Revision  {
                         'name' : 'assigned',
                         'label' : 'Applies to Variant',
                         'html': (variantItem) => { return this.selectedChild.variantIDs.includes(variantItem.id) ? "<i class='fa fa-check-square-o' >" : "<i class='fa fa-square-o' >"; },
+                        // Checkbox-style column: the click performs the write
+                        // but must not collapse the table into focus mode.
+                        'noFocus' : true,
                         'select' : this.canWrite
                     }
                 ]
@@ -849,12 +848,16 @@ class Revision  {
     async selectVariantEntry(variantItem) {
         if (!this.canWrite) return;
 
-        if ((this.childList.current == null) || (variantItem == null)) {
+        // The target child is tracked in `selectedChild` (set by
+        // editVariants) — the variant list's own focus state (`current`) no
+        // longer reflects the child, because the "Variants"/"Is Child"
+        // columns are noFocus columns that never set it.
+        if ((this.selectedChild == null) || (variantItem == null)) {
             return;
         }
 
         var variantId = variantItem.id;
-        var childItem = this.childList.current;
+        var childItem = this.selectedChild;
 
         if (childItem.variantIDs.includes(variantId)) {
             // remove variant id

@@ -9,7 +9,28 @@
             <tr>
                 <template x-for="f in metadata.fields" :key="f.name">
                     <template x-if="!f.hidden">
-                        <th :class="f.name" x-text="f.label"></th>
+                        <th :class="f.name">
+                            <span x-text="f.label"></span>
+                            <!-- Column filter: a dropdown over the enumeration
+                                 for choice columns, a case-insensitive text
+                                 input otherwise. `filter: false`/absent (the
+                                 default) renders no widget. -->
+                            <template x-if="f.filter === true">
+                                <div class="col-filter">
+                                    <template x-if="f.choice != null">
+                                        <select x-model="filters[f.name]">
+                                            <option value="-1">All</option>
+                                            <template x-for="c in f.choice" :key="c.id">
+                                                <option :value="c.id" x-text="c.name"></option>
+                                            </template>
+                                        </select>
+                                    </template>
+                                    <template x-if="f.choice == null">
+                                        <input type="text" x-model="filters[f.name]" :placeholder="`Filter ${f.label}…`">
+                                    </template>
+                                </div>
+                            </template>
+                        </th>
                     </template>
                 </template>
                 <template x-if="canWrite && (metadata['actions'] != null) && (Object.keys(metadata.actions).length > 0)">
@@ -21,13 +42,16 @@
             <!-- Focus/edit mode: a non-null current (edit action, create, or a
                  selectable column) shrinks the table to the current row only,
                  so the editor sits directly beneath the selected item. -->
-            <tr :class="(current && current.id === i.id) ? 'selected' : ''" x-show="(current == null || (current.id === i.id)) && ((metadata['softFilter'] == null) || (metadata.softFilter(i) == true))">
+            <tr :class="(current && current.id === i.id) ? 'selected' : ''" x-show="(current == null || (current.id === i.id)) && ((metadata['softFilter'] == null) || (metadata.softFilter(i) == true)) && filtersMatch(i)">
                 <template x-for="f in metadata.fields" :key="f.name">
                     <template x-if="!f.hidden">
                         <td :class="f.name">
-                            <!-- Select enabled -->
+                            <!-- Select enabled. noFocus: true (checkbox-style
+                                 write columns) fires the select callback
+                                 without entering focus mode, so the table
+                                 stays expanded. -->
                             <template x-if="(metadata['select'] != null) && (f.select == true)">
-                                <a href="#" @click.prevent="doSelect(i, f.name)" x-html="fieldHtml(i, f)"></a>
+                                <a href="#" @click.prevent="f.noFocus ? doSelectAction(i, f.name) : doSelect(i, f.name)" x-html="fieldHtml(i, f)"></a>
                             </template>
                             <!-- No select -->
                             <template x-if="!((metadata['select'] != null) && (f.select == true))">

@@ -40,6 +40,11 @@ class ItemContainer extends PageFragment {
         this.editing = false;
         this.items = null;
 
+        // Per-column filter values (field name => value), set by the header
+        // filter widgets (text input or choice dropdown) of fields configured
+        // with `filter: true`.
+        this.filters = {};
+
         this.setDefaults(defaultData);
     }
 
@@ -151,6 +156,51 @@ class ItemContainer extends PageFragment {
         }
     }
 
+    /**
+     * Synchronous filter matching for the row x-show condition: every visible
+     * field configured with `filter: true` must match.
+     *   - choice fields: dropdown filter over the enumeration; the value is
+     *     either the "All" sentinel (-1) or a choice id (compared loosely,
+     *     like the rest of the code).
+     *   - text fields: case-insensitive substring match on the displayed
+     *     (plain) field value.
+     * Fields without `filter: true` (the default) never restrict.
+     */
+    filtersMatch(item) {
+        for (const f of this.metadata.fields) {
+            if (f.filter !== true || f.hidden) continue;
+
+            const value = this.filters[f.name];
+            if (f.choice != null) {
+                if (value == null || value == -1) continue;   // "All" / untouched
+                if (item[f.name] != value) return false;
+            }
+            else {
+                if (value == null || value === '') continue;
+                const text = this.filterText(item, f);
+                if (text == null) return false;
+                if (!text.toLowerCase().includes(value.toLowerCase())) return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The plain (non-HTML) displayed value of a field, synchronously: the
+     * `value` callback if present, otherwise the raw item property. Used by
+     * the text-column filters — the `html` callback produces markup and must
+     * not be matched against. `value` callbacks used for filtering must be
+     * synchronous.
+     */
+    filterText(item, field) {
+        if (field['value'] != null) {
+            const res = field['value'](item);
+            return (res == null) ? null : String(res);
+        }
+        const value = item[field.name];
+        return (value == null) ? null : String(value);
+    }
+
     async selectCallback(item, field) {
         var cb = this.metadata['select'];
         if (!cb) {
@@ -164,6 +214,16 @@ class ItemContainer extends PageFragment {
         this.editing = false;
         this.current = item;
         this.selectCallback(item, field);
+    }
+
+    /**
+     * Select without focus mode: fires the select callback (e.g. a checkbox
+     * write action) but does not set `current`, so the table stays expanded
+     * instead of collapsing to the clicked row. For fields with
+     * `noFocus: true`.
+     */
+    async doSelectAction(item, field) {
+        await this.selectCallback(item, field);
     }
 
     /**

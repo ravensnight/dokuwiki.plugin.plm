@@ -9,7 +9,6 @@ class Products {
         this.variants = null;
         this.variantParts = null;
         this.categories = null;
-        this.selectedCategory = null;
     }
 
     /** Whether the current user has the 'plm_write' permission */
@@ -21,7 +20,6 @@ class Products {
 
         var api = new Api('content/categories');
         this.categories = await api.all();
-        this.selectedCategory = -1;
 
         api = new Api('content/status');
         this.statusList = await api.all();
@@ -141,7 +139,6 @@ class Products {
                 {
                     "title": null, // title is in html
                     'select': (partVersion, field) => this.selectRevision(partVersion, field),
-                    'softFilter' : (partVersion) => { return this.childFilter(partVersion); },
                     'actions': {
                     },
                     "fields": [
@@ -159,6 +156,9 @@ class Products {
                             'name': 'part_categoryId',
                             'label': 'Category',
                             'choice': this.categories,
+                            // Header dropdown filter over the category enum
+                            // (replaces the old radio-choice list).
+                            'filter': true,
                             // Table cell: <icon> <name> (the editor dropdown is
                             // untouched — "html" only affects the table).
                             'html': (item) => this.categoryCellHtml(item, 'part_categoryId'),
@@ -174,6 +174,9 @@ class Products {
                             // Assigning the variant's root revision is a write
                             // operation: readers get the plain (non-link) cell.
                             'select': this.canWrite,
+                            // Checkbox column: the click performs the write but
+                            // must not collapse the table into focus mode.
+                            'noFocus': true,
                             "html": (item) => { return (item.id == this.variant.revisionId) ? "<i class='fa fa-check-square-o' >" : "<i class='fa fa-square-o' >"; }
                         }
                     ]
@@ -184,11 +187,6 @@ class Products {
         }
 
         await this.variantParts.loadItems(true);
-    }
-
-    childFilter(revision) {
-        if (this.selectedCategory == -1) return true;
-        return (this.selectedCategory == revision.part_categoryId);
     }
 
     /**
