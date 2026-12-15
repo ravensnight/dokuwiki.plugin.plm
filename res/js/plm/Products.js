@@ -167,10 +167,12 @@ class Products {
                             "name": "statusId",
                             "label": "Status",
                             "choice": this.statusList,
+                            'selectFilter' : true,
+                            'selectState' : (item, f) => { return this.variant != null && item.status == this.variant.status; }
                         },
                         {
                             "name": "assign",
-                            "label": "Assigned",
+                            "label": "Assigned", 
                             // Assigning the variant's root revision is a write
                             // operation: readers get the plain (non-link) cell.
                             'select': this.canWrite,
