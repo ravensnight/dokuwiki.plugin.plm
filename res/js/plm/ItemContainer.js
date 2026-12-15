@@ -165,9 +165,9 @@ class ItemContainer extends PageFragment {
     /**
      * Synchronous filter matching for the row x-show condition: every visible
      * filter widget must match.
-     *   - select-state fields (`selectFilter: true`): the row's state (the
-     *     synchronous `selectState` callback) must be one of the checked
-     *     states ('selected' / 'unselected').
+     *   - select-state fields (`selectFilter: true`): the row's state id (the
+     *     synchronous `selectState` callback, mapped to 'selected' /
+     *     'unselected') must be one of the checked option ids.
      *   - choice fields (`filter: true` + `choice`): the row's raw value must
      *     be one of the checked enum values (compared loosely, like the rest
      *     of the code).
@@ -183,9 +183,10 @@ class ItemContainer extends PageFragment {
 
             if (f.selectFilter === true) {
                 const checked = this.filters[f.name];
-                if (!Array.isArray(checked) || checked.length === 0) continue;
+                if (!Array.isArray(checked) || checked.length === 0) continue;  // untouched → all
                 const selected = Boolean(f.selectState(item, f));
-                if (selected !== checked.includes('selected')) return false;
+                const state = selected ? 'selected' : 'unselected';
+                if (!checked.includes(state)) return false;
                 continue;
             }
 
