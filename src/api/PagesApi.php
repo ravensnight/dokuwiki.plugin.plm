@@ -12,6 +12,8 @@ class PagesApi extends AbstractApi {
     #[Override]
     protected function handleRead(array $nodePath, array $params): void
     {
+        $this->requireRole('reader');
+
         if (!isset($nodePath[0])) {
             $this->terminate(404, "Invalid Content API path: " . implode('/', $nodePath));
             return;

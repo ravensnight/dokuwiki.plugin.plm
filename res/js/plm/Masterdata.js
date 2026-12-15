@@ -1,6 +1,8 @@
 class Masterdata {
 
-    constructor() {
+    constructor(appControl) {
+        this.appControl = appControl;
+        this.permissions = appControl.permissions ?? [];
         this.categories = null;
         this.status = null;
         this.companyTypes = null;
@@ -18,6 +20,11 @@ class Masterdata {
         this.iconDrag = {};
         // The category the single hidden file input is armed for.
         this.pendingIconId = null;
+    }
+
+    /** Whether the current user has the 'plm_write' permission */
+    get canWrite() {
+        return this.permissions.includes('plm_write');
     }
 
     async setTab(tab) {
@@ -107,7 +114,8 @@ class Masterdata {
                 "sortorder": 0,
                 "active": 0,
                 "composite": 0
-            }
+            },
+            this.permissions
         );
 
         await this.categories.loadItems();
@@ -163,7 +171,8 @@ class Masterdata {
                 },
                 'fields': fieldList
             },
-            defaults
+            defaults,
+            this.permissions
         );
 
         await this.status.loadItems();
@@ -181,7 +190,8 @@ class Masterdata {
                 },
                 'fields': fieldList
             },
-            defaults
+            defaults,
+            this.permissions
         );
 
         await this.companyTypes.loadItems();
@@ -229,7 +239,8 @@ class Masterdata {
                 "name": '',
                 "description": '',
                 "typeId": defaultTypeId
-            }
+            },
+            this.permissions
         );
 
         await this.companies.loadItems();
@@ -251,7 +262,8 @@ class Masterdata {
                 },
                 'fields': fieldList
             },
-            defaults
+            defaults,
+            this.permissions
         );
 
         await this.documentCategories.loadItems();
@@ -280,6 +292,22 @@ class Masterdata {
         const id = item.id;
         const esc = (v) => this.escapeHtml(v);
         const err = `<div x-show="iconErrors[${id}]" class="icon-error" x-text="iconErrors[${id}]"></div>`;
+
+        // Readers: no write UI at all — the attached icon renders as a plain
+        // read-only preview, and rows without an icon render an empty cell
+        // (no drop canvas, no picker).
+        if (!this.canWrite) {
+            if (item.iconUrl != null) {
+                const name = esc(item.iconName || 'icon');
+                return `<div class="icon-widget">
+                            <a class="icon-preview-link" :href="iconUrl(${id})" target="_blank" :title="${name}">
+                                <img class="icon-thumb" :src="iconUrl(${id})" :alt="${name}">
+                            </a>
+                        </div>
+                        ${err}`;
+            }
+            return '';
+        }
 
         // Staged file (dropped/picked, not yet uploaded)
         if (this.iconFiles[id] != null) {
@@ -372,6 +400,9 @@ class Masterdata {
 
     /** Drive the single hidden file input for the given category row. */
     pickIconFile(categoryId) {
+        // The icon canvas is only rendered for writers.
+        if (!this.canWrite) return;
+
         this.pendingIconId = categoryId;
         this.$refs['iconInput'].click();
     }
@@ -402,6 +433,9 @@ class Masterdata {
         $event.preventDefault();
         this.iconDragState(categoryId).depth = 0;
         this.iconDragState(categoryId).over = false;
+        // The drop canvases are only rendered for writers.
+        if (!this.canWrite) return;
+
         const files = ($event.dataTransfer != null) ? $event.dataTransfer.files : null;
         if (files && files.length > 0) {
             this.stageIconFile(categoryId, files[0]);
@@ -410,6 +444,8 @@ class Masterdata {
 
     /** Stage a dropped/picked file (with a local thumbnail) for a category. */
     stageIconFile(categoryId, file) {
+        if (!this.canWrite) return;
+
         const prev = this.iconFiles[categoryId];
         if (prev != null) {
             URL.revokeObjectURL(prev.thumb);
@@ -422,6 +458,9 @@ class Masterdata {
     /** Upload the staged file to the categoryicon route, then refresh rows. */
     async uploadIcon(categoryId, $event) {
         if ($event && $event.preventDefault) $event.preventDefault();
+
+        // Uploading an icon is a write operation.
+        if (!this.canWrite) return;
 
         const entry = this.iconFiles[categoryId];
         if ((entry == null) || this.iconUploading[categoryId]) return;
@@ -443,6 +482,9 @@ class Masterdata {
 
     /** Remove the attached icon (row + file) and refresh the rows. */
     async removeIcon(categoryId) {
+        // Removing an icon is a write operation.
+        if (!this.canWrite) return;
+
         if (this.iconUploading[categoryId]) return;
 
         if (!confirm('Remove the icon from this category? The stored image and its record will be deleted.')) {

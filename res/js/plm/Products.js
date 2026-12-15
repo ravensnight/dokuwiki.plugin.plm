@@ -3,12 +3,18 @@ class Products {
     
     constructor(appControl) {
         this.appControl = appControl;
+        this.permissions = appControl.permissions ?? [];
         this.statusList = null;
         this.products = null;
         this.variants = null;
         this.variantParts = null;
         this.categories = null;
         this.selectedCategory = null;
+    }
+
+    /** Whether the current user has the 'plm_write' permission */
+    get canWrite() {
+        return this.permissions.includes('plm_write');
     }
 
     async setup() {
@@ -49,7 +55,8 @@ class Products {
                 'id' : null,
                 'name' : '',
                 'description': ''
-            }
+            },
+            this.permissions
         );
 
         await this.products.loadItems();
@@ -105,7 +112,8 @@ class Products {
                         },
                     ]
                 },  
-                defaultData, 
+                defaultData,
+                this.permissions
             );
         }
         else {
@@ -163,12 +171,15 @@ class Products {
                         {
                             "name": "assign",
                             "label": "Assigned",
-                            'select': true,
+                            // Assigning the variant's root revision is a write
+                            // operation: readers get the plain (non-link) cell.
+                            'select': this.canWrite,
                             "html": (item) => { return (item.id == this.variant.revisionId) ? "<i class='fa fa-check-square-o' >" : "<i class='fa fa-square-o' >"; }
                         }
                     ]
                 },
                 null,
+                this.permissions
             );
         }
 
@@ -231,6 +242,10 @@ class Products {
     }
 
     async assignRevision(revisionId) {
+
+        // Defense in depth: the "Assigned" column is only selectable for
+        // writers, but refuse a stray call without the permission anyway.
+        if (!this.canWrite) return;
 
         if (this.variant === null || this.variant.id === null) return;
 

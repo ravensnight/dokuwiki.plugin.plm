@@ -137,7 +137,9 @@ class syntax_plugin_plm extends DokuWiki_Syntax_Plugin
             return true;
         } catch (Throwable $e) {
 
-            $this->error($writer, 'PLM Error: ' . $e->getMessage() . ": " . json_encode($e->getTrace(), JSON_PRETTY_PRINT));
+            // The trace is logged, never rendered into the page.
+            error_log('PLM macro error: ' . $e->getTraceAsString());
+            $this->error($writer, 'PLM Error: ' . $e->getMessage());
             return true;
         }
     }

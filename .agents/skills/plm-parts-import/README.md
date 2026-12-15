@@ -80,6 +80,10 @@ Vollständige Hilfe: `python3 plm_parts_import.py plan --help` bzw.
   als Fallback.
 - **Fail closed:** Fehlende Config, unlesbares Auth oder HTTP 401/403 →
   Abbruch mit exit 2, nie mit geratenem Login.
+- **CSRF:** Die PLM-API schützt sessionbasierte Schreib-Requests mit dem
+  Header `X-Plm-Csrf` (seit 2026-12-15). Dieses Skill nutzt **Basic Auth**
+  und ist davon strukturell **befreit** — kein Header nötig, keine
+  Anpassung (Doku: `AGENTS.md` §3.8 im Plugin).
 - **Stop on first failure** während `apply`; der Lauf ist **idempotent**
   (schon erstellte Parts werden erkannt und übersprungen) → Ursache beheben
   und einfach erneut `apply`en.

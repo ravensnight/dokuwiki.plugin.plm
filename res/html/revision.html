@@ -85,7 +85,9 @@
     <section class="document-container" x-show="(tab == 'documents') && (revision != null)">
         <h3><i class="fa fa-paperclip"></i> Linked Documents</h3>
 
-        <!-- Upload Area -->
+        <!-- Upload Area — writers only: the whole area (canvases, picker,
+             pending list, submit) is not rendered without plm_write. -->
+        <template x-if="canWrite">
         <div class="upload-section">
             <p class="explanation">
                 <strong>How to upload a document:</strong><br>
@@ -195,7 +197,8 @@
                 </div>
             </form>
         </div>
-        
+        </template>
+
         <!-- Existing Documents (ItemContainer table with delete action) -->
         <div class="documents-list">
             <h4><i class="fa fa-list"></i> Attached Documents</h4>
@@ -248,19 +251,22 @@
                     <a :href="logo.url" target="_blank" class="logo-name" x-text="logo.fileName"></a>
                     <span class="logo-sub" x-text="`${formatFileSize(logo.size)} &middot; uploaded by ${logo.uploadedBy || '—'} on ${formatDate(logo.created)}`"></span>
                 </div>
-                <div class="logo-actions">
-                    <button type="button" @click="$refs.logoInput.click()" class="btn-file-choose">
-                        <i class="fa fa-refresh"></i> Replace&hellip;
-                    </button>
-                    <button type="button" @click="deleteLogo()" class="btn-remove-logo">
-                        <i class="fa fa-trash-o"></i> Remove
-                    </button>
-                </div>
+                <!-- Replace/Remove are write operations — writers only. -->
+                <template x-if="canWrite">
+                    <div class="logo-actions">
+                        <button type="button" @click="$refs.logoInput.click()" class="btn-file-choose">
+                            <i class="fa fa-refresh"></i> Replace&hellip;
+                        </button>
+                        <button type="button" @click="deleteLogo()" class="btn-remove-logo">
+                            <i class="fa fa-trash-o"></i> Remove
+                        </button>
+                    </div>
+                </template>
             </div>
         </template>
 
-        <!-- No logo attached: upload form -->
-        <template x-if="!logoLoading && (logo == null)">
+        <!-- No logo attached: upload form (writers only) -->
+        <template x-if="!logoLoading && (logo == null) && canWrite">
             <form enctype="multipart/form-data" class="upload-form" @submit.prevent="uploadLogo($event)">
                 <div
                     class="cat-canvas logo-canvas"
@@ -295,6 +301,12 @@
                     </button>
                 </div>
             </form>
+        </template>
+
+        <!-- No logo attached, and the user has no write permission:
+             plain note, no upload UI. -->
+        <template x-if="!logoLoading && (logo == null) && !canWrite">
+            <p class="info">No logo attached.</p>
         </template>
     </section>
 

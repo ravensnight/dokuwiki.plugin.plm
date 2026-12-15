@@ -17,6 +17,26 @@ class action_plugin_plm extends ActionPlugin
         $controller->register_hook(
             'DOKUWIKI_STARTED', 'BEFORE', $this, 'handleAjax'
         );
+        $controller->register_hook(
+            'DOKUWIKI_STARTED', 'BEFORE', $this, 'ensureCsrfToken'
+        );
+    }
+
+    /**
+     * Persist the CSRF token in the session for PLM-authorized users.
+     *
+     * Runs during DOKUWIKI_STARTED, i.e. before doku.php closes the session
+     * (session_write_close() executes right after the event). A token created
+     * later — e.g. during macro rendering in act_dispatch() — would never reach
+     * the session file: the next API request would load a session without the
+     * token, verification would mint a fresh one, and the browser client's
+     * token would always mismatch (403).
+     */
+    public function ensureCsrfToken($event, $param): void
+    {
+        if (PlmAuth::has(PlmAuth::PERM_READ)) {
+            PlmCsrf::token();
+        }
     }
 
     /**
@@ -51,10 +71,11 @@ class action_plugin_plm extends ActionPlugin
             exit;
 
         } catch (Throwable $e) {
+            // The trace is logged, never returned in the HTTP response.
             error_log( 'PLM API error: ' . $e->getTraceAsString());
 
             $out = new ResponseWriter();
-            AbstractApi::halt($out, 500, "PLM API error: " . $e->getMessage(), $e->getTrace());
+            AbstractApi::halt($out, 500, "PLM API error: " . $e->getMessage());
         }
     }
 }

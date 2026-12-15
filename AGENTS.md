@@ -188,6 +188,8 @@ manufacturer/supplier management.
   - `DELETE documents/<revisionId>/<docId>` → delete (role: author)
   - `GET    documents/<revisionId>/<docId>/download` → stream bytes (role: reader)
 - Adding a future sub-service means a new `src/service/PlmMgr*` class, a `case` in `PlmMgrService`, persistence in `src/persist`, a schema script in `db/update*.sql`, a `case` in `AbstractApi::handleRequest`, and the `require_once` lines in `init.php`.
+- **Authorization & CSRF (implemented 2026-12-15):** `src/util/PlmAuth.php` is the **single** mapping from DokuWiki groups to internal PLM permissions: `plm_reader` → `plm_read`; `plm_author` → `plm_read`, `plm_write`. Legacy groups (`plm_read`/`plm_editor`/`plm_admin`) were migrated out and are **gone**. `AbstractApi::requireRole()` keeps the role names `reader`/`author` but resolves them via `PlmAuth::PERM_READ`/`PERM_WRITE`; **every** sub-service is gated, including the previously open `content/*` (`ContentApi`: GET → reader, POST/PUT/DELETE → author) and `pages/*` (`PagesApi`: reader). A user without either group gets 401/403 on the API and no PLM content at all. Macros (`PlmMacro::requireReadAccess`, used by `PlmAdmin`/`PlmBom2`) render only `<p class="plm-not-authorized">PLM not authorized.</p>` for users without `plm_read` — a second layer on top of the page ACL (`intern:plm:*` is denied for `@ALL`, granted to `@plm%5freader`/`@plm%5fauthor`).
+- **CSRF:** `src/util/PlmCsrf.php` — token is a 32-byte hex in `$_SESSION[DOKU_COOKIE]['plm']['csrf']`, exposed to the front-end as `csrf` in the macro context (alongside `permissions`); `res/js/plm/Api.js` sends it as the **`X-Plm-Csrf`** header on every state-changing request (`put`/`post`/`delete`/`upload`, fetch **and** XHR); `AbstractApi::handle()` verifies it **before** `handleCreate/handleUpdate/handleDelete` (missing/invalid → 403, after `requireAuthentication()` so an unauthenticated request still gets 401). **Basic-auth exemption:** requests with an `Authorization: Basic` header (curl, the `plm-parts-import` skill) skip CSRF verification — a browser cannot send Basic auth cross-site, so CSRF is structurally impossible there. The token is created in a `DOKUWIKI_STARTED` hook in `action.php` (`ensureCsrfToken`), **not** during macro rendering: `doku.php` calls `session_write_close()` *before* `act_dispatch()`, so a token minted later would never reach the session file and every subsequent API request would 403 with "CSRF token missing or invalid".
 
 ### 3.9 Revision "Documents" tab (implemented 2026-12-01)
 
@@ -392,7 +394,7 @@ Validate data according to its expected type, format, and business meaning.
 
 ### 9.4 CSRF and State-Changing Operations
 
-- Respect DokuWiki's existing CSRF protection mechanisms.
+- The DokuWiki core ships **no** CSRF tokens; the PLM plugin implements its own (`PlmCsrf`, `X-Plm-Csrf` header, Basic-auth exemption) — see §3.8.
 - Verify protection for state-changing API requests.
 - Do not introduce state-changing endpoints without appropriate authorization and CSRF protection.
 

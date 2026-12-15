@@ -43,43 +43,32 @@ abstract class AbstractApi
         return $INPUT->server->str('REMOTE_USER');
     }
 
-    protected function currentGroups(): array
-    {
-        global $USERINFO;
-        if (!is_array($USERINFO)) {
-            return [];
-        }
-
-        return $USERINFO['grps'] ?? [];
-    }
-
+    /**
+     * Require a PLM role for the current request.
+     *
+     * Roles are mapped to internal PLM permissions (PlmAuth):
+     *   reader -> plm_read
+     *   author -> plm_write
+     *
+     * The group-to-permission assignment itself is maintained exclusively
+     * in PlmAuth::GROUP_PERMISSIONS (plm_reader / plm_author).
+     */
     protected function requireRole(string $role): void
     {
         $roles = [
-            'guest' => [], // non-authenticated reader
-            'reader' => ['plm_read','plm_editor','plm_admin' ], // authenticated reader
-            'author' => [ 'plm_editor', 'plm_admin' ], // author
-            'admin' => [ 'plm_admin' ] // administrator
+            'reader' => PlmAuth::PERM_READ,   // read-only access
+            'author' => PlmAuth::PERM_WRITE   // read + write + delete
         ];
 
         if (!isset($roles[$role])) {
             $this->terminate(500, 'Invalid API role' );
         }
 
-        if (count($roles[$role]) == 0) {
-            return; // allow guest users.
-        }
-
         $this->requireAuthentication();
-        $groups = $this->currentGroups(); // groups from current user.
 
-        foreach ($roles[$role] as $group) {
-            if (in_array($group, $groups, true)) {
-                return;
-            }
+        if (!PlmAuth::has($roles[$role])) {
+            $this->terminate(403, 'Forbidden' );
         }
-
-        $this->terminate(403, 'Forbidden' );
     }
 
     protected function notFound(): never {
@@ -150,6 +139,14 @@ abstract class AbstractApi
         
         try {
 
+            // CSRF protection for all state-changing requests (session clients).
+            // Authentication comes first: unauthenticated requests get 401,
+            // not a CSRF error (and no session token is created for them).
+            if (in_array($method, ['post', 'put', 'delete'], true)) {
+                $this->requireAuthentication();
+                PlmCsrf::verify($this->out);
+            }
+
             switch ($method) {
                 case 'get' :
                     $this->handleRead($nodePath, $params);
@@ -172,7 +169,9 @@ abstract class AbstractApi
             }
 
         } catch (Exception $e) {
-            $this->terminate(400, $e->getMessage(), $e->getTrace());
+            // The trace is logged, never returned in the HTTP response.
+            error_log('PLM API exception: ' . $e->getTraceAsString());
+            $this->terminate(400, $e->getMessage());
         }
 
     }

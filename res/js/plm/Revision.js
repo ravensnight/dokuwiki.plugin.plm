@@ -9,6 +9,7 @@ class Revision  {
         this.baseuri = `content/bom`;
         this.appControl = appControl;
         this.context = context;
+        this.permissions = appControl.permissions ?? [];
         this.breadcrumbs = [];
         this.statusList = null;
         this.categories = null;
@@ -33,6 +34,11 @@ class Revision  {
         this.logoFile = null;      // File chosen via the file picker
         this.logoUploading = false;
         this.logoError = null;
+    }
+
+    /** Whether the current user has the 'plm_write' permission */
+    get canWrite() {
+        return this.permissions.includes('plm_write');
     }
 
     async setup() {
@@ -144,7 +150,8 @@ class Revision  {
                         "name": "variantIDs",
                         "label": "Variants",
                         "editable" : false,
-                        "select" : true,
+                        // Editing the variant assignment is a write operation.
+                        "select" : this.canWrite,
                         "value" : (item) => { return this.getVariantsField(item); }
                     },
                     {
@@ -155,7 +162,8 @@ class Revision  {
                     {
                         "name": "isChild",
                         "label": "Is Child",
-                        "select" : true,
+                        // Toggling the child flag is a write operation.
+                        "select" : this.canWrite,
                         "value": (item) => { return item.quantity > 0 ? 'true' : 'false'; },
                         "html": (item) => { return (item.quantity > 0) ? "<i class='fa fa-check-square-o' >" : "<i class='fa fa-square-o' >"; }
                     },
@@ -166,7 +174,8 @@ class Revision  {
                     }
                 ]
             },
-            null
+            null,
+            this.permissions
         );
 
         if (this.revision !== null) {
@@ -360,7 +369,7 @@ class Revision  {
                     "value": (item) => this.formatDate(item.created)
                 }
             ]
-        }, null);
+        }, null, this.permissions);
     }
 
     /**
@@ -380,11 +389,15 @@ class Revision  {
      * DocumentsApi::handleUpdate.
      */
     async editDocument(doc) {
+        if (!this.canWrite) return null;
+
         if ((this.revision == null) || (doc == null)) return null;
         return await this.docList.doEdit(doc);
     }
 
     async deleteDocument(doc) {
+        if (!this.canWrite) return;
+
         if ((this.revision == null) || (doc == null)) return;
 
         const name = doc.fileName || doc.id;
@@ -421,6 +434,9 @@ class Revision  {
     }
 
     onFileChosen($event) {
+        // The upload area is only rendered for writers.
+        if (!this.canWrite) return;
+
         const input = $event.target;
         // Picked files get the default category (the row named "Other").
         this.addFiles(input.files, this.defaultCategoryId());
@@ -502,9 +518,12 @@ class Revision  {
     // The canvas receives the drop; the dropped files take this category.
     onCatDrop(catId, $event) {
         $event.preventDefault();
-        const files = ($event.dataTransfer != null) ? $event.dataTransfer.files : null;
-        if (files != null) {
-            this.addFiles(files, catId);
+        // The drop canvases are only rendered for writers.
+        if (this.canWrite) {
+            const files = ($event.dataTransfer != null) ? $event.dataTransfer.files : null;
+            if (files != null) {
+                this.addFiles(files, catId);
+            }
         }
         // The drag finished on the canvas — reset its highlight state.
         this.dragCat[catId] = { over: false, depth: 0 };
@@ -516,6 +535,9 @@ class Revision  {
 
     async uploadFiles($event) {
         $event.preventDefault();
+
+        // Uploading documents is a write operation.
+        if (!this.canWrite) return;
 
         if ((this.revision == null) || this.uploading || (this.selectedFiles.length === 0)) return;
 
@@ -558,6 +580,8 @@ class Revision  {
     }
 
     async removeDocument(doc) {
+        if (!this.canWrite) return;
+
         if (this.revision == null) return;
         var api = new Api(`documents/${this.revision.id}`);
         try {
@@ -622,6 +646,9 @@ class Revision  {
     async uploadLogo($event) {
         if ($event && $event.preventDefault) $event.preventDefault();
 
+        // Uploading the logo is a write operation.
+        if (!this.canWrite) return;
+
         if ((this.revision == null) || this.logoUploading || (this.logoFile == null)) return;
 
         this.logoUploading = true;
@@ -638,6 +665,9 @@ class Revision  {
     }
 
     async deleteLogo() {
+        // Removing the logo is a write operation.
+        if (!this.canWrite) return;
+
         if ((this.revision == null) || (this.logo == null)) return;
 
         if (!confirm('Remove the logo from this revision? The stored image and its record will be deleted.')) {
@@ -736,6 +766,8 @@ class Revision  {
     }
 
     async childAddRemove(childItem) {
+        if (!this.canWrite) return;
+
         if ((this.revision === null) || (this.childList === null)) {
             return;
         } 
@@ -761,7 +793,11 @@ class Revision  {
             this.variantList = null;
             return;
         }
- 
+
+        // The variant editor only exists to assign variants (a write
+        // operation) — readers never get the panel.
+        if (!this.canWrite) return;
+
         if (this.variantList == null) {
             this.variantList = new ItemContainer('content/variants', {
                 "title" : "Child Item Variants",
@@ -775,7 +811,9 @@ class Revision  {
                     {
                         'name': 'name',
                         'label': 'Name',
-                        'select': true,
+                        // Selecting a variant assigns/removes it on the child
+                        // (a write operation).
+                        'select': this.canWrite,
                         'editable': true,
                     },
                     {
@@ -796,11 +834,12 @@ class Revision  {
                         'name' : 'assigned',
                         'label' : 'Applies to Variant',
                         'html': (variantItem) => { return this.selectedChild.variantIDs.includes(variantItem.id) ? "<i class='fa fa-check-square-o' >" : "<i class='fa fa-square-o' >"; },
-                        'select' : true
+                        'select' : this.canWrite
                     }
                 ]
             },
-            null);
+            null,
+            this.permissions);
         }
 
         this.selectedChild = childItem;
@@ -808,6 +847,8 @@ class Revision  {
     }
 
     async selectVariantEntry(variantItem) {
+        if (!this.canWrite) return;
+
         if ((this.childList.current == null) || (variantItem == null)) {
             return;
         }

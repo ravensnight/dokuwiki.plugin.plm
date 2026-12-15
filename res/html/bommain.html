@@ -83,7 +83,8 @@
                 <div class="section part" >
                     <div class="section-header">
                         <h4>Part</h4>
-                        <template x-if="partEditUrl(nodeDetails.part_id)">
+                        <!-- Part Editor is a write affordance — writers only. -->
+                        <template x-if="canWrite && partEditUrl(nodeDetails.part_id)">
                             <a class="section-link" :href="partEditUrl(nodeDetails.part_id)"><i class="fa fa-edit"></i>Part Editor</a>
                         </template>
                     </div>
@@ -113,7 +114,8 @@
                 <div class="section revision">
                     <div class="section-header">
                         <h4>Revision</h4>
-                        <template x-if="revisionEditUrl(nodeDetails.id)">
+                        <!-- Revision Editor is a write affordance — writers only. -->
+                        <template x-if="canWrite && revisionEditUrl(nodeDetails.id)">
                             <a class="section-link" :href="revisionEditUrl(nodeDetails.id)"><i class="fa fa-edit"></i>Revision Editor</a>
                         </template>
                     </div>
@@ -140,7 +142,8 @@
                 <div class="section logo" x-show="detail.logo != null">
                     <div class="section-header">
                         <h4>Logo</h4>
-                        <template x-if="revisionLogoUrl(nodeDetails.id)">
+                        <!-- Logo management is a write affordance — writers only. -->
+                        <template x-if="canWrite && revisionLogoUrl(nodeDetails.id)">
                             <a class="section-link" :href="revisionLogoUrl(nodeDetails.id)"><i class="fa fa-image"></i>Manage</a>
                         </template>
                     </div>
@@ -186,7 +189,8 @@
                 <div class="section manufacturers">
                     <div class="section-header">
                         <h4>Manufacturers</h4>
-                        <template x-if="partManuUrl(nodeDetails.part_id)">
+                        <!-- Manufacturer management is a write affordance — writers only. -->
+                        <template x-if="canWrite && partManuUrl(nodeDetails.part_id)">
                             <a class="section-link" :href="partManuUrl(nodeDetails.part_id)"><i class="fa fa-industry"></i>Manage</a>
                         </template>
                     </div>
@@ -238,7 +242,8 @@
                 <div class="section documents">
                     <div class="section-header">
                         <h4>Documents</h4>
-                        <template x-if="revisionDocsUrl(nodeDetails.id)">
+                        <!-- Document management is a write affordance — writers only. -->
+                        <template x-if="canWrite && revisionDocsUrl(nodeDetails.id)">
                             <a class="section-link" :href="revisionDocsUrl(nodeDetails.id)"><i class="fa fa-cloud-upload"></i>Manage</a>
                         </template>
                     </div>

@@ -5,7 +5,9 @@ class BomControl extends Application {
 
         this.config = context['config'];
         this.params = context['params'];
-        
+        this.permissions = context['permissions'] ?? [];
+        this.csrf = context['csrf'] ?? null;
+
         this.loading = false;
         this.error = null;
         this.variant = null;
@@ -36,9 +38,20 @@ class BomControl extends Application {
 
     }
 
+    /** Whether the current user has the 'plm_write' permission */
+    get canWrite() {
+        return this.permissions.includes('plm_write');
+    }
+
     /** initialize */
-    async init() {      
+    async init() {
         this.loading = true;
+
+        // This is the BOM SPA's own shell (plmCreateBom), separate from the
+        // admin SPA (plmCreateAdmin): both must fill the shared CSRF token
+        // holder from their own context. The token is session-stable, so
+        // setting it twice is harmless.
+        Api.csrfToken = this.csrf;
 
         if (this.categories == null) {
             var cat = new Api('content/categories');

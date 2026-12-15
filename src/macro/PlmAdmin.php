@@ -32,6 +32,11 @@ class PlmAdmin extends PlmMacro {
      */
     public function render(Writer $out): void {
 
+        // Without plm_read no PLM content is served at all.
+        if (!$this->requireReadAccess($out)) {
+            return;
+        }
+
         // Load app main page.
         $file = PLM_HTML_DIR . '/plmadmin.html';
 
@@ -40,7 +45,7 @@ class PlmAdmin extends PlmMacro {
             throw new Exception("Failed to load page content from file: " . $file);
         }
 
-        $contextString = json_encode($this->context);
+        $contextString = $this->buildContext($this->context['config'], $this->context['params']);
         $htmlContent = str_replace('${context}', $contextString, $htmlContent);
 
         $out->write($htmlContent);

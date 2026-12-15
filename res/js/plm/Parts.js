@@ -3,6 +3,7 @@ class Parts {
     constructor(appControl, context) {
         this.appControl = appControl;
         this.context = context;
+        this.permissions = appControl.permissions ?? [];
         this.categories = null;
         this.statusList = null;
         this.parts = null;
@@ -80,7 +81,8 @@ class Parts {
                 "ipn" : '',
                 "description" : '',
                 "categoryId": this.firstActiveId(this.categories)
-            }
+            },
+            this.permissions
         )
 
         if (this.partId != null) {
@@ -234,7 +236,8 @@ class Parts {
                         }
                     ]
                 },
-                defaults
+                defaults,
+                this.permissions
             );
 
         } else {
@@ -290,7 +293,8 @@ class Parts {
                     "manufacturerId": this.firstCompanyId(this.manufacturerCompanies()),
                     "mpn": '',
                     "description": ''
-                }
+                },
+                this.permissions
             );
         } else {
             this.manufacturers.setDefaults({
@@ -362,7 +366,8 @@ class Parts {
                         },
                     ]
                 },
-                suppliersDefault
+                suppliersDefault,
+                this.permissions
             );
         } else {
             this.suppliers.setDefaults(suppliersDefault);

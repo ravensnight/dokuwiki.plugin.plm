@@ -4,12 +4,21 @@
  */
 class ItemContainer extends PageFragment {
 
-    constructor(contentUri, metadata, defaultData = null) {
+    /**
+     * @param {*} contentUri 
+     * @param {*} metadata 
+     * @param {*} defaultData 
+     * @param {*} permissions - the PLM permissions of the current user
+     *                         (e.g. ['plm_read', 'plm_write']); containers
+     *                         without 'plm_write' render no write UI.
+     */
+    constructor(contentUri, metadata, defaultData = null, permissions = []) {
 
         super('pages/ItemContainer');
 
         this.api = new Api(contentUri);
         this.metadata = metadata;
+        this.permissions = permissions;
 
         if (this.metadata['actions'] == null) {
             console.log("Add default actions");
@@ -36,6 +45,11 @@ class ItemContainer extends PageFragment {
 
     setDefaults(defaultData) {
         this.defaultData = (defaultData) ? JSON.stringify(defaultData) : null;
+    }
+
+    /** Whether the current user has the 'plm_write' permission */
+    get canWrite() {
+        return this.permissions.includes('plm_write');
     }
 
     async loadFiltered(filter) {

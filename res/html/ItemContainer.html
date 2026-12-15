@@ -12,7 +12,7 @@
                         <th :class="f.name" x-text="f.label"></th>
                     </template>
                 </template>
-                <template x-if="(metadata['actions'] != null) && (Object.keys(metadata.actions).length > 0)">
+                <template x-if="canWrite && (metadata['actions'] != null) && (Object.keys(metadata.actions).length > 0)">
                     <th class="action">Action</th>
                 </template>
             </tr>
@@ -36,7 +36,7 @@
                         </td>
                     </template>
                 </template>
-                <template x-if="(metadata['actions'] != null) && (Object.keys(metadata.actions).length > 0)">
+                <template x-if="canWrite && (metadata['actions'] != null) && (Object.keys(metadata.actions).length > 0)">
                     <td class="action">
                         <template x-for="[action, spec] in Object.entries(metadata.actions)" >
                             <a href="#" @click.prevent="itemAction(i, action)">
@@ -65,12 +65,12 @@
 
 <!-- New button for current table (hidden while a row is selected: the table
      is then shrunk to that row, which would make the button misleading) -->
-<template x-if="(defaultData != null) && (current == null)" >
+<template x-if="canWrite && (defaultData != null) && (current == null)" >
     <button @click.prevent="doCreate()" x-text="`Create new item`"></button>
 </template>
 
 <!-- Editor for current table entries -->
-<template x-if="current && editing">
+<template x-if="canWrite && current && editing">
     <div>
         <h3>Edit selected item</h3>
         <div class="editor-area">

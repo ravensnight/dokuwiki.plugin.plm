@@ -5,6 +5,8 @@ class PlmManager extends Application {
 
         this.config = context['config'];
         this.params = context['params'];
+        this.permissions = context['permissions'] ?? [];
+        this.csrf = context['csrf'] ?? null;
 
         this.html = '';
         this.view = null;
@@ -21,8 +23,17 @@ class PlmManager extends Application {
         };
     }
 
+    /** Whether the current user has the 'plm_write' permission */
+    get canWrite() {
+        return this.permissions.includes('plm_write');
+    }
+
     /** Load the default view */
     async init() {
+
+        // The SPA context carries the CSRF token; hand it to the Api client
+        // so all state-changing requests carry it.
+        Api.csrfToken = this.csrf;
 
         var context = {};        
         var view = this.params['view'];
@@ -86,7 +97,7 @@ class PlmManager extends Application {
                 break;
 
             case 'masterdata':
-                res = new Masterdata();
+                res = new Masterdata(this);
                 break;
 
             default:

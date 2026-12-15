@@ -11,6 +11,8 @@ require_once(__DIR__ . '/src/util/Writer.php');
 require_once(__DIR__ . '/src/util/RenderWriter.php');
 require_once(__DIR__ . '/src/util/ResponseWriter.php');
 require_once(__DIR__ . '/src/util/HtmlBuilder.php');
+require_once(__DIR__ . '/src/util/PlmAuth.php');
+require_once(__DIR__ . '/src/util/PlmCsrf.php');
 
 // 2. Persistence & Core Database Objects (Base for almost everything)
 require_once(__DIR__ . '/src/persist/DbObject.php');

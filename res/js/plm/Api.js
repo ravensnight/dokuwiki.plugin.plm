@@ -4,6 +4,22 @@ class Api {
         this.baseUri = `/doku.php?plm=/api/v1/${uri}`;
     }
 
+    /**
+     * Standard headers for state-changing requests (PUT/POST/DELETE).
+     * Adds the PLM CSRF token when one has been provided by the view
+     * controller (from the SPA context injected by the macro).
+     */
+    headers() {
+        const h = {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json'
+        };
+        if (Api.csrfToken != null) {
+            h['X-Plm-Csrf'] = Api.csrfToken;
+        }
+        return h;
+    }
+
     buildFilter(filter) {
         var res = '';
         if (filter != null) {
@@ -84,10 +100,7 @@ class Api {
         var uri = `${this.baseUri}/${id}`;
         const resp = await fetch(uri, {
             method: 'PUT',
-            headers: {
-                'Content-Type': 'application/json',
-                'Accept': 'application/json'
-            },
+            headers: this.headers(),
 
             body: JSON.stringify(data)
         });
@@ -106,10 +119,7 @@ class Api {
     async post(data) {
         const resp = await fetch(this.baseUri, {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Accept': 'application/json'
-            },
+            headers: this.headers(),
 
             body: JSON.stringify(data)
         });
@@ -131,10 +141,7 @@ class Api {
         var uri = `${this.baseUri}/${id}`;
         const resp = await fetch(uri, {
             method: 'DELETE',
-            headers: {
-                'Content-Type': 'application/json',
-                'Accept': 'application/json'
-            }
+            headers: this.headers()
         });
 
         if (!resp.ok) {
@@ -171,6 +178,11 @@ class Api {
                         onProgress(Math.round((e.loaded / e.total) * 100));
                     }
                 };
+            }
+
+            // CSRF token (multipart cannot reuse the JSON headers() helper)
+            if (Api.csrfToken != null) {
+                xhr.setRequestHeader('X-Plm-Csrf', Api.csrfToken);
             }
 
             xhr.onload = () => {
@@ -219,3 +231,11 @@ class Api {
         return `/doku.php?plm=/api/v1/documents/${revisionId}/${docId}/download`;
     }
 }
+
+/**
+ * The PLM CSRF token for the current session, or null when not yet set.
+ * The SPA view controllers (PlmManager, BomControl) fill this from the
+ * context injected by the macro; state-changing Api calls send it as the
+ * 'X-Plm-Csrf' header.
+ */
+Api.csrfToken = null;

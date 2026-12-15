@@ -8,6 +8,8 @@ class ContentApi extends AbstractApi {
     #[Override]
     protected function handleRead(array $nodePath, array $params): void
     {
+        $this->requireRole('reader');
+
         global $INPUT;
 
         if (!isset($nodePath[0])) {
@@ -39,7 +41,8 @@ class ContentApi extends AbstractApi {
      */
     #[Override]
     protected function handleCreate(array $nodePath, array $params): void {
-        
+        $this->requireRole('author');
+
         if (count($nodePath) !== 1) {
             $this->terminate(404, "Invalid Content API path: " . implode('/', $nodePath));
             return;
@@ -75,6 +78,7 @@ class ContentApi extends AbstractApi {
     #[Override]
     protected function handleUpdate(array $nodePath, array $params): void
     {
+        $this->requireRole('author');
 
         if (count($nodePath) < 2) {
             $this->terminate(404, "Invalid Content API path: " . implode('/', $nodePath));
@@ -122,6 +126,8 @@ class ContentApi extends AbstractApi {
     #[Override]
     protected function handleDelete(array $nodePath, array $params): void
     {
+        $this->requireRole('author');
+
         if (count($nodePath) !== 2) {
             $this->terminate(404, "Invalid Content API path: " . implode('/', $nodePath));
             return;
