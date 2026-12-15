@@ -41,8 +41,10 @@ class ItemContainer extends PageFragment {
         this.items = null;
 
         // Per-column filter values (field name => value), set by the header
-        // filter widgets (text input or choice dropdown) of fields configured
-        // with `filter: true`.
+        // filter widgets: an array of checked option ids for the checkbox
+        // filters (choice columns, select-state columns) and a plain string
+        // for the text input — of fields configured with `filter: true` or
+        // `selectFilter: true`.
         this.filters = {};
 
         this.setDefaults(defaultData);
@@ -70,6 +72,10 @@ class ItemContainer extends PageFragment {
     async loadItems(force = false) {
         if ((this.items == null) || force) {
             this.items = await this.api.all(this.hardFilter);
+            // Reconcile the checkbox filter state with the new content:
+            // prune checked values that no longer exist and reset an emptied
+            // selection to "all available" (see syncFilters).
+            this.syncFilters();
         }
     }
 
@@ -158,24 +164,40 @@ class ItemContainer extends PageFragment {
 
     /**
      * Synchronous filter matching for the row x-show condition: every visible
-     * field configured with `filter: true` must match.
-     *   - choice fields: dropdown filter over the enumeration; the value is
-     *     either the "All" sentinel (-1) or a choice id (compared loosely,
-     *     like the rest of the code).
-     *   - text fields: case-insensitive substring match on the displayed
-     *     (plain) field value.
-     * Fields without `filter: true` (the default) never restrict.
+     * filter widget must match.
+     *   - select-state fields (`selectFilter: true`): the row's state (the
+     *     synchronous `selectState` callback) must be one of the checked
+     *     states ('selected' / 'unselected').
+     *   - choice fields (`filter: true` + `choice`): the row's raw value must
+     *     be one of the checked enum values (compared loosely, like the rest
+     *     of the code).
+     *   - text fields (`filter: true` without choice): case-insensitive
+     *     substring match on the displayed (plain) field value.
+     * Fields without a filter flag (the default) never restrict. An unset or
+     * empty checkbox selection matches every row — "all checked" is the
+     * default state (there is no separate "All" option).
      */
     filtersMatch(item) {
         for (const f of this.metadata.fields) {
-            if (f.filter !== true || f.hidden) continue;
+            if (f.hidden) continue;
 
-            const value = this.filters[f.name];
+            if (f.selectFilter === true) {
+                const checked = this.filters[f.name];
+                if (!Array.isArray(checked) || checked.length === 0) continue;
+                const selected = Boolean(f.selectState(item, f));
+                if (selected !== checked.includes('selected')) return false;
+                continue;
+            }
+
+            if (f.filter !== true) continue;
+
             if (f.choice != null) {
-                if (value == null || value == -1) continue;   // "All" / untouched
-                if (item[f.name] != value) return false;
+                const checked = this.filters[f.name];
+                if (!Array.isArray(checked) || checked.length === 0) continue;  // untouched → all
+                if (!checked.some(v => v == item[f.name])) return false;
             }
             else {
+                const value = this.filters[f.name];
                 if (value == null || value === '') continue;
                 const text = this.filterText(item, f);
                 if (text == null) return false;
@@ -199,6 +221,80 @@ class ItemContainer extends PageFragment {
         }
         const value = item[field.name];
         return (value == null) ? null : String(value);
+    }
+
+    /**
+     * The enum entries (in enum order) whose value occurs in at least one
+     * current row — the option set of a choice column's checkbox filter.
+     * Only groups actually available in the table content are offered; the
+     * set adapts as the content changes.
+     */
+    availableChoices(f) {
+        if (this.items == null) return [];
+        return f.choice.filter(c => this.items.some(item => item[f.name] == c.id));
+    }
+
+    /**
+     * The selected/unselected states present in the current rows of a
+     * select-state column (`selectFilter: true`), each as a {id, name} entry
+     * shaped like an enum value. States with zero rows are omitted.
+     */
+    selectOptions(f) {
+        if (this.items == null) return [];
+        const options = [];
+        let selected = 0;
+        let unselected = 0;
+        for (const item of this.items) {
+            if (f.selectState(item, f)) selected++;
+            else unselected++;
+        }
+        if (selected > 0) options.push({ id: 'selected', name: 'Selected' });
+        if (unselected > 0) options.push({ id: 'unselected', name: 'Not selected' });
+        return options;
+    }
+
+    /**
+     * The {id, name} option set of a checkbox filter widget (select-state or
+     * choice field).
+     */
+    filterOptions(f) {
+        return (f.selectFilter === true) ? this.selectOptions(f) : this.availableChoices(f);
+    }
+
+    /**
+     * Summary label of a checkbox filter widget: "All" when every available
+     * option is checked, "None" when none is, "N of M" otherwise.
+     */
+    filterSummary(f) {
+        const options = this.filterOptions(f);
+        const checked = Array.isArray(this.filters[f.name]) ? this.filters[f.name] : [];
+        if (options.length === 0 || checked.length === options.length) return 'All';
+        if (checked.length === 0) return 'None';
+        return `${checked.length} of ${options.length}`;
+    }
+
+    /**
+     * Reconcile the checkbox filter state with the current table content:
+     * checked values that are no longer available are dropped, and a
+     * selection that becomes empty is reset to all available values, so the
+     * table never renders blank. Runs after every load (loadItems) and must
+     * be called explicitly after local row mutations that change a filter's
+     * state without a re-fetch. Text filters keep their plain string state.
+     */
+    syncFilters() {
+        for (const f of this.metadata.fields) {
+            if (f.hidden) continue;
+            const isCheckbox = (f.selectFilter === true) || (f.filter === true && f.choice != null);
+            if (!isCheckbox) continue;
+
+            const available = this.filterOptions(f).map(o => o.id);
+            const checked = Array.isArray(this.filters[f.name])
+                ? this.filters[f.name].filter(v => available.includes(v))
+                : [];
+            this.filters[f.name] = (checked.length === 0 && available.length > 0)
+                ? available.slice()
+                : checked;
+        }
     }
 
     async selectCallback(item, field) {

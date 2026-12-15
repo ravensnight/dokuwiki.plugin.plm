@@ -152,10 +152,10 @@ class Revision  {
                         "editable" : false,
                         // Editing the variant assignment is a write operation.
                         "select" : this.canWrite,
-                        // Checkbox-style column: the click opens the variant
-                        // editor but must not collapse the table into focus
-                        // mode.
-                        "noFocus" : true,
+                        // Unlike the checkbox columns this one enters focus
+                        // mode: clicking collapses the table to the row and
+                        // "Back to list" closes the variant panel via
+                        // childSelect(null) → editVariants(null).
                         "value" : (item) => { return this.getVariantsField(item); }
                     },
                     {
@@ -171,6 +171,10 @@ class Revision  {
                         // Checkbox-style column: the click performs the write
                         // but must not collapse the table into focus mode.
                         "noFocus" : true,
+                        // Filter by child state (checkbox dropdown: Selected
+                        // / Not selected), mirroring the check-icon logic.
+                        "selectFilter" : true,
+                        "selectState": (item, f) => { return item.quantity > 0; },
                         "value": (item) => { return item.quantity > 0 ? 'true' : 'false'; },
                         "html": (item) => { return (item.quantity > 0) ? "<i class='fa fa-check-square-o' >" : "<i class='fa fa-square-o' >"; }
                     },
@@ -829,6 +833,11 @@ class Revision  {
                     {
                         'name' : 'assigned',
                         'label' : 'Applies to Variant',
+                        // Filter by assignment state of the currently
+                        // selected child (checkbox dropdown: Selected /
+                        // Not selected), mirroring the check-icon logic.
+                        'selectFilter': true,
+                        'selectState': (item, f) => { return this.selectedChild != null && this.selectedChild.variantIDs.includes(item.id); },
                         'html': (variantItem) => { return this.selectedChild.variantIDs.includes(variantItem.id) ? "<i class='fa fa-check-square-o' >" : "<i class='fa fa-square-o' >"; },
                         // Checkbox-style column: the click performs the write
                         // but must not collapse the table into focus mode.
@@ -876,5 +885,10 @@ class Revision  {
             'parentId' : this.revision.id,
             'variantIDs' : childItem.variantIDs
         });
+
+        // The toggle mutates the row in place (no re-fetch), so re-sync the
+        // checkbox filter state: the "Applies to Variant" Selected/Not
+        // selected counts may have changed.
+        this.variantList.syncFilters();
     }
 }

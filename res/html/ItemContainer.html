@@ -11,23 +11,35 @@
                     <template x-if="!f.hidden">
                         <th :class="f.name">
                             <span x-text="f.label"></span>
-                            <!-- Column filter: a dropdown over the enumeration
-                                 for choice columns, a case-insensitive text
-                                 input otherwise. `filter: false`/absent (the
-                                 default) renders no widget. -->
-                            <template x-if="f.filter === true">
+                            <!-- Column filter: a checkbox dropdown for choice
+                                 columns (filter: true + choice) and
+                                 select-state columns (selectFilter: true),
+                                 a case-insensitive text input for plain
+                                 columns (filter: true without choice). The
+                                 checkbox list offers only the values present
+                                 in the current table content (synced in
+                                 loadItems/syncFilters); all checked = all
+                                 rows shown — there is no "All" option. -->
+                            <template x-if="(f.filter === true && f.choice != null) || f.selectFilter === true">
                                 <div class="col-filter">
-                                    <template x-if="f.choice != null">
-                                        <select x-model="filters[f.name]">
-                                            <option value="-1">All</option>
-                                            <template x-for="c in f.choice" :key="c.id">
-                                                <option :value="c.id" x-text="c.name"></option>
+                                    <details>
+                                        <summary x-text="filterSummary(f)"></summary>
+                                        <ul class="filter-checks">
+                                            <template x-for="c in filterOptions(f)" :key="c.id">
+                                                <li>
+                                                    <label>
+                                                        <input type="checkbox" :value="c.id" x-model="filters[f.name]" />
+                                                        <span x-text="c.name"></span>
+                                                    </label>
+                                                </li>
                                             </template>
-                                        </select>
-                                    </template>
-                                    <template x-if="f.choice == null">
-                                        <input type="text" x-model="filters[f.name]" :placeholder="`Filter ${f.label}…`">
-                                    </template>
+                                        </ul>
+                                    </details>
+                                </div>
+                            </template>
+                            <template x-if="f.filter === true && f.choice == null && f.selectFilter !== true">
+                                <div class="col-filter">
+                                    <input type="text" x-model="filters[f.name]" :placeholder="`Filter ${f.label}…`">
                                 </div>
                             </template>
                         </th>

@@ -177,6 +177,12 @@ class Products {
                             // Checkbox column: the click performs the write but
                             // must not collapse the table into focus mode.
                             'noFocus': true,
+                            // Filter by assignment state (checkbox dropdown:
+                            // Selected / Not selected). The state mirrors the
+                            // check-icon cell logic: the variant's root
+                            // revision is the assigned one.
+                            'selectFilter': true,
+                            'selectState': (item, f) => { return this.variant != null && item.id == this.variant.revisionId; },
                             "html": (item) => { return (item.id == this.variant.revisionId) ? "<i class='fa fa-check-square-o' >" : "<i class='fa fa-square-o' >"; }
                         }
                     ]

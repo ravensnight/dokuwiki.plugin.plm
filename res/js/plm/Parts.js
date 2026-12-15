@@ -17,7 +17,6 @@ class Parts {
         this.partSelected = null;
         this.selectedMpn = null;
         this.tab = 'revisions';
-        this.selectedCategory = -1;
     }
 
     async setup() {
@@ -46,7 +45,6 @@ class Parts {
             {
                 "title": null,
                 'select': (part, field) => this.selectPart(part, field),
-                'softFilter' : (part) => { return this.doFilter(part); },
                 'actions': null,
                 "fields" : [
                     {
@@ -70,6 +68,11 @@ class Parts {
                         'label': 'Category',
                         'editable': true,
                         'choice' : this.categories,
+                        // Header checkbox filter over the categories present
+                        // in the table (replaces the old radio-choice list
+                        // in parts.html). Matches the raw categoryId value —
+                        // the html callback below only affects the cell.
+                        'filter': true,
                         // Table cell: <icon> <name>. The editor dropdown is
                         // untouched — "html" only affects the table.
                         'html': (item) => this.categoryCellHtml(item, 'categoryId')
@@ -151,18 +154,6 @@ class Parts {
             .replace(/</g, '&lt;')
             .replace(/>/g, '&gt;')
             .replace(/"/g, '&quot;');
-    }
-
-    doFilter(part) {        
-        if (this.selectedCategory == -1) return true;
-
-        var res = (this.selectedCategory == part.categoryId);
-
-        if ((res == false) && (this.parts.current != null) && (part.id == this.parts.current.id)) {
-            this.parts.doSelect(null, null);
-        }
-
-        return res;
     }
 
     async setTab(tab) {
