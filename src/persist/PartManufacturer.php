@@ -7,6 +7,7 @@ class PartManufacturer extends DbObject {
     public int $manufacturerId;
     public ?string $mpn;
     public ?string $description;
+    public ?string $url = null;
 
     public function assign(array $fields) {
         $this->id = $fields['id'] ?? null;
@@ -14,14 +15,16 @@ class PartManufacturer extends DbObject {
         $this->manufacturerId = $fields['manufacturer_id'];
         $this->mpn = $fields['mpn'];
         $this->description = $fields['description'];
+        $this->url = $fields['url'] ?? null;
     }
 
-    public static function createNew(int $partId, int $manufacturerId, ?string $mpn = null, ?string $description = null) : self {
+    public static function createNew(int $partId, int $manufacturerId, ?string $mpn = null, ?string $description = null, ?string $url = null) : self {
         return new self([
             'part_ipn_id' => $partId,
             'manufacturer_id' => $manufacturerId,
             'mpn' => $mpn,
-            'description' => $description
+            'description' => $description,
+            'url' => $url
         ]);
     }
 
@@ -114,19 +117,20 @@ class PartManufacturer extends DbObject {
     /**
      * Assign a manufacturer to a part
      */
-    public static function assignManufacturer(PlmDB $db, int $partId, int $manufacturerId, ?string $mpn = null, ?string $description = null) {
+    public static function assignManufacturer(PlmDB $db, int $partId, int $manufacturerId, ?string $mpn = null, ?string $description = null, ?string $url = null) {
         // Check if the pair already exists
         if (static::hasManufacturer($db, $partId, $manufacturerId)) {
             // Do nothing - already assigned
             return;
         } else {
             // Insert a new assignment
-            $q = "INSERT INTO plm_manufacturer_part (part_ipn_id, manufacturer_id, mpn, description) VALUES (:part_ipn_id, :manufacturer_id, :mpn, :description)";
+            $q = "INSERT INTO plm_manufacturer_part (part_ipn_id, manufacturer_id, mpn, description, url) VALUES (:part_ipn_id, :manufacturer_id, :mpn, :description, :url)";
             $db->querySingle($q, [
                 'part_ipn_id' => $partId,
                 'manufacturer_id' => $manufacturerId,
                 'mpn' => $mpn,
-                'description' => $description
+                'description' => $description,
+                'url' => $url
             ]);
         }
     }
@@ -148,22 +152,24 @@ class PartManufacturer extends DbObject {
      */
     public function save(PlmDB $db): void {
         if (empty($this->id)) {
-            $q = "INSERT INTO plm_manufacturer_part (part_ipn_id, manufacturer_id, mpn, description) VALUES (:part_ipn_id, :manufacturer_id, :mpn, :description)";
+            $q = "INSERT INTO plm_manufacturer_part (part_ipn_id, manufacturer_id, mpn, description, url) VALUES (:part_ipn_id, :manufacturer_id, :mpn, :description, :url)";
             $db->querySingle($q, [
                 'part_ipn_id' => $this->partId,
                 'manufacturer_id' => $this->manufacturerId,
                 'mpn' => $this->mpn,
-                'description' => $this->description
+                'description' => $this->description,
+                'url' => $this->url
             ]);
             $this->id = $db->lastInsertedId('plm_manufacturer_part');
         } else {
-            $q = "UPDATE plm_manufacturer_part SET part_ipn_id = :part_ipn_id, manufacturer_id = :manufacturer_id, mpn = :mpn, description = :description WHERE id = :id";
+            $q = "UPDATE plm_manufacturer_part SET part_ipn_id = :part_ipn_id, manufacturer_id = :manufacturer_id, mpn = :mpn, description = :description, url = :url WHERE id = :id";
             $db->querySingle($q, [
                 'id' => $this->id,
                 'part_ipn_id' => $this->partId,
                 'manufacturer_id' => $this->manufacturerId,
                 'mpn' => $this->mpn,
-                'description' => $this->description
+                'description' => $this->description,
+                'url' => $this->url
             ]);
         }
     }

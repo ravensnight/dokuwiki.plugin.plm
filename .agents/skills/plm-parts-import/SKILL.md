@@ -1,6 +1,6 @@
 ---
 name: plm-parts-import
-description: Step 2 of the PLM PCB workflow. Import a canonical PLM BOM (<stem>-export.json from the plm-kicad-export skill, with the per-row datasheet/image references and RoHS/REACH compliance findings embedded, or a foreign BOM CSV with a column mapping) into the PLM exclusively via the REST API: MPN-first existence check, generated IPNs, manufacturer company + MPN link, datasheet as document (category "Datasheet", auto-created), image as revision logo, and — for export artifacts only — auto-set of RoHS/REACH `auto_conform` statuses on the new revision (never overwriting a manual status). Optionally links every non-DNP row as BOM child of a parent part revision (`plan --parent-revision <rev>`; KiCad references → `designators`); `apply --dry-run` simulates the full run without writing anything. Import artifacts are named per source (<stem>-import-plan.json etc.); --source picks the source when several exports exist. Always plan first, present the proposal, and only apply after the user accepts. Use when the user wants to import a BOM into the PLM, sync parts from a KiCad export, register manufacturers/MPNs, or push export compliance findings into the PLM.
+description: Step 2 of the PLM PCB workflow. Import a canonical PLM BOM (<stem>-export.json from the plm-kicad-export skill, with the per-row datasheet/image references, RoHS/REACH compliance findings and per-provider supplier product-page links embedded, or a foreign BOM CSV with a column mapping) into the PLM exclusively via the REST API: MPN-first existence check, generated IPNs, manufacturer company + MPN link, datasheet as document (category "Datasheet", auto-created), image as revision logo, and — for export artifacts only — auto-set of RoHS/REACH `auto_conform` statuses on the new revision (never overwriting a manual status) and best-effort creation of one supplier link row per providing provider (supplier company type SUP, SPN + product-page URL, attached to the MPN row). Optionally links every non-DNP row as BOM child of a parent part revision (`plan --parent-revision <rev>`; KiCad references → `designators`); `apply --dry-run` simulates the full run without writing anything. Import artifacts are named per source (<stem>-import-plan.json etc.); --source picks the source when several exports exist. Always plan first, present the proposal, and only apply after the user accepts. Use when the user wants to import a BOM into the PLM, sync parts from a KiCad export, register manufacturers/MPNs, push export compliance findings into the PLM, or collect supplier product-page links.
 ---
 
 # plm-parts-import — PLM BOM → PLM (REST API only)
@@ -24,8 +24,10 @@ The export artifact's rows are already in the **canonical import format**
 (the exact row dicts this script reads: `csv_row`, `references`, `value`,
 `description`, `mpn`, `ipn`, `manufacturer`, `quantity`, `dnp`, `category`,
 `extra`, plus the per-row `compliance` object from the plm-kicad-export
-RoHS/REACH pass), so importing a plm-kicad-export artifact needs **no field
-mapping**
+RoHS/REACH pass and the per-row `links` object — supplier product-page links
+`{provider: {"url": str|null, "spn": str}}` for every provider that yielded
+data for the row; see "Supplier product-page links" below), so importing a
+plm-kicad-export artifact needs **no field mapping**
 — the KiCad→canonical mapping lives in the export. The reader is strict:
 `csv_row` must be present, `quantity` an int ≥ 1, `dnp` a bool; old-format
 exports (no `csv_row`, asset objects instead of path strings) are rejected
@@ -76,8 +78,9 @@ relative path strings (resolved against the artifact dir); `datasheet_url` /
      `normalization` map) or the IPN from the CSV for foreign BOMs.
    - Writes `<plm-plugin>/build/plm-parts-import/<stem>-import-plan.json` (plus a
      copy of the source as `<stem>-source-export.json` next to it) and prints
-     a table: per line — action, IPN, MPN, category, manufacturer, assets;
-     plus planned company/category creation.
+     a table: per line — action, IPN, MPN, category, manufacturer, assets
+     (incl. `links:mouser,farnell,…` when the row carries supplier links);
+     plus planned company/category/supplier-company creation.
    - Exit 1 if any row is flagged (e.g. IPN collision without MPN match).
    - `--parent-revision <rev>` (optional): the **pk** of the parent part
      revision (e.g. the main board's revision — the BOM is imported *into*
@@ -104,7 +107,10 @@ relative path strings (resolved against the artifact dir); `datasheet_url` /
    (globally unique in the PLM), upload the datasheet as a document into the
    (auto-created) "Datasheet" document category, upload the image as the
    revision logo, then **RoHS/REACH compliance** (export artifacts only,
-   see below) onto the new auto-revision. **Last phase** (only when the plan carries
+   see below) onto the new auto-revision, and — export artifacts with
+   `links` only — the **supplier product-page links** (see below): one row
+   per providing provider on the MPN row just linked (best-effort, never
+   aborts the import). **Last phase** (only when the plan carries
    `parent_revision` and no row failed): link every non-DNP row as BOM
    child of the parent revision — `PUT content/bom/<childRevisionId>`
    with `{parentId, quantity, designators, variantIDs: null}`; the
@@ -116,7 +122,9 @@ relative path strings (resolved against the artifact dir); `datasheet_url` /
    - **`--dry-run`** (simulation only): simulates the full apply with
      **GETs only** — per row a `would create …` / `would skip …` line,
      a `would set compliance (rohs/reach) → auto_conform …` line per create
-     row with planned compliance targets, and a `would link BOM: parent <rev> (tag), qty N, designators
+     row with planned compliance targets, a `would create supplier link <company>
+     (SPN …)` line per create row (and a `would attach supplier link …` line
+     per matched row resolved against its live MPN row), and a `would link BOM: parent <rev> (tag), qty N, designators
      '<refs>'` line per linked row; the IPN-collision re-check flags
      `WOULD FAIL` rows. Footer: `would create N, would skip M, would
      fail K — dry-run made no changes`. Exit `0` if nothing would fail,
@@ -149,6 +157,35 @@ status for that regulation is still `unknown` — a manual `reviewed_conform` /
 auto-set anything; they appear as review notes in the plan. Foreign-CSV
 imports and `--no-fetch` exports carry no compliance data and are unaffected.
 
+## Supplier product-page links (plm-kicad-export artifacts only)
+
+The per-row `links` object of the export (`{provider: {"url": str|null, "spn":
+str}}` — one entry per provider that yielded data for the row: Mouser SPN =
+`MouserPartNumber` + `ProductDetailUrl`, Farnell SPN = SKU with **no URL**
+(not derivable from the API; fill it in via the PLM UI later), Reichelt/
+Völkner SPN = MPN + search-page URL) is read by `plan` and turned into a
+`supplier_links` list on the plan row (provider key capitalized → supplier
+company name: `mouser` → Mouser, `voelkner` → Voelkner; unknown companies
+are flagged and scheduled for creation with **company type SUP**, not the
+manufacturer type — live type name `SUP`, overridable per config as
+`supplier_company_type`).
+
+Apply attaches each link to the row's **MPN row** (`plm_manufacturer_part`):
+create rows → the MPN row just linked; matched rows (action `skip`) → the
+part's existing MPN row resolved via `GET content/partmanu?partId=`
+(MPN match first, then manufacturer name). Without an MPN row the links are
+logged and skipped. Each link: dedupe check against `GET
+content/partsup?mpnId=<mpnRowId>`, then `POST content/partsup` with
+`{mpnId, supplierId, spn, description, url}`. Conflicts (supplier already
+assigned to the MPN row, SPN already used by the supplier) and other API
+errors are logged per link and **never abort the import** — the links are a
+convenience, not part of the import itself. Per-link outcomes land in the
+result JSON (`supplier_links`, and per created part under
+`created[].supplier_links`), and the apply footer prints a
+`supplier links: K/N created` summary. Re-applies converge (dedupe check).
+Foreign-CSV imports and `--no-fetch` exports carry no links and are
+unaffected.
+
 ## API facts relied on (verified against the plugin source)
 
 - `POST content/parts` requires `ipn`, `description`, `categoryId` (a part
@@ -157,7 +194,14 @@ imports and `--no-fetch` exports carry no compliance data and are unaffected.
 - The revision is resolved via `GET content/versions?partId=<id>` (pick
   `statusId == 1`).
 - `POST content/partmanu` needs `partId` + `manufacturerId` + `mpn`; the MPN
-  is **globally unique** — a collision is a hard error from the API.
+  is **globally unique** — a collision is a hard error from the API. The
+  response carries the MPN row's `id` (`mpnId`).
+- `GET content/partmanu?partId=<id>` lists a part's MPN rows (`{id,
+  partId, manufacturerId, manufacturerName, mpn, description, url}`).
+- Supplier links: `GET content/partsup?mpnId=<mpnRowId>` (MPN-scoped
+  listing) and `POST content/partsup` with `{mpnId, supplierId, spn,
+  description?, url?}` — the (supplier, MPN-row) pair and the per-supplier
+  SPN are each unique; violations are API errors the skill logs and skips.
 - `POST content/companies` needs `name` + `typeId` (resolved live from
   `GET content/companytypes` by the config `company_type` name, default MAN).
 - Document upload: `POST documents/<revisionId>` multipart field `file`,

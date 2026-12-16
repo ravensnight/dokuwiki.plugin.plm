@@ -127,6 +127,13 @@ Behavior:
    findings (see the dedicated section below), and the artifact has a
    top-level **`compliance_notes`** list (everything found but *not*
    auto-settable — the review list for the user).
+   Each row additionally carries a **`links`** object:
+   `{provider: {"url": str|null, "spn": str}}` for every provider that
+   yielded data for the row (Mouser: `ProductDetailUrl` as delivered,
+   SPN = Mouser part number; Farnell: `url: null` — no derivable product
+   page, SPN = SKU; Reichelt/Völkner: the search URL, SPN = MPN). The
+   plm-parts-import skill turns each entry into an `plm_supplier_part` row
+   (one supplier row per providing provider). `--no-fetch` leaves it `{}`.
 - Without `--no-fetch` assets are fetched per row, in order: first the row's
   own `Datasheet` symbol property (it lands in `extra`; a non-URL value is a
   note, the providers still run), then the provider loop — Mouser / Farnell

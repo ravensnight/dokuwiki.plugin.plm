@@ -74,7 +74,8 @@ class PlmMgrPartManufacturer extends PlmMgrBase {
             $part->pk,
             $company->pk,
             $mpn,
-            $data['description'] ?? ''
+            $data['description'] ?? '',
+            self::normalizeUrl($data['url'] ?? null)
         );
         $link->save($db);
 
@@ -116,6 +117,7 @@ class PlmMgrPartManufacturer extends PlmMgrBase {
         $link->manufacturerId = $company->pk;
         $link->mpn = $mpn;
         $link->description = $data['description'] ?? $link->description;
+        $link->url = self::normalizeUrl($data['url'] ?? $link->url);
         $link->save($db);
 
         return $this->transform($db, $link);
@@ -182,6 +184,7 @@ class PlmMgrPartManufacturer extends PlmMgrBase {
             "manufacturerName" => $company ? $company->name : null,
             "mpn" => $link->mpn,
             "description" => $link->description,
+            "url" => $link->url,
         ];
     }
 }

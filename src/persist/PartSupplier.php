@@ -7,6 +7,7 @@ class PartSupplier extends DbObject {
     public int $supplierId;
     public ?string $spn;
     public ?string $description;
+    public ?string $url = null;
 
     public function assign(array $fields) {
         $this->id = $fields['id'] ?? null;
@@ -14,14 +15,16 @@ class PartSupplier extends DbObject {
         $this->supplierId = $fields['supplier_id'];
         $this->spn = $fields['spn'];
         $this->description = $fields['description'];
+        $this->url = $fields['url'] ?? null;
     }
 
-    public static function createNew(int $mpnId, int $supplierId, ?string $spn = null, ?string $description = null) : self {
+    public static function createNew(int $mpnId, int $supplierId, ?string $spn = null, ?string $description = null, ?string $url = null) : self {
         return new self([
             'mpn_id' => $mpnId,
             'supplier_id' => $supplierId,
             'spn' => $spn,
-            'description' => $description
+            'description' => $description,
+            'url' => $url
         ]);
     }
 
@@ -114,19 +117,20 @@ class PartSupplier extends DbObject {
     /**
      * Assign a supplier to a manufacturer part
      */
-    public static function assignSupplier(PlmDB $db, int $mpnId, int $supplierId, ?string $spn = null, ?string $description = null) {
+    public static function assignSupplier(PlmDB $db, int $mpnId, int $supplierId, ?string $spn = null, ?string $description = null, ?string $url = null) {
         // Check if the pair already exists
         if (static::hasSupplier($db, $mpnId, $supplierId)) {
             // Do nothing - already assigned
             return;
         } else {
             // Insert a new assignment
-            $q = "INSERT INTO plm_supplier_part (mpn_id, supplier_id, spn, description) VALUES (:mpn_id, :supplier_id, :spn, :description)";
+            $q = "INSERT INTO plm_supplier_part (mpn_id, supplier_id, spn, description, url) VALUES (:mpn_id, :supplier_id, :spn, :description, :url)";
             $db->querySingle($q, [
                 'mpn_id' => $mpnId,
                 'supplier_id' => $supplierId,
                 'spn' => $spn,
-                'description' => $description
+                'description' => $description,
+                'url' => $url
             ]);
         }
     }
@@ -148,22 +152,24 @@ class PartSupplier extends DbObject {
      */
     public function save(PlmDB $db): void {
         if (empty($this->id)) {
-            $q = "INSERT INTO plm_supplier_part (mpn_id, supplier_id, spn, description) VALUES (:mpn_id, :supplier_id, :spn, :description)";
+            $q = "INSERT INTO plm_supplier_part (mpn_id, supplier_id, spn, description, url) VALUES (:mpn_id, :supplier_id, :spn, :description, :url)";
             $db->querySingle($q, [
                 'mpn_id' => $this->mpnId,
                 'supplier_id' => $this->supplierId,
                 'spn' => $this->spn,
-                'description' => $this->description
+                'description' => $this->description,
+                'url' => $this->url
             ]);
             $this->id = $db->lastInsertedId('plm_supplier_part');
         } else {
-            $q = "UPDATE plm_supplier_part SET mpn_id = :mpn_id, supplier_id = :supplier_id, spn = :spn, description = :description WHERE id = :id";
+            $q = "UPDATE plm_supplier_part SET mpn_id = :mpn_id, supplier_id = :supplier_id, spn = :spn, description = :description, url = :url WHERE id = :id";
             $db->querySingle($q, [
                 'id' => $this->id,
                 'mpn_id' => $this->mpnId,
                 'supplier_id' => $this->supplierId,
                 'spn' => $this->spn,
-                'description' => $this->description
+                'description' => $this->description,
+                'url' => $this->url
             ]);
         }
     }

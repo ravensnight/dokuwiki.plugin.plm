@@ -499,6 +499,11 @@ def read_export(path):
             # sources / --no-fetch exports); see plan_compliance()
             "compliance": raw.get("compliance")
             if isinstance(raw.get("compliance"), dict) else None,
+            # Supplier product-page links per provider that yielded data for
+            # the row ({provider: {"url": str|None, "spn": str}}); see
+            # plan_supplier_links()
+            "links": raw.get("links") if isinstance(raw.get("links"), dict)
+            else {},
         }
         if not row["value"] and not row["mpn"] and not row["ipn"]:
             notes.append(f"row {row['csv_row']}: no value/mpn/ipn — row skipped")
@@ -672,6 +677,61 @@ def plan_compliance(comp):
     return (out or None), notes
 
 
+def plan_supplier_links(row, idx):
+    """Export row's `links` ({provider: {"url", "spn"}}) → the plan row's
+    `supplier_links` list — one entry per provider that yielded data for the
+    row (plm-kicad-export: D2 all providers, D3 Farnell rows carry
+    SPN=SKU but url=None). The provider key maps to the supplier company
+    name by capitalizing it (mouser → Mouser, voelkner → Voelkner); unknown
+    companies are flagged `exists: False` so build_plan() can schedule their
+    creation with company type SUP. → (list, notes)."""
+    links = row.get("links")
+    if not isinstance(links, dict) or not links:
+        return [], []
+    out, notes = [], []
+    for prov, entry in links.items():
+        if not isinstance(entry, dict):
+            continue
+        spn = collapse(entry.get("spn"))
+        if not spn:
+            notes.append(f"supplier link {prov}: no SPN in export — skipped")
+            continue
+        name = prov[:1].upper() + prov[1:]
+        comp = idx["companies"].get(name.casefold())
+        out.append({"provider": prov, "company": name,
+                    "company_id": comp["id"] if comp else None,
+                    "exists": bool(comp), "spn": spn,
+                    "url": entry.get("url") or None})
+        if entry.get("url") is None:
+            notes.append(f"supplier link {prov}: no URL provided by the "
+                         "provider — link created without URL, fill it in "
+                         "via the PLM UI later")
+    return out, notes
+
+
+def find_mpn_row(api, part_id, mpn, man_name):
+    """→ the plm_manufacturer_part row (dict, incl. its id) a supplier link
+    attaches to on an existing part: MPN match first, then manufacturer-name
+    match, else None (the part carries no matching MPN row → no supplier
+    links possible for this row)."""
+    if part_id is None:
+        return None
+    rows = api.get("content/partmanu", {"partId": part_id}) or []
+    if mpn and str(mpn).strip():
+        hit = next((m for m in rows
+                    if (m.get("mpn") or "").strip().casefold()
+                    == str(mpn).strip().casefold()), None)
+        if hit is not None:
+            return hit
+    if man_name and str(man_name).strip():
+        hit = next((m for m in rows
+                    if (m.get("manufacturerName") or "").strip().casefold()
+                    == str(man_name).strip().casefold()), None)
+        if hit is not None:
+            return hit
+    return None
+
+
 def build_plan(project, cfg, api, rows, notes, parent_revision=None,
                parent_tag=None, parent_ipn=None):
     idx = fetch_indexes(api)
@@ -683,6 +743,7 @@ def build_plan(project, cfg, api, rows, notes, parent_revision=None,
 
     to_create_cats = []
     to_create_companies = []
+    to_create_suppliers = []
     plan_rows = []
     for row in rows:
         if row["dnp"] and cfg.get("skip_dnp", True):
@@ -726,6 +787,10 @@ def build_plan(project, cfg, api, rows, notes, parent_revision=None,
         assets = {k: row[k] for k in ("datasheet", "image") if k in row}
         base = _row_base(row)
         pc, pc_notes = plan_compliance(row.get("compliance"))
+        supplier_links, sl_notes = plan_supplier_links(row, idx)
+        for sl in supplier_links:
+            if not sl["exists"] and sl["company"] not in to_create_suppliers:
+                to_create_suppliers.append(sl["company"])
         if part_id is not None:
             bom = {}
             if parent_revision is not None:
@@ -745,8 +810,9 @@ def build_plan(project, cfg, api, rows, notes, parent_revision=None,
                 **base, "action": "skip", "match": match,
                 "existing_part_id": part_id,
                 **bom,
+                "supplier_links": supplier_links,
                 "notes": [f"part already exists (matched by {match})"]
-                          + notes_row,
+                          + notes_row + sl_notes,
             })
             continue
 
@@ -779,8 +845,10 @@ def build_plan(project, cfg, api, rows, notes, parent_revision=None,
             # RoHS/REACH auto-conform targets for the new auto-revision
             # (None when no regulation resolved to an explicit conform)
             "compliance": pc,
+            # supplier product-page links to attach to the MPN row on apply
+            "supplier_links": supplier_links,
             **bom,
-            "notes": notes_row + pc_notes,
+            "notes": notes_row + pc_notes + sl_notes,
             "error": any("needs manual IPN" in n or "already used by part" in n
                          for n in notes_row),
         })
@@ -798,6 +866,9 @@ def build_plan(project, cfg, api, rows, notes, parent_revision=None,
         "company_type": cfg.get("company_type", "MAN"),
         "create_categories": to_create_cats,
         "create_companies": to_create_companies,
+        # supplier companies for the per-row supplier links (created with
+        # company type SUP, not the manufacturer type)
+        "create_suppliers": to_create_suppliers,
         "rows": plan_rows,
         "summary": {
             "total": len(plan_rows),
@@ -835,6 +906,9 @@ def print_plan(plan, stem):
           f"{s['errors']} error(s)")
     if plan["create_companies"]:
         print(f"  new companies:   {', '.join(plan['create_companies'])}")
+    if plan.get("create_suppliers"):
+        print(f"  new supplier companies (type SUP): "
+              f"{', '.join(plan['create_suppliers'])}")
     if plan["create_categories"]:
         print(f"  new categories:  {', '.join(plan['create_categories'])}")
     print()
@@ -867,6 +941,9 @@ def print_plan(plan, stem):
                     and pc[reg].get("target") == "auto_conform"]
             if regs:
                 assets.append("compliance:" + "+".join(regs))
+        sl = r.get("supplier_links")
+        if sl:
+            assets.append("links:" + ",".join(s["provider"] for s in sl))
         print(f"{r['csv_row']:>4}  {act:<13} {ipn:<28} {r['mpn'][:24]:<24} "
               f"{(r.get('category') or '—')[:16]:<16} {mfr:<16} {' '.join(assets)}")
     for r in plan["rows"]:
@@ -964,6 +1041,7 @@ def apply_plan(plan, cfg, api):
     # precondition re-check
     idx = fetch_indexes(api)
     company_type = company_type_id(idx, plan.get("company_type", "MAN"))
+    supplier_type = company_type_id(idx, cfg.get("supplier_company_type", "SUP"))
     datasheet_category = plan.get("datasheet_category", "Datasheet")
 
     # resolve / create shared entities
@@ -995,18 +1073,93 @@ def apply_plan(plan, cfg, api):
         idx["companies"][name.casefold()] = created
         return created["id"], True
 
+    def resolve_supplier_company(name):
+        """As resolve_company, but for supplier link companies (type SUP)."""
+        item = idx["companies"].get((name or "").casefold())
+        if item:
+            return item["id"], False
+        created = api.post_json("content/companies",
+                                {"name": name, "typeId": supplier_type,
+                                 "description": ""})
+        idx["companies"][name.casefold()] = created
+        return created["id"], True
+
     resolve_doc_category(datasheet_category)
     for name in plan.get("create_categories", []):
         resolve_category(name)
     for name in plan.get("create_companies", []):
         resolve_company(name)
+    for name in plan.get("create_suppliers", []):
+        resolve_supplier_company(name)
+
+    def attach_supplier_links(line, mpn_row_id, supplier_links,
+                              mpn_error=None):
+        """Best-effort attach of a row's supplier links to one MPN row
+        (plm_manufacturer_part): dedupe check against
+        GET content/partsup?mpnId=, then POST. Conflicts (supplier already
+        assigned to the MPN row, SPN already used by the supplier) and other
+        API errors are logged, never raised — the links are a convenience,
+        never part of the import itself. → per-link result dicts (result
+        JSON)."""
+        results = []
+        for sl in supplier_links:
+            res = {"provider": sl.get("provider"),
+                   "company": sl.get("company"), "spn": sl.get("spn"),
+                   "url": sl.get("url"), "created": False, "note": None}
+            if mpn_row_id is None:
+                res["note"] = mpn_error or (
+                    "no MPN row on the part (no matching manufacturer "
+                    "assignment) — skipped")
+            else:
+                try:
+                    sup_id, _ = resolve_supplier_company(sl["company"])
+                    existing = api.get("content/partsup",
+                                       {"mpnId": mpn_row_id}) or []
+                    already = any(e.get("supplierId") == sup_id
+                                  and (e.get("spn") or "").strip().casefold()
+                                  == (sl.get("spn") or "").casefold()
+                                  for e in existing)
+                    if already:
+                        res["note"] = "already exists (deduplicated)"
+                    else:
+                        api.post_json("content/partsup", {
+                            "mpnId": mpn_row_id,
+                            "supplierId": sup_id,
+                            "spn": sl["spn"],
+                            "description": "",
+                            "url": sl.get("url"),
+                        })
+                        res["created"] = True
+                except (ContentError, EnvError) as e:
+                    res["note"] = f"skipped: {e}"
+            print(f"  line {line}: supplier link {sl.get('company') or '?'} "
+                  f"(SPN {sl.get('spn')}): "
+                  + ("created" if res["created"] else res["note"] or "?"))
+            results.append(res)
+        return results
 
     created, skipped, failed = [], [], []
+    supplier_link_results = []
     for r in plan["rows"]:
         line = r["csv_row"]
         try:
             if r["action"] in ("skip", "skip-dnp"):
                 skipped.append(r)
+                # supplier links attach to the part's existing MPN row
+                # (best-effort; DNP rows carry none)
+                sl = r.get("supplier_links") or []
+                if sl:
+                    mpn_row_id, mpn_err = None, None
+                    try:
+                        mpn_row = find_mpn_row(
+                            api, r.get("existing_part_id"), r.get("mpn"),
+                            r.get("manufacturer"))
+                        mpn_row_id = mpn_row["id"] if mpn_row else None
+                    except (ContentError, EnvError) as e:
+                        mpn_err = str(e)
+                    for res in attach_supplier_links(line, mpn_row_id, sl,
+                                                     mpn_err):
+                        supplier_link_results.append({"csv_row": line, **res})
                 continue
 
             # precondition: IPN still free
@@ -1043,13 +1196,23 @@ def apply_plan(plan, cfg, api):
             man_entry = r.get("manufacturer")
             man_name = (man_entry.get("name") if isinstance(man_entry, dict)
                         else man_entry) or ""
+            mpn_row_id = None
             if man_name:
                 man_id, _ = resolve_company(man_name)
             if man_id is not None and r.get("mpn"):
-                api.post_json("content/partmanu", {
+                mpn_row = api.post_json("content/partmanu", {
                     "partId": part_id, "manufacturerId": man_id,
                     "mpn": r["mpn"]})
+                mpn_row_id = (mpn_row or {}).get("id")
                 idx["mpn_index"][r["mpn"].casefold()] = part_id
+
+            # supplier product-page links (best-effort, attach to the MPN
+            # row just linked — a row without MPN is logged + skipped)
+            sl = r.get("supplier_links") or []
+            sl_results = attach_supplier_links(line, mpn_row_id, sl) if sl \
+                else []
+            for res in sl_results:
+                supplier_link_results.append({"csv_row": line, **res})
 
             # assets
             doc_id = None
@@ -1099,7 +1262,8 @@ def apply_plan(plan, cfg, api):
                             "document_id": doc_id, "logo": logo_ok,
                             "compliance": comp_applied or None,
                             "compliance_skipped": comp_skipped or None,
-                            "category_created": cat_created})
+                            "category_created": cat_created,
+                            "supplier_links": sl_results or None})
         except (ContentError, EnvError) as e:
             failed.append({"csv_row": line, "error": str(e)})
             print(f"FAILED line {line}: {e}")
@@ -1149,15 +1313,17 @@ def apply_plan(plan, cfg, api):
                       "are upserts; already-linked rows converge).")
                 break
 
-    return created, skipped, failed, idx, bom_links
+    return created, skipped, failed, idx, bom_links, supplier_link_results
 
 
-def dry_run_plan(plan, idx):
-    """Simulate apply_plan: GETs only (status + indexes), no writes at all.
+def dry_run_plan(plan, idx, api):
+    """Simulate apply_plan: GETs only (status + indexes + per-row MPN rows
+    for supplier links), no writes at all.
 
-    Prints the per-row "would-…" report (incl. the planned BOM links) and
-    returns (would_create, would_skip, would_fail) — lists of csv_row
-    numbers. A row counted as would-fail is not counted in the other two."""
+    Prints the per-row "would-…" report (incl. the planned BOM links and
+    supplier links) and returns (would_create, would_skip, would_fail) —
+    lists of csv_row numbers. A row counted as would-fail is not counted in
+    the other two."""
     parent_rev = plan.get("parent_revision")
     parent_tag = plan.get("parent_revision_tag")
     parent_ipn = plan.get("parent_ipn") or "?"
@@ -1172,6 +1338,27 @@ def dry_run_plan(plan, idx):
             print(f"  line {line:>4}: would skip (exists: part "
                   f"{r.get('existing_part_id')}, matched by {r.get('match')})")
             would_skip.append(line)
+            sl = r.get("supplier_links") or []
+            if sl:
+                mpn_row, mpn_err = None, None
+                try:
+                    mpn_row = find_mpn_row(
+                        api, r.get("existing_part_id"), r.get("mpn"),
+                        r.get("manufacturer"))
+                except (ContentError, EnvError) as e:
+                    mpn_err = str(e)
+                if mpn_err:
+                    print(f"  line {line:>4}: would not attach supplier "
+                          f"links — {mpn_err}")
+                elif mpn_row is None:
+                    print(f"  line {line:>4}: would skip supplier links — "
+                          f"no MPN row on part {r.get('existing_part_id')}")
+                else:
+                    for s in sl:
+                        print(f"  line {line:>4}: would attach supplier link "
+                              f"{s['company']} (SPN {s['spn']}) to MPN row "
+                              f"{mpn_row['id']}"
+                              + ("" if s.get("url") else " (no URL)"))
         else:  # create
             ipn = (r.get("ipn") or "").strip()
             if not ipn:
@@ -1212,6 +1399,11 @@ def dry_run_plan(plan, idx):
                           f"({'/'.join(regs)}) → auto_conform on the "
                           f"auto-revision (skipped at apply when a manual "
                           f"status is present)")
+            for s in r.get("supplier_links") or []:
+                extra = "" if s.get("exists") else " [new supplier company]"
+                print(f"  line {line:>4}: would create supplier link "
+                      f"{s['company']} (SPN {s['spn']}){extra}"
+                      + ("" if s.get("url") else " (no URL — fill in later)"))
             would_create.append(line)
         # planned BOM link for this row (create → auto-revision, matched →
         # the plan's bom_child_revision)
@@ -1267,10 +1459,11 @@ def cmd_apply(args):
         # simulation only: GETs + report, nothing written (no result file)
         idx = fetch_indexes(api)
         print(f"Dry-run — {plan['project']} (plan: {os.path.basename(plan_path)})")
-        created, skipped, failed = dry_run_plan(plan, idx)
+        created, skipped, failed = dry_run_plan(plan, idx, api)
         return 1 if failed else 0
 
-    created, skipped, failed, idx, bom_links = apply_plan(plan, cfg, api)
+    (created, skipped, failed, idx, bom_links,
+     supplier_links) = apply_plan(plan, cfg, api)
 
     result = {
         "applied": iso_now(),
@@ -1279,6 +1472,7 @@ def cmd_apply(args):
         "skipped": [r["csv_row"] for r in skipped],
         "failed": failed,
         "bom_links": bom_links,
+        "supplier_links": supplier_links,
     }
     outdir = IMPORT_DIR
     os.makedirs(outdir, exist_ok=True)
@@ -1308,6 +1502,10 @@ def cmd_apply(args):
             bits.append("compliance skipped: "
                         + ", ".join(c["compliance_skipped"]))
         print(f"  line {c['csv_row']}: " + ", ".join(bits))
+    if supplier_links:
+        ok = sum(1 for s in supplier_links if s.get("created"))
+        print(f"supplier links: {ok}/{len(supplier_links)} created "
+              f"(the rest deduplicated or skipped — see result file)")
     print(f"result: {result_path}")
     return 1 if failed else 0
 

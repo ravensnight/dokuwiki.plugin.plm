@@ -3142,13 +3142,49 @@ findings into the PLM without ever overwriting a manual review.
   the running system. The DB migration (`update0007.sql`) runs on the
   next request (version-gated, additive only).
 
-### 23.10 Open notes
+### 23.10 Provider string-value mapping (documented 2026-12-16, first live fetch)
 
-- Document the Mouser/Farnell structured-value mapping on the first live
-  fetch (defensive parsing in place, values unverified).
+First real provider fetch (MC1210F keys BOM, 4 MPNs probed raw):
+
+- **Mouser** (`search/partnumber`, `partSearchOptions: Exact`):
+  - `ROHSStatus` (string): `"RoHS Compliant"` → conform (observed:
+    C0805C104K5RAC, 1N4148W-TP, ATMEGA8A-AU); `"RoHS Compliant By
+    Exemption"` → mention (observed: RC0805FR-0710KL, RC0805FR-0722RL —
+    resistors, RoHS-exempt; deliberately review, not auto-set). The
+    defensive `_map_rohs_status` exact-set matches both correctly.
+  - `REACH-SVHC`: **key absent** from partnumber responses (only
+    `ProductCompliance` / `ROHSStatus` / `TradeCompliance` present) →
+    Mouser provides **no REACH info at all**; REACH always falls through
+    to Farnell (SVHC attribute) or the doc fallback.
+  - `ProductCompliance` is a tariff/ECCN entry list, not compliance
+    text — it only lands in the low-confidence keyword pool, harmless.
+- **Farnell/Element14** (`catalog/products`, `manuPartNum:`,
+  `responseGroup: large`):
+  - `rohsStatusCode`: `"YES"` → conform (observed: C0805C104K5RAC,
+    ATMEGA8A-AU); `"Y-EX"` → mention (observed: RC0805FR-0710KL —
+    "yes, by exemption"; consistent with the Mouser exemption handling).
+  - `rohsPhthalatesCompliant` (top level): null in observed responses
+    (the flag lives inside `attributes` instead).
+  - `attributes`: **a list of `{"attributeLabel", "attributeValue"}`**
+    (observed), containing `rohsCompliant` ("YES"/"Y-EX"),
+    `rohsPhthalatesCompliant` ("YES") and `SVHC`
+    ("No SVHC (04-Feb-2026)" → conform + date via `_parse_svhc`).
+- **Bug found & fixed in this pass:** `_farnell_attribute()` matched
+  list entries by `name`/`attributeName` only — the live shape is
+  `attributeLabel`, so the Farnell SVHC read failed silently and Farnell
+  could never contribute REACH (only the doc fallback ran, with its
+  false-positive risk — see the U1/ATMEGA8A "the power to reach a stable
+  level" mention in the first export). Fix: `attributeLabel` added to the
+  name candidates (value candidate `attributeValue` already covered).
+
+### 23.11 Open notes
+
 - `pdftotext` layout quirks: table-based compliance statements may parse
   oddly — the heuristics are intentionally conservative (mention → review
-  note, never auto).
+  note, never auto). The bare-English-word "reach" false positive
+  (ATMEGA8A-AU datasheet) is a known cost of the doc fallback; the
+  Farnell SVHC attribute (post-fix) resolves REACH for most stocked parts
+  before the doc is consulted.
 - The revision "calculated" aggregate in the Compliance tab is
   context-dependent (a part can sit in several BOMs); the BOM view
   remains the source for the per-BOM aggregate.

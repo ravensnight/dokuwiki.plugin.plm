@@ -262,7 +262,17 @@
                                     <tbody>
                                         <tr>
                                             <th>Manufacturer</th>
-                                            <td x-text="m.manufacturerName"></td>
+                                            <td>
+                                                <!-- Product-page link (if one is set) opens in a named,
+                                                     reusable tab target so repeated clicks replace the
+                                                     open tab instead of stacking new ones. -->
+                                                <template x-if="m.url">
+                                                    <a :href="m.url" target="_plm-part-link" rel="noopener noreferrer" x-text="m.manufacturerName"></a>
+                                                </template>
+                                                <template x-if="!m.url">
+                                                    <span x-text="m.manufacturerName"></span>
+                                                </template>
+                                            </td>
                                         </tr>
                                         <tr>
                                             <th>MPN</th>
@@ -286,7 +296,14 @@
                                             </tr>
                                             <template x-for="s in m.suppliers" :key="s.id">
                                                 <tr>
-                                                    <td x-text="s.supplierName"></td>
+                                                    <td>
+                                                        <template x-if="s.url">
+                                                            <a :href="s.url" target="_plm-part-link" rel="noopener noreferrer" x-text="s.supplierName"></a>
+                                                        </template>
+                                                        <template x-if="!s.url">
+                                                            <span x-text="s.supplierName"></span>
+                                                        </template>
+                                                    </td>
                                                     <td x-text="s.spn"></td>
                                                 </tr>
                                             </template>

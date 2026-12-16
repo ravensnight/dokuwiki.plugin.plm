@@ -6,7 +6,9 @@ oder eine fremde BOM-CSV mit Spalten-Mapping) **ausschließlich über die
 REST-API** ins PLM: MPN-first-Existenzcheck, generierte IPNs, Hersteller-
 Firma + MPN-Link, Datasheet als Dokument, Image als Revision-Logo — und bei
 Export-Artefakten die RoHS/REACH-Feststellungen als `auto_conform`-Status
-auf der neuen Revision (nie über einen manuellen Status drüber).
+auf der neuen Revision (nie über einen manuellen Status drüber) sowie
+best-effort die Supplier-Produktseiten-Links (eine Zeile pro lieferndem
+Provider, an die MPN-Zeile gehängt).
 
 > Vollständige Doku, alle Regeln und die Feld-Details:
 > [`SKILL.md`](./SKILL.md). Dieses README ist die kurze, nutzerorientierte
@@ -24,6 +26,14 @@ auf der neuen Revision (nie über einen manuellen Status drüber).
   neuen Auto-Revision gesetzt — nur solange der gespeicherte Status noch
   `unknown` ist (manueller Status wird nie überschrieben); `non_conform`/
   `mention` erscheinen nur als Review-Hinweise im Plan.
+- **Supplier-Links (nur Export-Artefakte mit `links`):** Pro lieferndem
+  Provider (Mouser, Farnell, Reichelt, Völkner) wird beim `apply` eine
+  Supplier-Zeile mit SPN + Produktseiten-URL an die MPN-Zeile gehängt
+  (Supplier-Firmen werden bei Bedarf als Typ `SUP` angelegt, z. B.
+  „Mouser", „Farnell"). Farnell hat keine ableitbare Produktseiten-URL
+  → URL bleibt leer und ist später per UI nachpflegbar. Best-effort:
+  Konflikte/Errors werden pro Link geloggt und brechen den Import **nie**
+  ab; Re-Applies konvergieren (Dedupe).
 - Verlinkt optional **jede non-DNP-Zeile als BOM-Kind** einer Parent-
   Revision (`plan --parent-revision <rev>`): Menge + Designators = die
   KiCad-References.
@@ -75,7 +85,8 @@ Vollständige Hilfe: `python3 plm_parts_import.py plan --help` bzw.
 - **Output (unter `<plm-plugin>/build/plm-parts-import/`):**
   `<stem>-import-plan.json` (der Vorschlag, editierbar),
   `<stem>-source-export.json` (Snapshot der Quelle) und nach `apply`
-  `<stem>-import-result.json` (was erstellt/gelinkt wurde).
+  `<stem>-import-result.json` (was erstellt/gelinkt wurde, inkl.
+  `supplier_links`-Outcomes pro Part und gesamt).
 - **Exit-Codes:** `0` ok (bzw. dry-run ohne would-fail) · `1` Fehler /
   would-fail-Zeile · `2` Umgebungsfehler (Config/Auth/401/403).
 
@@ -97,5 +108,8 @@ Vollständige Hilfe: `python3 plm_parts_import.py plan --help` bzw.
 - **Compliance nie überschreiben:** Das Auto-Set greift nur, wenn der
   gespeicherte RoHS/REACH-Status der Revision noch `unknown` ist; übersprungene
   Regulatoriken werden pro Zeile im Report genannt.
+- **Supplier-Links sind best-effort:** Sie brechen einen `apply` nie ab
+  (Fehler werden pro Link geloggt); ohne MPN-Zeile in einer BOM-Zeile wird
+  deren Link übersprungen, nicht geraten.
 - **Nie Daten erfinden:** Leere BOM-Felder bleiben leer; eine Zeile ohne
   auflösbaren IPN wird als Fehler markiert, nicht geraten.

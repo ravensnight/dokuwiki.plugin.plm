@@ -272,6 +272,12 @@ class Parts {
                             'editable': true,
                         },
                         {
+                            'name': 'url',
+                            'label': 'Product Page',
+                            'editable': true,
+                            'html': (item) => this.urlCellHtml(item),
+                        },
+                        {
                             'name': 'description',
                             'label': 'Description',
                             'editable': true,
@@ -283,6 +289,7 @@ class Parts {
                     "partId": part.id,
                     "manufacturerId": this.firstCompanyId(this.manufacturerCompanies()),
                     "mpn": '',
+                    "url": '',
                     "description": ''
                 },
                 this.permissions
@@ -293,6 +300,7 @@ class Parts {
                 "partId": part.id,
                 "manufacturerId": this.firstCompanyId(this.manufacturerCompanies()),
                 "mpn": '',
+                "url": '',
                 "description": ''
             });
         }
@@ -322,6 +330,7 @@ class Parts {
             "mpnId": item.id,
             "supplierId": this.firstCompanyId(this.supplierCompanies()),
             "spn": '',
+            "url": '',
             "description": ''
         };
 
@@ -349,6 +358,12 @@ class Parts {
                             'name': 'spn',
                             'label': 'SPN',
                             'editable': true,
+                        },
+                        {
+                            'name': 'url',
+                            'label': 'Product Page',
+                            'editable': true,
+                            'html': (item) => this.urlCellHtml(item),
                         },
                         {
                             'name': 'description',
@@ -379,6 +394,22 @@ class Parts {
             this.selectedMpn = null;
             this.suppliers = null;
         }
+    }
+
+    /**
+     * Render the product-page URL cell (manufacturer/supplier link rows):
+     * an anchor into the named, reusable tab target `_plm-part-link`, so
+     * repeated clicks replace the open tab instead of stacking new ones.
+     * A blank URL renders as an em dash.
+     */
+    urlCellHtml(item) {
+        const url = (item && item.url) ? String(item.url) : '';
+        if (!url) {
+            return '—';
+        }
+        const esc = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+                            .replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        return `<a href="${esc(url)}" target="_plm-part-link" rel="noopener noreferrer" title="${esc(url)}">${esc(url)}</a>`;
     }
 
     /**

@@ -19,6 +19,11 @@ Referenzen pro Zeile.
   Provider-Feldern + Datasheet-PDF per `pdftotext`) — `conform` wird später
   beim Import automatisch übernommen, alles andere landet in der
   Review-Liste `compliance_notes`.
+- Sammelt **Supplier-Links** pro Zeile (`links`-Objekt):
+  `{provider: {url, spn}}` für jeden Provider, der Daten geliefert hat
+  (Mouser: Produktseiten-URL + Mouser-Teilenummer; Farnell: ohne URL,
+  SPN = SKU; Reichelt/Völkner: Such-URL). Der Import legt daraus
+  `plm_supplier_part`-Zeilen an.
 - Schreibt alles **flach** unter `<plm-plugin>/build/plm-kicad-export/` —
   benannt nach dem Quelldiagramm, damit mehrere Schaltpläne eines Projekts
   sich nie überschreiben. Das KiCad-Projekt-Verzeichnis bleibt unangetastet.
@@ -73,7 +78,7 @@ Vollständige Hilfe: `python3 plm_kicad_export.py export --help` (bzw.
 
 - **Input:** `*.kicad_sch` (+ optional die Projekt-Konfiguration).
 - **Output:** `<stem>-export.json` (komplette BOM-Zeilen im kanonischen
-  PLM-Format, inkl. `compliance`-Objekt pro Zeile und top-level
+  PLM-Format, inkl. `compliance`- und `links`-Objekt pro Zeile und top-level
   `compliance_notes`) + die geteilten Asset-Dateien, beides unter
   `<plm-plugin>/build/plm-kicad-export/`.
 - **Exit-Codes:** `0` ok · `1` Inhalt-/Zeilen-Fehler · `2` Umgebungsfehler

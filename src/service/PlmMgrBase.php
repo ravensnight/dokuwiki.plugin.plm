@@ -42,6 +42,31 @@ abstract class PlmMgrBase {
         throw new Exception('Function "delete" not implemented.');
     }
 
+    /**
+     * Normalize an optional URL field (e.g. the product-page URL on a
+     * manufacturer/supplier link row): trim, blank becomes null, and a
+     * non-blank value must be a valid http(s):// URL — anything else is
+     * rejected with an exception.
+     */
+    protected static function normalizeUrl($value): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+        $url = trim((string) $value);
+        if ($url === '') {
+            return null;
+        }
+        if (filter_var($url, FILTER_VALIDATE_URL) === false) {
+            throw new Exception('Invalid URL: ' . $url);
+        }
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+        if ($scheme !== 'http' && $scheme !== 'https') {
+            throw new Exception('URL must use the http or https scheme: ' . $url);
+        }
+        return $url;
+    }
+
     protected static function transformEnum(DbEnum $entry) : array {
         return [
             "id" => $entry->pk,

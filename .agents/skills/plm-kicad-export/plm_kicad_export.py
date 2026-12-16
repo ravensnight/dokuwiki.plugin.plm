@@ -803,8 +803,11 @@ def classify_compliance(pdf_path):
 
 def _map_rohs_status(value):
     """Provider RoHS status string → "conform"|"non_conform"|"mention"|None.
-    The exact value strings vary per provider and have not all been observed
-    yet — mapping is defensive, unknown values are "mention" (review)."""
+
+    Observed live (2026-12-16): Mouser `ROHSStatus` = "RoHS Compliant"
+    (→ conform) / "RoHS Compliant By Exemption" (→ mention — deliberate,
+    exempt parts go to review, never auto-set); Farnell `rohsStatusCode` =
+    "YES" (→ conform) / "Y-EX" (→ mention). Unknown values stay "mention"."""
     v = (value or "").strip().casefold()
     if not v:
         return None
@@ -903,10 +906,14 @@ class Fetcher:
                 f"({collapse(entry['value'])[:160]}) — review required")
 
     def fetch_row(self, row):
-        """→ (datasheet_entry|None, image_entry|None, compliance_dict); never
-        raises for provider failures — those are recorded in self.notes.
+        """→ (datasheet_entry|None, image_entry|None, compliance_dict, links);
+        never raises for provider failures — those are recorded in self.notes.
         `compliance` is {"rohs": entry|None, "reach": entry|None} with
         entries {"signal", "source", "value", "date"}.
+        `links` is {provider: {"url": str|None, "spn": str}} for every
+        provider that yielded data for the row — the basis for the import
+        skill's supplier link rows (D2: one supplier row per providing
+        provider; D3: Farnell rows carry SPN=SKU but url=None).
 
         The row's own `Datasheet` symbol property (in `extra`) is tried first
         — it is the part designer's explicit choice. On failure (dead URL,
@@ -925,6 +932,10 @@ class Fetcher:
         entry_ds = None
         entry_img = None
         comp = {"rohs": None, "reach": None}
+        # Supplier links per provider that yielded data for this row:
+        # {provider: {"url": str|None, "spn": str}} — the import skill
+        # turns each entry into an plm_supplier_part row.
+        links = {}
         ds_url = self.direct_datasheet_url(row)
         if ds_url:
             entry_ds = self._download(row, "datasheets", ds_url, "pdf")
@@ -934,7 +945,7 @@ class Fetcher:
                 self.notes.append(f"{label}: provider {prov!r} not implemented — skipped")
                 continue
             try:
-                ds_url, img_url, prov_comp = method(row)
+                ds_url, img_url, prov_comp, prov_link = method(row)
             except SkipProvider as e:
                 self.notes.append(f"{label}: {prov}: {e}")
                 continue
@@ -942,6 +953,8 @@ class Fetcher:
                 self.notes.append(f"{label}: {prov}: {type(e).__name__}: {e} — skipped")
                 continue
             self._merge_compliance(prov, comp, prov_comp)
+            if prov_link:
+                links[prov] = prov_link
             # Providers may return a list of candidate datasheet URLs (same
             # MPN listed under several SKUs, different URLs, some dead); try
             # them in order until one delivers.
@@ -978,7 +991,7 @@ class Fetcher:
                     entry["source"] = src
                     comp[reg] = entry
         self._compliance_notes_for(label, comp)
-        return entry_ds, entry_img, comp
+        return entry_ds, entry_img, comp, links
 
     @staticmethod
     def _host_headers(url, kind):
@@ -1122,7 +1135,16 @@ class Fetcher:
             for reg in ("rohs", "reach"):
                 if comp[reg] is None and text_comp[reg] is not None:
                     comp[reg] = text_comp[reg]
-        return ds, img, comp
+        # Supplier link: the product-page URL is stored as delivered — the
+        # ?qs= parameter is a long-lived signed token (verified 2026-12-16:
+        # HEAD 200 with it, 403 without). SPN is Mouser's own part number.
+        link = None
+        detail_url = p.get("ProductDetailUrl")
+        if detail_url:
+            link = {"url": detail_url,
+                    "spn": str(p.get("MouserPartNumber")
+                               or row["mpn"] or row["value"])}
+        return ds, img, comp, link
 
     @staticmethod
     def _farnell_asset_url(u):
@@ -1220,14 +1242,22 @@ class Fetcher:
             if signal:
                 comp["reach"] = {"signal": signal, "value": svhc or None,
                                  "date": date}
-        return ds_urls, img, comp
+        # Supplier link (D3=B): the API yields no derivable product-page URL
+        # (all URL patterns 404 — verified 2026-12-16), so the row carries
+        # SPN=SKU with url=None; the URL can be added later via the UI.
+        link = ({"url": None, "spn": str(p.get("sku"))}
+                if p.get("sku") else None)
+        return ds_urls, img, comp, link
 
     @staticmethod
     def _farnell_attribute(p, name):
-        """Best-effort read of a product attribute by name. The attribute
-        container shape has not been observed in a live response yet, so try
-        the plausible shapes: dict {name: value|{value}} and the common list
-        forms. → value (str) or None if the attribute is absent."""
+        """Best-effort read of a product attribute by name.
+
+        Observed live (2026-12-16, responseGroup=large): `attributes` is a
+        list of {"attributeLabel": …, "attributeValue": …} — e.g.
+        {"attributeLabel": "SVHC", "attributeValue": "No SVHC (04-Feb-2026)"}.
+        The dict form {label: value|{value}} and other list key variants are
+        kept as defensive fallbacks. → value (str) or None if absent."""
         attrs = p.get("attributes")
         if isinstance(attrs, dict):
             for k, v in attrs.items():
@@ -1240,10 +1270,12 @@ class Fetcher:
             if isinstance(sub, list):
                 for a in sub:
                     if isinstance(a, dict) and \
-                            str(a.get("name") or a.get("attributeName") or "")\
+                            str(a.get("attributeLabel")
+                                or a.get("name")
+                                or a.get("attributeName") or "")\
                             .casefold() == name:
-                        return str(a.get("value")
-                                   or a.get("attributeValue") or "")
+                        return str(a.get("attributeValue")
+                                   or a.get("value") or "")
         return None
 
     def _search_reichelt(self, row):
@@ -1284,7 +1316,10 @@ class Fetcher:
                 comp[reg] = {"signal": "mention",
                              "value": _excerpt(text, m.start()),
                              "date": None}
-        return ds, img, comp
+        # Supplier link: the only page URL available is the search URL; SPN
+        # is the manufacturer part number (the scraper has no distributor
+        # part number of its own).
+        return ds, img, comp, {"url": url, "spn": row["mpn"] or row["value"]}
 
 
 # ----------------------------------------------------------------------------
@@ -1541,10 +1576,17 @@ def cmd_export(args):
             # import (and only when the PLM status is still unknown).
             # --no-fetch leaves both null.
             "compliance": {"rohs": None, "reach": None},
+            # Supplier product-page links per provider that yielded data:
+            # {provider: {"url": str|null, "spn": str}}. The import skill
+            # turns each entry into an plm_supplier_part row (D2: one row
+            # per providing provider, D3: Farnell url=null). --no-fetch
+            # leaves the dict empty.
+            "links": {},
         }
         if fetcher is not None:
-            ds, img, comp = fetcher.fetch_row(r)
+            ds, img, comp, links = fetcher.fetch_row(r)
             er["compliance"] = comp
+            er["links"] = links
             if ds is not None:
                 er["datasheet"] = ds["file"]
                 er["datasheet_url"] = ds["url"]
