@@ -1,6 +1,6 @@
 ---
 name: plm-kicad-export
-description: Step 1 of the PLM PCB workflow. Export a KiCad schematic (*.kicad_sch) into a single PLM export artifact <stem>-export.json (flat under the PLM plugin's build/plm-kicad-export/ directory, named after the source schematic so multiple schematics never overwrite each other): the full BOM rows plus the per-row datasheet/image references, with best-effort asset fetching (shared, MPN-named files) from Mouser, Farnell, Reichelt and Völkner, plus per-row RoHS/REACH compliance findings (provider structured fields + datasheet PDF via pdftotext), and a structured per-part summary. Use when the user wants to export a KiCad project for PLM import, generate a BOM from a schematic, fetch part datasheets/images before importing into the PLM, or collect RoHS/REACH compliance data for the BOM.
+description: Step 1 of the PLM PCB workflow. Export a KiCad schematic (*.kicad_sch) into a single PLM export artifact <stem>-export.json (flat under the PLM plugin's build/plm-kicad-export/ directory, named after the source schematic so multiple schematics never overwrite each other): the full BOM rows plus the per-row datasheet/image references, with best-effort asset fetching (shared, MPN-named files) from Mouser, Farnell, Reichelt and Völkner, plus per-row RoHS/REACH compliance findings (provider structured fields + datasheet PDF via pdftotext), per-row part specs (footprint size/package, symbol polarity, datasheet PDF power/voltage/tolerance), and a structured per-part summary. Use when the user wants to export a KiCad project for PLM import, generate a BOM from a schematic, fetch part datasheets/images before importing into the PLM, or collect RoHS/REACH compliance data for the BOM.
 ---
 
 # plm-kicad-export — KiCad → PLM BOM
@@ -134,6 +134,24 @@ Behavior:
    page, SPN = SKU; Reichelt/Völkner: the search URL, SPN = MPN). The
    plm-parts-import skill turns each entry into an `plm_supplier_part` row
    (one supplier row per providing provider). `--no-fetch` leaves it `{}`.
+    Each row additionally carries a **`specs`** object — the structured part
+    specifications the plm-parts-import step uses for IPN/description
+    generation: footprint-derived fields (always computed from the symbol's
+    footprint name; custom footprints yield `null`, never guessed): `size`
+    (imperial SMD code, e.g. `0805`), `metric` (metric equivalent, e.g.
+    `2012`), `package` (human-readable, e.g. `0805 (2012 Metric)`, `SOD-123`,
+    `TQFP-32 (7×7 mm, P0.8 mm)`), `package_token` (IPN-safe form, e.g.
+    `0805`, `SOD123`, `TQFP32`); `polarity` (`polar` / `unpolar`) from the
+    symbol Description first ("Unpolarized" checked before "polarized") or
+    the lib_id base name (`Device:C` → unpolar, `Device:CP*` → polar) —
+    `null` for symbol types without polarity information, never guessed; and
+    `power` / `voltage` / `tolerance` (e.g. `0.125 W`, `150 V`, `1 %`)
+    extracted from the downloaded datasheet PDF via `pdftotext` —
+    label-anchored window extraction (first non-ambiguous label line decides;
+    a label line or the first value line with >1 candidate is skipped, so
+    family datasheets that enumerate many values yield `null`; no match →
+    `null`, never guessed). With `--no-fetch`, `power` / `voltage` /
+    `tolerance` stay `null` (the footprint fields are still computed).
 - Without `--no-fetch` assets are fetched per row, in order: first the row's
   own `Datasheet` symbol property (it lands in `extra`; a non-URL value is a
   note, the providers still run), then the provider loop — Mouser / Farnell

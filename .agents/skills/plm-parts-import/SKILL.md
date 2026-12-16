@@ -1,6 +1,6 @@
 ---
 name: plm-parts-import
-description: Step 2 of the PLM PCB workflow. Import a canonical PLM BOM (<stem>-export.json from the plm-kicad-export skill, with the per-row datasheet/image references, RoHS/REACH compliance findings and per-provider supplier product-page links embedded, or a foreign BOM CSV with a column mapping) into the PLM exclusively via the REST API: MPN-first existence check, generated IPNs, manufacturer company + MPN link, datasheet as document (category "Datasheet", auto-created), image as revision logo, and — for export artifacts only — auto-set of RoHS/REACH `auto_conform` statuses on the new revision (never overwriting a manual status) and best-effort creation of one supplier link row per providing provider (supplier company type SUP, SPN + product-page URL, attached to the MPN row). Optionally links every non-DNP row as BOM child of a parent part revision (`plan --parent-revision <rev>`; KiCad references → `designators`); `apply --dry-run` simulates the full run without writing anything. Import artifacts are named per source (<stem>-import-plan.json etc.); --source picks the source when several exports exist. Always plan first, present the proposal, and only apply after the user accepts. Use when the user wants to import a BOM into the PLM, sync parts from a KiCad export, register manufacturers/MPNs, push export compliance findings into the PLM, or collect supplier product-page links.
+description: Step 2 of the PLM PCB workflow. Import a canonical PLM BOM (<stem>-export.json from the plm-kicad-export skill, with the per-row datasheet/image references, RoHS/REACH compliance findings and per-provider supplier product-page links embedded, or a foreign BOM CSV with a column mapping) into the PLM exclusively via the REST API: MPN-first existence check, generated IPNs (per-kind templates from the config `naming` block) and generated English part descriptions — for re-imports of existing parts, IPN/description migration with a collision check —, manufacturer company + MPN link, datasheet as document (category "Datasheet", auto-created), image as revision logo, and — for export artifacts only — auto-set of RoHS/REACH `auto_conform` statuses on the new revision (never overwriting a manual status) and best-effort creation of one supplier link row per providing provider (supplier company type SUP, SPN + product-page URL, attached to the MPN row). Optionally links every non-DNP row as BOM child of a parent part revision (`plan --parent-revision <rev>`; KiCad references → `designators`); `apply --dry-run` simulates the full run without writing anything. Import artifacts are named per source (<stem>-import-plan.json etc.); --source picks the source when several exports exist. Always plan first, present the proposal, and only apply after the user accepts. Use when the user wants to import a BOM into the PLM, sync parts from a KiCad export, register manufacturers/MPNs, push export compliance findings into the PLM, or collect supplier product-page links.
 ---
 
 # plm-parts-import — PLM BOM → PLM (REST API only)
@@ -23,8 +23,10 @@ dir.
 The export artifact's rows are already in the **canonical import format**
 (the exact row dicts this script reads: `csv_row`, `references`, `value`,
 `description`, `mpn`, `ipn`, `manufacturer`, `quantity`, `dnp`, `category`,
-`extra`, plus the per-row `compliance` object from the plm-kicad-export
-RoHS/REACH pass and the per-row `links` object — supplier product-page links
+`extra`, plus the per-row `specs` object (footprint size/package +
+symbol polarity + datasheet power/voltage/tolerance — the input for
+IPN/description generation, see below), the per-row `compliance` object
+from the plm-kicad-export RoHS/REACH pass and the per-row `links` object — supplier product-page links
 `{provider: {"url": str|null, "spn": str}}` for every provider that yielded
 data for the row; see "Supplier product-page links" below), so importing a
 plm-kicad-export artifact needs **no field mapping**
@@ -78,7 +80,9 @@ relative path strings (resolved against the artifact dir); `datasheet_url` /
      `normalization` map) or the IPN from the CSV for foreign BOMs.
    - Writes `<plm-plugin>/build/plm-parts-import/<stem>-import-plan.json` (plus a
      copy of the source as `<stem>-source-export.json` next to it) and prints
-     a table: per line — action, IPN, MPN, category, manufacturer, assets
+     a table: per line — action, IPN (for skip rows with a planned IPN
+     migration the **target** IPN; `*` flags rows that carry an error),
+     MPN, category, manufacturer, assets
      (incl. `links:mouser,farnell,…` when the row carries supplier links);
      plus planned company/category/supplier-company creation.
    - Exit 1 if any row is flagged (e.g. IPN collision without MPN match).
@@ -185,6 +189,98 @@ result JSON (`supplier_links`, and per created part under
 `supplier links: K/N created` summary. Re-applies converge (dedupe check).
 Foreign-CSV imports and `--no-fetch` exports carry no links and are
 unaffected.
+
+## IPN & description generation (export rows with `specs`)
+
+For export rows that carry a `specs` object (plm-kicad-export artifacts;
+foreign-CSV rows have none and keep the legacy path below), `plan` derives
+the IPN and the English part description from the row's own data — never
+invented, every missing attribute simply stays out of the result.
+
+**Kind detection (`kind_of`)** — decides the template + value/description
+handling. Primary: the designator prefix of the *first* reference
+(`R`→resistor, `C`→capacitor, `L`→inductor, `D`→diode, `U`→ic,
+`Q`→transistor, `J`→connector, `X`→crystal, `F`→fuse, `T`→transformer,
+`K`→thermistor, `SW`/`S…`→switch). One refinement: a `C`-designated part
+whose `specs.polarity` is `polar` becomes kind `electrolytic` (different
+IPN type letter, `EC` vs `C`). Fallback without a usable reference:
+text keywords in value/description (resistor/ohm/Ω, capacitor/µf/nf/pf/…,
+inductor/µh, diode), then `default`.
+
+**IPN value (`ipn_value`)** — per kind:
+
+- Passive (resistor/capacitor/inductor/electrolytic): the KiCad value with
+  separators replaced by `n` and spaces removed — `4,7nF` → `4n7` (the
+  decimal separator takes the unit letter; `100nF` → `100n`), `10µH` →
+  `10uH`, `10k` → `10k`. Tolerance is **deliberately not** in the IPN.
+- `ic`: the MPN (spaces removed), else the value — e.g. `ATMEGA8A-AU`.
+- `diode`: the MPN (spaces removed), else the value — e.g. `1N4148W-TP`.
+- Text types (switch/transistor/connector/crystal/fuse/transformer/
+  thermistor/default): the value's words joined with `-` (MPN fallback) —
+  e.g. `Kailh MX Hotswap Socket`.
+
+**IPN assembly (`generate_ipn`)** — picks the template from the config
+`naming` block: `templates[kind]` (falls back to `templates.default`, then
+`{prefix}{value}`) and fills the tokens `{prefix}` (config `naming.prefix`),
+`{value}`, `{size}`, `{power}`, `{voltage}`, `{tolerance}`, `{package}`.
+From `specs`: `{size}` = `size` (SMD code) falling back to `package_token`
+(for non-SMD packages: `SOD123`, `TQFP32`, …), `{power}`/`{voltage}`/
+`{tolerance}` = the compacted spec values (`0.125 W` → `0.125W`),
+`{package}` = `package_token`. Empty tokens leave no trace — consecutive
+dashes are collapsed, leading/trailing dashes stripped. Tolerance is a
+token (available for templates) but no default template uses it.
+
+**Description (`build_description`)**:
+
+- Passive: `<TypeWord> <display value>` + comma-separated **only-present**
+  attributes in fixed order: power, voltage, tolerance, polarity
+  (`polar`/`unpolar`), package. The display value gets a unit for
+  resistors (`22` → `22 Ohm`, `10k` → `10 kOhm`, `M`-suffix → `MOhm`,
+  decimal comma → dot) and a space before the unit for
+  capacitor/inductor values (`4,7nF` → `4.7 nF`, `10µH` → `10 µH`).
+  Example: `Resistor 22 Ohm, 0.125 W, 1 %, 0805 (2012 Metric)`,
+  `Capacitor 4.7 nF, unpolar, 0805 (2012 Metric)`.
+- Text types (diode/ic/switch/…): `<TypeWord> <MPN or value>` + the
+  **normalized KiCad description** (first letter lowercased, a space
+  before a standalone `V`/`A` after a digit, a trailing type word and a
+  leading duplicate of the value/MPN stripped) + the package — **only if**
+  the package is not already mentioned. The datasheet-extracted
+  power/voltage/tolerance are deliberately **not** used for text types:
+  those specs can come from a family datasheet and would contradict the
+  symbol's description (they still ride along in `specs` for reference).
+  Example: `Diode 1N4148W-TP, 75 V 0.15 A Fast switching, SOD-123`.
+- No `specs` (foreign CSV): the row's own `description`, unchanged.
+
+**IPN migration on re-import (skip rows with `specs`)** — when a row
+resolves to an **existing** part (MPN-first match) and the row carries
+`specs`, `plan` recomputes the IPN/description and schedules a migration
+when the computed value differs from the live one: the plan row gets an
+`updates` block (`{ipn: {old, new}, description: {old, new}}`) and notes
+showing the `old → new` values. The **IPN collision check** runs against
+both the live IPNs *and* all IPNs planned elsewhere in this run
+(`planned_ipns` map): if the planned IPN is already owned by another part,
+the row is flagged `error: true` and the IPN update is skipped (the
+description update still applies). `plan` exits 1 on any flagged row, and
+`apply` stops on the first failure — a flagged row is never applied.
+Foreign-CSV rows (no `specs`) keep the old behavior: matched rows are
+skipped without updates.
+
+**Apply of updates** — per skip row with an `updates` block, **one**
+`PUT content/parts/<id>` with the **full** part payload: the service
+always writes `ipn`, `description` *and* `categoryId` (missing keys fall
+back to `''`/1), so the live part is re-read first and unchanged fields
+are passed back as-is. After the PUT the script refreshes its local
+indexes, so a later row in the same run cannot plan into the IPN that
+was just migrated. Re-planning after an apply yields `updates: null`
+everywhere (idempotent — the live values already match). `apply --dry-run`
+prints `would update ipn/description: old → new` per field without
+writing anything.
+
+**Legacy path (foreign CSV, no `specs`)** — `generate_ipn` applies the
+config `naming.normalization` map to the value/description text, extracts
+value/power/size from it (fractional or absolute wattage, first SMD size
+code) and fills the same template tokens; `build_description` returns the
+row's description unchanged.
 
 ## API facts relied on (verified against the plugin source)
 

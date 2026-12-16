@@ -534,6 +534,7 @@ def parse_schematic(path):
                 continue
             instances.append({"ref": ref, "value": value,
                               "description": description, "dnp": dnp,
+                              "lib_id": lib_id,
                               "props": dict(base)})
     if power_refs:
         warnings.append(f"{path}: excluded {len(power_refs)} power symbol(s) "
@@ -584,6 +585,7 @@ def aggregate(instances, field_mapping):
         if g is None:
             groups[key] = g = {
                 "value": inst["value"], "description": inst["description"],
+                "lib_id": inst["lib_id"],
                 "mpn": mpn, "manufacturer": manufacturer,
                 "category": category, "refs": [], "qty": 0,
                 "dnp_count": 0, "extra": dict(extra),
@@ -602,6 +604,14 @@ def aggregate(instances, field_mapping):
                     f"{inst['ref']}: description {inst['description']!r} differs "
                     f"from {g['description']!r} in the same group (MPN "
                     f"{g['mpn'] or '—'}) — keeping {g['description']!r}")
+            if not g["lib_id"] and inst["lib_id"]:
+                g["lib_id"] = inst["lib_id"]
+            elif g["lib_id"] and inst["lib_id"] and \
+                    g["lib_id"].casefold() != inst["lib_id"].casefold():
+                warnings.append(
+                    f"{inst['ref']}: lib_id {inst['lib_id']!r} differs from "
+                    f"{g['lib_id']!r} in the same group (MPN {g['mpn'] or '—'}) — "
+                    f"keeping {g['lib_id']!r}")
             for field in ("manufacturer", "category"):
                 if not g[field] and locals()[field]:
                     g[field] = locals()[field]
@@ -636,6 +646,7 @@ def aggregate(instances, field_mapping):
             "references": ", ".join(g["refs"]),
             "value": g["value"],
             "description": collapse(g["description"]),
+            "lib_id": g["lib_id"],
             "mpn": g["mpn"],
             "manufacturer": g["manufacturer"],
             "quantity": g["qty"],
@@ -644,6 +655,86 @@ def aggregate(instances, field_mapping):
             "extra": g["extra"],
         })
     return rows, errors, warnings
+
+
+# ----------------------------------------------------------------------------
+# Footprint parsing + symbol polarity (specs for the import skill)
+# ----------------------------------------------------------------------------
+
+# Package base names like SOD-123, TQFP-32, SOIC-8, TO-220, BGA, QFN-48.
+_PKG_BASE_RE = re.compile(r"^[A-Z]{2,6}(-?\d+)?$")
+# Standalone 4–5 digit SMD size codes (0805, 0603, 2010, 5127, 01005, …).
+_SMD_SIZE_RE = re.compile(r"(?<![\d.])(\d{4,5})(?![\d.])")
+
+
+def parse_footprint(fp):
+    """Footprint name (``Library:Name``) →
+    ``{"size", "metric", "package", "package_token"}``.
+
+    - ``size``/``metric``: SMD size codes (``R_0805_2012Metric_Pad…`` →
+      size ``0805``, metric ``2012``).
+    - ``package``: human-readable package name (``SOD-123``,
+      ``TQFP-32 (7×7 mm, P0.8 mm)``, ``0805 (2012 Metric)``).
+    - ``package_token``: IPN-safe form (``SOD123``, ``TQFP32``, ``0805``).
+
+    Custom footprints (e.g. ``Kailh:SW_Hotswap_Kailh_MX_1.00u``) yield
+    package/token ``None`` — never guessed."""
+    name = (fp or "").strip().split(":")[-1]
+    out = {"size": None, "metric": None, "package": None, "package_token": None}
+    if not name:
+        return out
+    mm = re.search(r"(\d{3,4})\s*Metric", name, re.I)
+    if mm:
+        out["metric"] = mm.group(1)
+    rest = re.sub(r"\d{3,4}\s*Metric", "", name, flags=re.I)
+    m = _SMD_SIZE_RE.search(rest)
+    if m:
+        out["size"] = m.group(1)
+    if out["size"]:
+        out["package"] = (f"{out['size']} ({out['metric']} Metric)"
+                          if out["metric"] else out["size"])
+        out["package_token"] = out["size"]
+        return out
+    base = name
+    seg = re.match(r"^[A-Z]{1,3}_(.+)$", base)  # type prefix R_/D_/C_/SW_/…
+    if seg:
+        base = seg.group(1)
+    segments = base.split("_")
+    head = segments[0]
+    if _PKG_BASE_RE.match(head):
+        parts = []
+        for s in segments[1:]:
+            if s.lower().startswith("pad"):
+                continue
+            dm = re.match(r"^(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)\s*mm$", s, re.I)
+            pm = re.match(r"^P(\d+(?:\.\d+)?)\s*mm$", s, re.I)
+            if dm:
+                parts.append(f"{dm.group(1)}×{dm.group(2)} mm")
+            elif pm:
+                parts.append(f"P{pm.group(1)} mm")
+        out["package"] = head if not parts else f"{head} ({', '.join(parts)})"
+        out["package_token"] = re.sub(r"[^A-Za-z0-9]", "", head)
+    return out
+
+
+def symbol_polarity(description, lib_id):
+    """→ ``"polar"`` | ``"unpolar"`` | ``None``.
+
+    From the symbol Description first ("Unpolarized capacitor, small symbol"
+    — checked before "polarized" because it contains it), then from the
+    lib_id base name (``Device:C`` → unpolar, ``Device:CP`` → polar).
+    Symbol types without polarity information → ``None`` (not guessed)."""
+    d = (description or "").casefold()
+    if "unpolarized" in d:
+        return "unpolar"
+    if "polarized" in d:
+        return "polar"
+    base = (lib_id or "").strip().split(":")[-1]
+    if base == "C":
+        return "unpolar"
+    if base.upper().startswith("CP"):
+        return "polar"
+    return None
 
 
 # ----------------------------------------------------------------------------
@@ -777,28 +868,120 @@ def classify_text_compliance(text):
     return out
 
 
+def pdf_text(pdf_path):
+    """Run pdftotext on a PDF → (text|None, [error notes]). Failures are not
+    fatal — they are returned as notes, not raised."""
+    try:
+        exe = shutil.which("pdftotext") or "/usr/bin/pdftotext"
+        proc = subprocess.run([exe, "-q", pdf_path, "-"],
+                              capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, [f"pdftotext failed: {type(e).__name__}: {e}"]
+    if proc.returncode != 0:
+        err = (proc.stderr or b"").decode("utf-8", "replace").strip()
+        return None, [f"pdftotext failed (exit {proc.returncode}): {err[:200]}"]
+    text = proc.stdout.decode("utf-8", "replace")
+    if not text.strip():
+        return None, ["pdftotext: no text extracted (image-only PDF?)"]
+    return text, []
+
+
 def classify_compliance(pdf_path):
     """Run pdftotext on a datasheet PDF and classify RoHS/REACH keywords.
 
     → ({"rohs": entry|None, "reach": entry|None}, [error notes]). The `source`
     field is added by the caller ("doc:<file name>"). pdftotext failures are
     not fatal — they are returned as notes, not raised."""
-    try:
-        exe = shutil.which("pdftotext") or "/usr/bin/pdftotext"
-        proc = subprocess.run([exe, "-q", pdf_path, "-"],
-                              capture_output=True, timeout=60)
-    except (OSError, subprocess.SubprocessError) as e:
-        return {"rohs": None, "reach": None}, \
-            [f"pdftotext failed: {type(e).__name__}: {e}"]
-    if proc.returncode != 0:
-        err = (proc.stderr or b"").decode("utf-8", "replace").strip()
-        return {"rohs": None, "reach": None}, \
-            [f"pdftotext failed (exit {proc.returncode}): {err[:200]}"]
-    text = proc.stdout.decode("utf-8", "replace")
-    if not text.strip():
-        return {"rohs": None, "reach": None}, \
-            ["pdftotext: no text extracted (image-only PDF?)"]
+    text, notes = pdf_text(pdf_path)
+    if text is None:
+        return {"rohs": None, "reach": None}, notes
     return classify_text_compliance(text), []
+
+
+# Zero-width joiners/spaces (U+200B..U+200F, U+FEFF): some vendors (YAGEO)
+# embed them between letters ("P\u200Bo\u200Bw\u200Be\u200Br", "1\u200B%"),
+# which breaks keyword and value regexes — strip them before spec extraction.
+_INVISIBLE = re.compile(r"[\u200b\u200c\u200d\u200e\u200f\ufeff]")
+
+# Window spec extraction, calibrated 2026-12-16 line-exactly against the
+# seven MC1210F datasheets (see the plan log in
+# ~/AI/plans/2026-12-16-plm-desc-ipn-enrichment.md):
+#   YAGEO resistor  Resistance Tolerance(67)→1%(69)  Power(75)→0.125 W(77)
+#                   Voltage DC(95)→150 V(97)
+#   MCC 1N4148W-TP  Voltage(53)→100V(57)  Power Dissipation(96)→400mW(100)
+#   KEMET C0805…    family sheet: only range enumerations ("6.3 V, 10 V, …",
+#                   "±5%, ±10%, and ±20%") → all None
+#   Murata LQM      "Power : 20 W / l max." (ultrasonic cleaner spec, value on
+#                   the label line) must NOT match; bare "Tolerance ±20%" is a
+#                   DCR tolerance, not a part tolerance
+# Design rules:
+#  * the first label line anchors the attribute; the value must appear on the
+#    label line itself or within the next _SPEC_WINDOW lines (first match wins)
+#  * a line with 2+ value matches is ambiguous (a family sheet enumerating
+#    ranges) — skipped as a value line and never accepted as a label line
+#  * power "W / l" (ultrasonic power per liter) is excluded by lookahead
+#  * tolerance only on the composite labels "resistance tolerance" /
+#    "capacitance tolerance" — a bare "Tolerance" is too weak (DCR, frequency,
+#    …) and must not match
+_SPEC_WINDOW = 6
+_POW_LABEL = re.compile(r"\bpower\b|\bwattage\b", re.I)
+_POW_VAL = re.compile(
+    r"(\d+)/(\d+)\s*W\b"          # "1/8 W"
+    r"|(\d+\.?\d*)\s*mW\b"        # "400mW"
+    r"|(\d+\.?\d*)\s*W(?!\s*/\s*l\b)")  # "0.125 W" — not "20 W / l max."
+_VOL_LABEL = re.compile(r"voltage|VRRM|VRM", re.I)
+_VOL_VAL = re.compile(r"(\d+\.?\d*)\s*V\b")
+_TOL_LABEL = re.compile(r"(?:resistance|capacitance)\s+tolerance", re.I)
+_TOL_VAL = re.compile(r"±?\s*(\d+\.?\d*)\s*%")
+
+
+def _pow_fmt(m):
+    if m.group(1) is not None:
+        return f"{int(m.group(1)) / int(m.group(2)):g} W"
+    if m.group(3) is not None:
+        return f"{float(m.group(3)) / 1000:g} W"
+    return f"{float(m.group(4)):g} W"
+
+
+def _first_in_window(lines, label_idx, val_re, fmt):
+    """First non-ambiguous value match in lines[label_idx .. label_idx+6]
+    → formatted value or None. Lines with 2+ value matches are ambiguous and
+    skipped — never guess which of several values applies to this part."""
+    end = min(len(lines), label_idx + _SPEC_WINDOW + 1)
+    for ln in lines[label_idx:end]:
+        matches = list(val_re.finditer(ln))
+        if len(matches) == 1:
+            return fmt(matches[0])
+    return None
+
+
+def extract_pdf_specs(text):
+    """Conservative power / voltage / tolerance extraction from a datasheet's
+    plain text (pdftotext output). Label-anchored window extraction: the
+    first non-ambiguous label line determines the attribute, the value must
+    appear on that line or within the next six lines; no match → ``None`` —
+    the attribute is omitted downstream, never guessed.
+
+    Zero-width characters are stripped first (see ``_INVISIBLE``).
+
+    → {"power": str|None, "voltage": str|None, "tolerance": str|None}
+    (e.g. ``"0.125 W"``, ``"50 V"``, ``"1 %"``; mW values are converted)."""
+    lines = [_INVISIBLE.sub("", ln) for ln in (text or "").splitlines()]
+    out = {"power": None, "voltage": None, "tolerance": None}
+    for key, label_re, val_re, fmt in (
+            ("power", _POW_LABEL, _POW_VAL, _pow_fmt),
+            ("voltage", _VOL_LABEL, _VOL_VAL,
+             lambda m: f"{float(m.group(1)):g} V"),
+            ("tolerance", _TOL_LABEL, _TOL_VAL,
+             lambda m: f"{float(m.group(1)):g} %")):
+        for i, ln in enumerate(lines):
+            if not label_re.search(ln):
+                continue
+            if len(list(val_re.finditer(ln))) > 1:
+                continue  # ambiguous label line (range enumeration) — not a label
+            out[key] = _first_in_window(lines, i, val_re, fmt)
+            break
+    return out
 
 
 def _map_rohs_status(value):
@@ -906,7 +1089,8 @@ class Fetcher:
                 f"({collapse(entry['value'])[:160]}) — review required")
 
     def fetch_row(self, row):
-        """→ (datasheet_entry|None, image_entry|None, compliance_dict, links);
+        """→ (datasheet_entry|None, image_entry|None, compliance_dict, links,
+        pdf_specs);
         never raises for provider failures — those are recorded in self.notes.
         `compliance` is {"rohs": entry|None, "reach": entry|None} with
         entries {"signal", "source", "value", "date"}.
@@ -927,7 +1111,11 @@ class Fetcher:
 
         Compliance: provider structured fields first (precedence = provider
         order), then — for regulations no provider resolved — the downloaded
-        datasheet PDF is classified via pdftotext (source "doc:<name>")."""
+        datasheet PDF is classified via pdftotext (source "doc:<name>").
+
+        ``pdf_specs`` = {"power", "voltage", "tolerance"} (each str|None)
+        extracted from the same PDF text — the basis for the import skill's
+        IPN/description enrichment. Empty dict without a datasheet."""
         label = self._row_label(row)
         entry_ds = None
         entry_img = None
@@ -976,22 +1164,28 @@ class Fetcher:
                     self.notes.append(f"{label}: {prov}: image download failed")
             if entry_ds is not None and entry_img is not None:
                 break
-        # Secondary source: classify the downloaded datasheet PDF for the
-        # regulations no provider resolved (both resolved → skip pdftotext,
-        # the doc result could not change anything).
-        if entry_ds is not None and (comp["rohs"] is None or comp["reach"] is None):
+        # Secondary source: the downloaded datasheet PDF is always read
+        # (pdftotext runs once per datasheet) — both for the compliance
+        # classification of the regulations no provider resolved and for the
+        # part specs (power/voltage/tolerance) the import skill needs for
+        # IPN/description enrichment.
+        pdf_specs = {}
+        if entry_ds is not None:
             pdf = os.path.join(self.outdir, entry_ds["file"])
-            doc_comp, doc_notes = classify_compliance(pdf)
-            for note in doc_notes:
-                self.compliance_notes.append(f"{label}: {note}")
-            src = "doc:" + os.path.basename(pdf)
-            for reg in ("rohs", "reach"):
-                if comp[reg] is None and doc_comp.get(reg) is not None:
-                    entry = dict(doc_comp[reg])
-                    entry["source"] = src
-                    comp[reg] = entry
+            text, pdf_notes = pdf_text(pdf)
+            for note in pdf_notes:
+                self.notes.append(f"{label}: {note}")
+            if text is not None:
+                src = "doc:" + os.path.basename(pdf)
+                doc_comp = classify_text_compliance(text)
+                for reg in ("rohs", "reach"):
+                    if comp[reg] is None and doc_comp.get(reg) is not None:
+                        entry = dict(doc_comp[reg])
+                        entry["source"] = src
+                        comp[reg] = entry
+                pdf_specs = extract_pdf_specs(text)
         self._compliance_notes_for(label, comp)
-        return entry_ds, entry_img, comp, links
+        return entry_ds, entry_img, comp, links, pdf_specs
 
     @staticmethod
     def _host_headers(url, kind):
@@ -1548,6 +1742,16 @@ def cmd_export(args):
     export_rows = []
     n_ds = n_img = 0
     for i, r in enumerate(exported, 1):
+        # Part specs for the import skill's IPN/description enrichment:
+        # footprint-derived fields (size/metric/package/package_token — always
+        # computed) + symbol polarity (Description/lib_id) + PDF-derived
+        # fields (power/voltage/tolerance — only with a fetched datasheet).
+        fp = next((str(v) for k, v in (r["extra"] or {}).items()
+                   if str(k).casefold() == "footprint"), "")
+        specs = dict(parse_footprint(fp))
+        specs["polarity"] = symbol_polarity(r.get("description"),
+                                            r.get("lib_id"))
+        specs["power"] = specs["voltage"] = specs["tolerance"] = None
         # Rows are written in the canonical PLM BOM format (the row dicts of
         # plm-parts-import's read_bom/read_export) so the artifact is
         # importable without any field mapping: `datasheet`/`image` are the
@@ -1555,6 +1759,7 @@ def cmd_export(args):
         # provenance only and ignored by the import, `ipn` stays empty (the
         # import generates it).
         er = {
+            "specs": specs,
             "csv_row": i,
             "references": r["references"],
             "value": r["value"],
@@ -1584,9 +1789,10 @@ def cmd_export(args):
             "links": {},
         }
         if fetcher is not None:
-            ds, img, comp, links = fetcher.fetch_row(r)
+            ds, img, comp, links, pdf_specs = fetcher.fetch_row(r)
             er["compliance"] = comp
             er["links"] = links
+            specs.update(pdf_specs)
             if ds is not None:
                 er["datasheet"] = ds["file"]
                 er["datasheet_url"] = ds["url"]

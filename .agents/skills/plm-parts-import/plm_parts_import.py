@@ -504,6 +504,11 @@ def read_export(path):
             # plan_supplier_links()
             "links": raw.get("links") if isinstance(raw.get("links"), dict)
             else {},
+            # Part specs from the export (power, voltage, tolerance, size,
+            # metric, package, package_token, polarity); None for foreign
+            # CSV sources / --no-fetch exports
+            "specs": raw.get("specs") if isinstance(raw.get("specs"), dict)
+            else None,
         }
         if not row["value"] and not row["mpn"] and not row["ipn"]:
             notes.append(f"row {row['csv_row']}: no value/mpn/ipn — row skipped")
@@ -549,6 +554,7 @@ def fetch_indexes(api):
         "company_types": by_name(ctypes),
         "parts_by_ipn": { (p.get("ipn") or "").casefold(): p for p in parts
                           if p.get("ipn") },
+        "parts_by_id": { p["id"]: p for p in parts },
         "mpn_index": mpn_index,
     }
 
@@ -562,7 +568,7 @@ def company_type_id(idx, name):
 
 
 # ----------------------------------------------------------------------------
-# IPN generation
+# IPN generation + description building
 # ----------------------------------------------------------------------------
 
 def _fmt(tpl, kw):
@@ -598,32 +604,262 @@ def _extract_attrs(text):
     return collapse(t), power, size
 
 
+# Designator-prefix → kind mapping (primary source for kind_of)
+_REF_KIND = {
+    "r": "resistor", "c": "capacitor", "l": "inductor", "d": "diode",
+    "u": "ic", "q": "transistor", "j": "connector", "x": "crystal",
+    "f": "fuse", "t": "transformer", "k": "thermistor",
+}
+
+
+def kind_of(row):
+    """Determine the part kind (template key) from the row.
+
+    Primary: designator prefix of the first reference (R→resistor, C→capacitor,
+    L→inductor, D→diode, U→ic, SW/S→switch, …).
+    Secondary: text keywords in value/description.
+    Special: capacitor + specs.polarity == 'polar' → 'electrolytic'.
+    Fallback: 'default'."""
+    refs = (row.get("references") or "").split(",")
+    first_ref = refs[0].strip().upper() if refs else ""
+    # Switch detection: SW prefix or S alone (but not S followed by a digit
+    # that looks like a resistor ref like "S1" — actually SW is the convention)
+    if first_ref.startswith("SW") or first_ref.startswith("S") and \
+            len(first_ref) > 1 and not first_ref[1].isdigit():
+        return "switch"
+    if first_ref:
+        prefix = first_ref[0].lower()
+        if prefix in _REF_KIND:
+            kind = _REF_KIND[prefix]
+            # electrolytic: capacitor + polar
+            if kind == "capacitor":
+                specs = row.get("specs") or {}
+                if specs.get("polarity") == "polar":
+                    return "electrolytic"
+            return kind
+    # Fallback: text keywords
+    text = (row.get("value", "") or row.get("description", ""))
+    if re.search(r"resistor|ohm|Ω", text, re.I):
+        return "resistor"
+    if re.search(r"capacitor|µf|uf|nf|pf|farad", text, re.I):
+        specs = row.get("specs") or {}
+        return "electrolytic" if specs.get("polarity") == "polar" else "capacitor"
+    if re.search(r"inductor|µh|uh\b", text, re.I):
+        return "inductor"
+    if re.search(r"diode", text, re.I):
+        return "diode"
+    return "default"
+
+
+def ipn_value(row, kind):
+    """→ compact IPN value token for the given kind.
+
+    Passive types (resistor/capacitor/inductor/electrolytic): the value with
+    separators → 'n' (4,7nF → 4n7, 100nF → 100n, 10µH → 10uH, 10k → 10k).
+    IC: MPN if available, else the value.
+    Text types (diode/switch/default): words joined with '-'.
+    """
+    specs = row.get("specs") or {}
+    value = (row.get("value") or "").strip()
+    mpn = (row.get("mpn") or "").strip()
+
+    if kind == "ic":
+        # IC: MPN is the value token (e.g. ATMEGA8A-AU)
+        return re.sub(r"\s+", "", mpn or value)
+
+    if kind in ("diode", "switch", "transistor", "connector", "crystal",
+                "fuse", "transformer", "thermistor", "default"):
+        # Text types: use MPN for diode, value words for switch, etc.
+        if kind == "diode" and mpn:
+            return re.sub(r"\s+", "", mpn)
+        # switch/default: join value words with '-'
+        words = re.findall(r"[A-Za-z0-9]+", value or mpn or "")
+        return "-".join(words)
+
+    # Passive types: compact value with separators → n
+    v = value.replace("µ", "u")  # µH → uH, µF → uF (ASCII-safe)
+    if kind in ("capacitor", "electrolytic"):
+        # '4,7nF' → '4n7' (decimal separator takes the unit letter),
+        # '100nF' → '100n', '10uF' → '10u', '470F' → '470'
+        m = re.match(r"^([\d,.]+)\s*([nup])?f$", v, re.I)
+        if m:
+            digits, unit = m.group(1), (m.group(2) or "").lower()
+            if re.search(r"[,.]", digits):
+                return re.sub(r"[,.]", unit or "n", digits)
+            return digits + unit
+    # decimal separator: 4,7 → 4n7
+    v = re.sub(r"(\d)[,.](\d)", r"\1n\2", v)
+    # remove spaces
+    v = re.sub(r"\s+", "", v)
+    return v
+
+
+def _compact_power(val):
+    """'0.125 W' → '0.125W', '150 V' → '150V' (strip space for IPN)."""
+    if not val:
+        return ""
+    return re.sub(r"\s+", "", val)
+
+
 def generate_ipn(row, cfg):
-    """Per-type extractors (plan §6.4): the normalization map is applied to the
-    source text first, then value/power/size are extracted as separate template
-    attributes. Worked example: resistor '100k 1/10W 0805' with template
-    '{prefix}R{value}-{power}-{size}' → 'ELP-R100k-0.1W-0805'."""
+    """Generate the IPN for a row using kind detection + specs (export rows)
+    or the legacy text-extraction path (foreign CSV rows without specs).
+
+    Template tokens: {prefix} {value} {size} {power} {voltage} {tolerance}
+    {package}. Empty segments are cleaned up (consecutive dashes collapsed,
+    leading/trailing dashes stripped)."""
     naming = cfg.get("naming", {}) or {}
     templates = naming.get("templates", {}) or {}
-    text = row.get("value", "") or row.get("description", "")
-    for old, new in (naming.get("normalization") or {}).items():
-        text = text.replace(old, new)
-    value, power, size = _extract_attrs(text)
-    compact = re.sub(r"\s+", "", value)
-    ref = row.get("references", "").split(",")[0].strip().casefold()
-    if re.search(r"Ω|ohm|resistor", text, re.I) or ref.startswith("r"):
-        kind = "resistor"
-    elif re.search(r"µf|uf|nf|pf|farad|cap|(?<=\d)n\b", text, re.I) or \
-            ref.startswith("c"):
-        kind = "capacitor"
+    specs = row.get("specs")
+
+    if specs:
+        # Export row with specs → use kind_of + ipn_value + specs fields
+        kind = kind_of(row)
+        tpl = templates.get(kind) or templates.get("default") or "{prefix}{value}"
+        value = ipn_value(row, kind)
+        # {size}: footprint size, falling back to the package token for
+        # non-SMD packages (SOD123, DO41, …)
+        size = specs.get("size") or specs.get("package_token") or ""
+        power = _compact_power(specs.get("power"))
+        voltage = _compact_power(specs.get("voltage"))
+        tolerance = _compact_power(specs.get("tolerance"))
+        package_token = specs.get("package_token") or ""
+        ipn = _fmt(tpl, {
+            "prefix": naming.get("prefix", ""),
+            "value": value,
+            "size": size,
+            "power": power,
+            "voltage": voltage,
+            "tolerance": tolerance,
+            "package": package_token,
+        }).strip("-_ ")
+        ipn = re.sub(r"-{2,}", "-", ipn).strip("-_ ")
+        return ipn
     else:
-        kind = "default"
-    tpl = templates.get(kind) or templates.get("default") or "{prefix}{value}"
-    ipn = _fmt(tpl, {"prefix": naming.get("prefix", ""), "value": compact,
-                     "power": power, "size": size}).strip("-_ ")
-    # drop empty template segments left by missing power/size
-    ipn = re.sub(r"[--]{2,}", "-", ipn).strip("-_ ")
-    return ipn
+        # Foreign CSV (no specs) → legacy text-extraction path
+        text = row.get("value", "") or row.get("description", "")
+        for old, new in (naming.get("normalization") or {}).items():
+            text = text.replace(old, new)
+        value, power, size = _extract_attrs(text)
+        compact = re.sub(r"\s+", "", value)
+        ref = (row.get("references") or "").split(",")[0].strip().casefold()
+        kind = kind_of(row)
+        tpl = templates.get(kind) or templates.get("default") or "{prefix}{value}"
+        ipn = _fmt(tpl, {"prefix": naming.get("prefix", ""), "value": compact,
+                         "power": power, "size": size, "voltage": "",
+                         "tolerance": "", "package": ""}).strip("-_ ")
+        ipn = re.sub(r"-{2,}", "-", ipn).strip("-_ ")
+        return ipn
+
+
+# Type words for description building
+_TYPE_WORDS = {
+    "resistor": "Resistor",
+    "capacitor": "Capacitor",
+    "electrolytic": "Electrolytic capacitor",
+    "inductor": "Inductor",
+    "diode": "Diode",
+    "ic": "IC",
+    "switch": "Switch",
+    "transistor": "Transistor",
+    "connector": "Connector",
+    "crystal": "Crystal",
+    "fuse": "Fuse",
+    "transformer": "Transformer",
+    "thermistor": "Thermistor",
+}
+
+
+def _display_value(row, kind):
+    """→ human-readable value with unit for the description.
+
+    Resistor: '22 Ohm' (if no unit in value), '10 kOhm'
+    Capacitor/Inductor: as-is ('4.7 nF', '10 µH')
+    Diode/IC/Switch: MPN or value
+    """
+    value = (row.get("value") or "").strip()
+    mpn = (row.get("mpn") or "").strip()
+    if kind == "ic":
+        return mpn or value
+    if kind == "diode":
+        return mpn or value
+    if kind == "switch":
+        return value or mpn
+    # Passive: human-readable value with unit
+    if kind == "resistor":
+        v = value.replace(",", ".")
+        m = re.match(r"^(\d+(?:\.\d+)?)([kKM])?$", v)
+        if m:
+            num, suffix = m.group(1), m.group(2)
+            if suffix is None:
+                return f"{num} Ohm"
+            return f"{num} {'kOhm' if suffix.lower() == 'k' else 'MOhm'}"
+        return value
+    # capacitor/inductor/electrolytic: '4,7nF' → '4.7 nF', '10µH' → '10 µH'
+    v = value.replace(",", ".")
+    return re.sub(r"(\d)([A-Za-zµ])", r"\1 \2", v)
+
+
+def build_description(row, kind):
+    """Build the English part description.
+
+    Passive types: '<TypeWord> <value>, <power>, <voltage>, <tolerance>,
+    <polarity>, <package>' (only present attributes, comma-separated).
+    Text types (diode/ic/switch/…): '<TypeWord> <value/MPN>' + normalized
+    KiCad description (if it adds info beyond the type word + value) +
+    package (only if not already in the description).
+    No specs (CSV): return row['description'] as-is."""
+    specs = row.get("specs")
+    if not specs:
+        return (row.get("description") or "").strip()
+
+    type_word = _TYPE_WORDS.get(kind, "")
+    display_val = _display_value(row, kind)
+
+    # Text types: type word + value + normalized KiCad description
+    if kind in ("diode", "ic", "switch", "transistor", "connector",
+                "crystal", "fuse", "transformer", "thermistor", "default"):
+        parts = f"{type_word} {display_val}".strip()
+        # Append the original KiCad description (normalized) if it adds info
+        desc = (row.get("description") or "").strip()
+        if desc:
+            # Normalize: lowercase first letter, space before a standalone
+            # V/A after a digit ('75V 0.15A' → '75 V 0.15 A')
+            d = desc[0].lower() + desc[1:] if desc[0].isalpha() else desc
+            d = re.sub(r"(\d)\s*([VA])\b", r"\1 \2", d)
+            # Remove a trailing type word (e.g. "…switch", "…diode")
+            d = re.sub(r"\s+\b(" + re.escape(type_word.lower()) + r")\s*$",
+                       "", d, flags=re.I)
+            # Remove leading value/MPN if it duplicates display_val
+            d = re.sub(r"^\s*" + re.escape(display_val.lower()) + r"[,\s]*",
+                       "", d)
+            d = d.strip().lstrip(", ")
+            if d and d.lower() != display_val.lower().replace(" ", ""):
+                parts = f"{parts}, {d}"
+        # Package (only if not already in description)
+        pkg = specs.get("package") or ""
+        if pkg:
+            pkg_base = pkg.split("(")[0].strip()  # "TQFP-32" from "TQFP-32 (…)"
+            if pkg_base.lower() not in parts.lower():
+                parts = f"{parts}, {pkg}"
+        return parts
+
+    # Passive types: type word + value + attributes
+    attrs = []
+    if specs.get("power"):
+        attrs.append(specs["power"])
+    if specs.get("voltage"):
+        attrs.append(specs["voltage"])
+    if specs.get("tolerance"):
+        attrs.append(specs["tolerance"])
+    if specs.get("polarity"):
+        attrs.append(specs["polarity"])
+    if specs.get("package"):
+        attrs.append(specs["package"])
+    parts = f"{type_word} {display_val}"
+    if attrs:
+        parts += ", " + ", ".join(attrs)
+    return parts
 
 
 # ----------------------------------------------------------------------------
@@ -745,6 +981,9 @@ def build_plan(project, cfg, api, rows, notes, parent_revision=None,
     to_create_companies = []
     to_create_suppliers = []
     plan_rows = []
+    # casefolded IPN → owning part id (existing part, int) or "new" (planned
+    # create) — collision check for IPN migrations on skip rows
+    planned_ipns = {}
     for row in rows:
         if row["dnp"] and cfg.get("skip_dnp", True):
             plan_rows.append({**_row_base(row), "action": "skip-dnp",
@@ -806,10 +1045,51 @@ def build_plan(project, cfg, api, rows, notes, parent_revision=None,
                 notes_row.append(f"compliance: {'+'.join(pc)} conform found — "
                                  "part already exists, not auto-set")
             notes_row += pc_notes
+            # description/IPN enrichment — only for export rows carrying
+            # specs (foreign-CSV rows keep the old behavior: no updates).
+            updates = {}
+            row_error = False
+            if row.get("specs"):
+                live = idx["parts_by_id"].get(part_id) or {}
+                new_ipn = (row["ipn"] or generate_ipn(row, cfg)).strip()
+                if not row["ipn"] and not (row.get("value") or
+                                           row.get("description")).strip():
+                    notes_row.append("no IPN derivable (no value/description) "
+                                     "— IPN update skipped")
+                elif new_ipn and live.get("ipn", "") != new_ipn:
+                    # collision: the planned IPN is already used by another
+                    # part — live (idx) or planned elsewhere in this run
+                    owner_id = planned_ipns.get(new_ipn.casefold())
+                    if owner_id is None:
+                        live_owner = idx["parts_by_ipn"].get(new_ipn.casefold())
+                        owner_id = (live_owner["id"] if live_owner
+                                    else None)
+                    if owner_id is not None and owner_id != part_id:
+                        notes_row.append(
+                            f"planned IPN {new_ipn!r} already used by part "
+                            f"{owner_id} — row flagged as error, IPN update "
+                            "skipped")
+                        row_error = True
+                    else:
+                        updates["ipn"] = {"old": live.get("ipn") or "",
+                                          "new": new_ipn}
+                        notes_row.append(f"IPN: {updates['ipn']['old'] or '—'}"
+                                         f" → {new_ipn}")
+                        planned_ipns[new_ipn.casefold()] = part_id
+                new_desc = build_description(row, kind_of(row))
+                if new_desc and (live.get("description") or "") != new_desc:
+                    updates["description"] = {"old": live.get("description") or "",
+                                              "new": new_desc}
+                    notes_row.append(f"description: "
+                                     f"{updates['description']['old'] or '—'}"
+                                     f" → {new_desc}")
             plan_rows.append({
                 **base, "action": "skip", "match": match,
                 "existing_part_id": part_id,
                 **bom,
+                # fields to migrate on apply (None when nothing changed)
+                "updates": updates or None,
+                "error": row_error,
                 "supplier_links": supplier_links,
                 "notes": [f"part already exists (matched by {match})"]
                           + notes_row + sl_notes,
@@ -835,7 +1115,8 @@ def build_plan(project, cfg, api, rows, notes, parent_revision=None,
             notes_row.append("BOM link → auto-revision (created on apply)")
         plan_rows.append({
             **base, "action": "create",
-            "ipn": ipn, "description": row["description"],
+            "ipn": ipn,
+            "description": build_description(row, kind_of(row)),
             "category": cat_name,
             "manufacturer": man_entry,
             "assets": {k: v for k, v in assets.items()
@@ -921,7 +1202,9 @@ def print_plan(plan, stem):
                   f"{r['mpn'][:24]:<24}")
             continue
         act = r["action"] + (" *" if r.get("error") else "")
-        ipn = (r.get("ipn") or "—")[:28]
+        # skip rows with a planned IPN migration show the target IPN
+        planned_ipn = (r.get("updates") or {}).get("ipn", {}).get("new")
+        ipn = (planned_ipn or r.get("ipn") or "—")[:28]
         mfr = r["manufacturer"]
         if isinstance(mfr, dict):  # create rows carry the plan's mfr entry
             mfr = mfr.get("name") or "—"
@@ -1144,6 +1427,44 @@ def apply_plan(plan, cfg, api):
         line = r["csv_row"]
         try:
             if r["action"] in ("skip", "skip-dnp"):
+                # description/IPN migration (export rows with specs): one PUT
+                # with the full part payload (PlmMgrParts::update always
+                # writes ipn/description/categoryId — missing keys fall back
+                # to '' / categoryId 1, so the live part is re-read first).
+                if r.get("updates"):
+                    part_id = r.get("existing_part_id")
+                    live = api.get(f"content/parts/{part_id}")
+                    if not isinstance(live, dict):
+                        raise ContentError(f"line {line}: part {part_id} not "
+                                           "found while applying updates")
+                    upd = r["updates"]
+                    new_ipn = (upd.get("ipn") or {}).get("new")
+                    new_desc = (upd.get("description") or {}).get("new")
+                    payload = {
+                        "ipn": new_ipn or live.get("ipn") or "",
+                        "description": (new_desc if upd.get("description")
+                                        else live.get("description") or ""),
+                        "categoryId": live.get("categoryId") or 1,
+                    }
+                    if not payload["ipn"]:
+                        raise ContentError(f"line {line}: no IPN available for "
+                                           f"part {part_id}")
+                    api.put_json(f"content/parts/{part_id}", payload)
+                    for field in ("ipn", "description"):
+                        if upd.get(field):
+                            print(f"  line {line}: part {part_id} "
+                                  f"{field}: {upd[field]['old'] or '—'} → "
+                                  f"{upd[field]['new']}")
+                    # refresh the local indexes so a later row can't plan
+                    # into the IPN that was just migrated
+                    if upd.get("ipn"):
+                        idx["parts_by_ipn"].pop(upd["ipn"]["old"].casefold(),
+                                                None)
+                        idx["parts_by_ipn"][payload["ipn"].casefold()] = {
+                            "id": part_id, "ipn": payload["ipn"]}
+                    live2 = api.get(f"content/parts/{part_id}")
+                    if isinstance(live2, dict):
+                        idx["parts_by_id"][part_id] = live2
                 skipped.append(r)
                 # supplier links attach to the part's existing MPN row
                 # (best-effort; DNP rows carry none)
@@ -1337,6 +1658,11 @@ def dry_run_plan(plan, idx, api):
         if r["action"] == "skip":
             print(f"  line {line:>4}: would skip (exists: part "
                   f"{r.get('existing_part_id')}, matched by {r.get('match')})")
+            for field in ("ipn", "description"):
+                upd = (r.get("updates") or {}).get(field)
+                if upd:
+                    print(f"  line {line:>4}: would update {field}: "
+                          f"{upd['old'] or '—'} → {upd['new']}")
             would_skip.append(line)
             sl = r.get("supplier_links") or []
             if sl:
@@ -1481,9 +1807,11 @@ def cmd_apply(args):
         json.dump(result, f, indent=2, ensure_ascii=False)
         f.write("\n")
 
+    n_updates = sum(1 for r in skipped if r.get("updates"))
     print()
     print(f"Applied: {len(created)} part(s) created, "
-          f"{len(skipped)} skipped, {len(failed)} failed")
+          f"{len(skipped)} skipped ({n_updates} with description/IPN "
+          f"updates), {len(failed)} failed")
     if plan.get("parent_revision") is not None:
         print(f"BOM links: {bom_links} linked into parent revision "
               f"{plan['parent_revision']} ({plan.get('parent_ipn') or '?'} / "
