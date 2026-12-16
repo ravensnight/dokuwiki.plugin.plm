@@ -68,6 +68,16 @@
 > 2026-12-10** — the user's design tweaks of the shipped tree (sitemap/file-o
 > glyphs, orange hover/selection, transparent border-only card, page-level
 > scroll) recorded as the new spec; doc sync + orange accent bar approved.
+>
+> **2026-12-16 closures:** Round 7 closed — manual browser pass on a
+> populated variant confirmed by the user (§16.5). Round 9 (§19,
+> implemented 2026-12-11) closed — browser-side checklist items 3–7
+> confirmed by the user in the running wiki (§19.9). §19.8 resolved the
+> same day: `getAncestors()`/`countBOM()` cycle guards now match the
+> child id as a whole path element (`NOT LIKE '%,' || id || ',' || '%'`);
+> verification found and fixed a missing trailing wildcard in the guard
+> pattern (end-anchored `%,id,` never fires → infinite recursion on
+> cyclic data; `countBOM` had carried it since Round 9).
 
 ---
 
@@ -1782,7 +1792,7 @@ the shipped 4.5.0 set (`fa-sitemap`, `fa-search`, `fa-times`,
 `fa-file-o`, `fa-spinner`, `fa-leaf` — the assembly glyph is the
 toolbar's `fa-sitemap`; `fa-folder` / `fa-cube` were replaced by
 `fa-sitemap` / `fa-file-o` in Round 7b, §17). Manual browser pass on a
-populated variant still to be confirmed by the user before closing Round 7.
+populated variant **confirmed by the user 2026-12-16 — Round 7 closed.**
 
 ---
 
@@ -2469,10 +2479,36 @@ No new JS file, no SCSS, no schema change, no `script.js`/`init.php` change
 
 ### 19.8 Open notes
 
-- `PartItemRef::getAncestors()` still carries the substring-based cycle
-  guard (latent undercount for substring-id collisions). Left untouched —
-  no observed misbehavior in its only usage (`getAssignableRevisions`).
-  Fix candidate for a later round.
+- **RESOLVED 2026-12-16** — `PartItemRef::getAncestors()` now matches the
+  child id as a WHOLE element of the delimited path (`NOT LIKE '%,' || id
+  || ',' || '%'`), the same guard as `countBOM()`. Verified A/B with a
+  scratch harness (real method, only the `PlmDB`/PDO boundary stubbed) on
+  synthetic DBs + a live-DB copy:
+  - **substring-id collision** (chain 7→30→3→9): the old substring guard
+    returned `[30,3]` — the `3` inside the path element `30` matched
+    `%3%`, silently dropping ancestor 9; the element-wise guard returns
+    the full `[30,3,9]`.
+  - **3-cycle** (1→2→3→1): both guards terminate with the identical result
+    `[2,3,1]` (self-inclusive: the guard stops the recursion one edge
+    before the start node re-enters the path); no depth cap needed.
+  - **14-level chain**: the old `depth < 10` cap truncated the list to
+    11 ancestors; the guard-alone version returns all 13.
+  - **live-DB copy**: old and new identical for every sampled child — no
+    regression.
+  **Root-cause correction (2026-12-16):** the note above described the
+  defect as a substring undercount — true, but verifying the fix revealed
+  a second, more serious defect in the *delimited* guard as first written
+  for `countBOM()` in Round 9 (commit `6442454`): `NOT LIKE '%,' || id ||
+  ','` builds the pattern `%,id,` **without the trailing `%`** —
+  end-anchored, so it almost never fires and the recursion does NOT
+  terminate on cyclic data. `countBOM()` has no depth cap, so a cyclic BOM
+  would hang the `partCount` fetch; latent because the live data is
+  acyclic (and the Round 9 §19.7 verification only exercised acyclic
+  counts). The working guard form is `NOT LIKE '%,' || id || ',' || '%'`;
+  the trailing wildcard is documented in both docblocks so it is not
+  "simplified" away. The former `depth < 10` cap in `getAncestors()` was
+  removed with the fix (it silently truncated ancestor lists deeper than
+  10 levels).
 - Occurrence vs. distinct count (23 vs 18 on live data): user chose
   **occurrences**. If "unique parts" ever gets requested, the same CTE
   with `count(DISTINCT rev_id)` is a one-word change.
@@ -2488,7 +2524,8 @@ No new JS file, no SCSS, no schema change, no `script.js`/`init.php` change
   children route (`id=30&variantId=1`) still returns its 6 children.
   Items 3–7 are the browser-side checks (footer shows 23 collapsed, stable
   across expand/collapse, one `content/bom?variantId=…` request on
-  Refresh) — to be confirmed in the running wiki.
+  Refresh) — **confirmed by the user 2026-12-16 in the running wiki;
+  checklist complete, Round 9 closed.**
 - **Bug found during verification:** the first implementation of
   `PartItemRef::countBOM` dropped the closing `)` of the CTE body when the
   §19.4 query was split into the three `$q` string parts — every call

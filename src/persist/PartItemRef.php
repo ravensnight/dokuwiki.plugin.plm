@@ -243,7 +243,22 @@ class PartItemRef extends DbObject {
     /**
      * Get all ancestors of a given child ID (recursive)
      * This finds all parents (direct and indirect) of a specific child version ID
-     * 
+     *
+     * Cycle guard: the visited path is a comma-delimited id list (","-wrapped
+     * ids) and the child id must match as a WHOLE element:
+     * NOT LIKE '%,' || id || ',' || '%'. The trailing wildcard is mandatory —
+     * without it the pattern '%,id,' is end-anchored and the guard almost
+     * never fires, so the recursion never terminates on cyclic data (no
+     * depth cap protects it; see countBOM below, which carried exactly that
+     * broken pattern until 2026-12-16). Element-wise matching also fixes the
+     * old plain-substring guard (NOT LIKE '%' || id || '%'), which wrongly
+     * pruned a child whose id is a substring of an already visited id
+     * (e.g. 3 vs. 30). The guard alone guarantees termination — each
+     * revision id can appear in the path at most once — so no separate
+     * depth cap is needed (the former r.depth < 10 was removed 2026-12-16,
+     * plan §19.8: it silently truncated the ancestor list for BOMs deeper
+     * than 10 levels).
+     *
      * @param PlmDB $db
      * @param int $childId
      * @return PartItemRef[]
@@ -253,25 +268,24 @@ class PartItemRef extends DbObject {
         /** @var string */
         $q = "
             WITH RECURSIVE_PARENT AS (
-                SELECT 
-                    parent_version_id, 
+                SELECT
+                    parent_version_id,
                     child_version_id,
                     0 as depth,
-                    CAST(child_version_id AS TEXT) as path
-                FROM plm_part_item 
+                    ',' || child_version_id || ',' as path
+                FROM plm_part_item
                 WHERE child_version_id = :child_id
-                
+
                 UNION ALL
-                
-                SELECT 
+
+                SELECT
                     p.parent_version_id,
                     p.child_version_id,
                     r.depth + 1,
-                    r.path || ',' || p.child_version_id
+                    r.path || p.child_version_id || ','
                 FROM plm_part_item p
                 JOIN RECURSIVE_PARENT r ON p.child_version_id = r.parent_version_id
-                WHERE r.path NOT LIKE '%' || p.child_version_id || '%'
-                AND r.depth < 10
+                WHERE r.path NOT LIKE '%,' || p.child_version_id || ',' || '%'
             )
 
             SELECT DISTINCT parent_version_id, child_version_id, depth
@@ -311,11 +325,15 @@ class PartItemRef extends DbObject {
      *   twice appears twice (matches what an expanded tree would render).
      * - The root revision itself is included (it is the "TOP" tree row).
      *
-     * The cycle guard uses a delimited path (","-wrapped ids) instead of a
-     * plain substring LIKE, because the substring form wrongly prunes a
-     * child whose id is a substring of an ancestor's (e.g. 3 vs 30).
-     * (getAncestors above still uses the older substring guard — untouched
-     * here on purpose, see plan §19.8.)
+     * The cycle guard matches the child id as a whole element of a
+     * delimited path (","-wrapped ids): NOT LIKE '%,' || id || ',' || '%'.
+     * The trailing wildcard is mandatory (an end-anchored '%,id,' never
+     * fires in practice and the recursion hangs on cyclic data — this
+     * method carried exactly that broken pattern until 2026-12-16, plan
+     * §19.8). Element-wise matching also avoids the old substring form's
+     * false positive, where a child whose id is a substring of an
+     * ancestor's (e.g. 3 vs 30) was wrongly pruned. getAncestors above
+     * uses the same guard (aligned 2026-12-16).
      *
      * @param int $rootRevisionId top-level revision id of the variant BOM
      * @param ?int $variantId product variant pk, or null for no filtering
@@ -330,7 +348,7 @@ class PartItemRef extends DbObject {
                 SELECT i.id, i.child_version_id, b.path || i.child_version_id || ','
                 FROM bom b
                 JOIN plm_part_item i ON i.parent_version_id = b.rev_id
-                WHERE b.path NOT LIKE '%,' || i.child_version_id || ','
+                WHERE b.path NOT LIKE '%,' || i.child_version_id || ',' || '%'
                   AND (";
 
         if ($variantId === null) {
