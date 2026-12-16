@@ -1,6 +1,6 @@
 ---
 name: plm-kicad-export
-description: Step 1 of the PLM PCB workflow. Export a KiCad schematic (*.kicad_sch) into a single PLM export artifact <stem>-export.json (flat under the PLM plugin's build/plm-kicad-export/ directory, named after the source schematic so multiple schematics never overwrite each other): the full BOM rows plus the per-row datasheet/image references, with best-effort asset fetching (shared, MPN-named files) from Mouser, Farnell, Reichelt and Völkner, and a structured per-part summary. Use when the user wants to export a KiCad project for PLM import, generate a BOM from a schematic, or fetch part datasheets/images before importing into the PLM.
+description: Step 1 of the PLM PCB workflow. Export a KiCad schematic (*.kicad_sch) into a single PLM export artifact <stem>-export.json (flat under the PLM plugin's build/plm-kicad-export/ directory, named after the source schematic so multiple schematics never overwrite each other): the full BOM rows plus the per-row datasheet/image references, with best-effort asset fetching (shared, MPN-named files) from Mouser, Farnell, Reichelt and Völkner, plus per-row RoHS/REACH compliance findings (provider structured fields + datasheet PDF via pdftotext), and a structured per-part summary. Use when the user wants to export a KiCad project for PLM import, generate a BOM from a schematic, fetch part datasheets/images before importing into the PLM, or collect RoHS/REACH compliance data for the BOM.
 ---
 
 # plm-kicad-export — KiCad → PLM BOM
@@ -22,7 +22,11 @@ Step 1 of a two-step workflow (master plan:
 project directory name is used instead.
 
 The script is `plm_kicad_export.py` next to this file. Python 3 standard library only,
-no third-party packages. It never touches the PLM database or media folder.
+no third-party packages; the RoHS/REACH datasheet classification additionally
+uses **`pdftotext`** (Poppler, `poppler-utils` on Debian/Ubuntu) as an
+external binary — if it is missing, the doc fallback is skipped with a note
+and the export still succeeds. It never touches the PLM database or media
+folder.
 
 ## Hard rules
 
@@ -119,13 +123,19 @@ Behavior:
   datasheet/image files themselves are shared across all exports and
   projects (named by MPN in the sibling `datasheets/` / `images/` dirs,
   project-independent — one cached PDF serves every board that uses the part).
+   Each row additionally carries a **`compliance`** object with the RoHS/REACH
+   findings (see the dedicated section below), and the artifact has a
+   top-level **`compliance_notes`** list (everything found but *not*
+   auto-settable — the review list for the user).
 - Without `--no-fetch` assets are fetched per row, in order: first the row's
   own `Datasheet` symbol property (it lands in `extra`; a non-URL value is a
   note, the providers still run), then the provider loop — Mouser / Farnell
   API when a key is configured, page extraction for Reichelt / Völkner when a
   URL template is configured. A failed direct URL falls through to the
   providers; the loop keeps running until both a datasheet and an image are
-  found. Everything is best-effort.
+  found. Compliance findings are collected in the same pass (see the dedicated
+   section below); everything is best-effort. `--no-fetch` leaves `compliance`
+   as `{"rohs": null, "reach": null}` and `compliance_notes` empty.
 - Re-running is idempotent per source: the `<stem>-export.json` is
   overwritten, exports of other stems are untouched, already-downloaded
   asset files are kept.
@@ -135,6 +145,65 @@ Behavior:
 
 Exit codes: 0 ok, 1 parse/content error, 2 environment error (missing config,
 auth failure, bad input).
+
+## RoHS/REACH compliance
+
+Every row of the export carries a `compliance` object (also with
+`--no-fetch`, where both entries are `null`):
+
+```json
+"compliance": {
+  "rohs":  {"signal": "conform", "source": "mouser",
+            "value": "Compliant", "date": "2026-12-16"},
+  "reach": null
+}
+```
+
+- `signal` — `conform` (explicit positive statement), `non_conform`
+  (explicit negative statement), or `mention` (keyword found, no statement).
+  **Only `conform` is ever auto-set** by the plm-parts-import step — and only
+  when the PLM revision status is still `unknown`. `non_conform` and
+  `mention` are review notes only.
+- `source` — `mouser` / `farnell` / `reichelt` / `voelkner` (provider
+  structured fields) or `doc:<file name>` (datasheet PDF classification).
+- `value` — the raw provider value or the text excerpt that matched.
+- `date` — ISO date from the source where present, else `null`.
+
+Sources, in precedence order (first hit per regulation wins, provider order
+from the config):
+
+1. **Provider structured fields** — Mouser: `ROHSStatus`
+   (`Compliant`/`Non-Compliant`/`NA`…), `REACH-SVHC` (empty or
+   `No SVHC (<date>)` = conform, non-empty SVHC list = mention), plus the
+   free-text pool `ProductCompliance` + `RestrictionMessage` classified by
+   keywords (fills only a regulation the structured fields left unresolved).
+   Farnell: `rohsStatusCode`, `rohsPhthalatesCompliant`, and an `SVHC`
+   product attribute (best-effort, the attribute container shape is read
+   defensively from dict or list forms).
+2. **Datasheet PDF** — the downloaded datasheet is run through `pdftotext`
+   and classified by keyword, but **only for regulations no provider
+   resolved**. Keyword rules: an explicit positive statement
+   (“RoHS compliant”, “complies with 2011/65/EU”, “no SVHC”, …) → `conform`;
+   an explicit *negated* statement (“NOT RoHS compliant”, “RoHS
+   non-compliant”) → `non_conform`; a bare keyword (RoHS, 2011/65, SVHC,
+   candidate list, exemption) → `mention`. Image-only PDFs and pdftotext
+   failures are notes, not errors.
+3. **Scraped product pages** (Reichelt / Völkner) — low confidence (nav and
+   footer text is noise), the signal is **capped at `mention`**, never
+   auto-settable.
+
+Everything found that is **not** auto-settable (`non_conform`, bare
+`mention`, pdftotext failures) is collected in the artifact's top-level
+`compliance_notes` list and printed as a dedicated
+“compliance (review required, not auto-set)” section after the export
+summary — review those before importing.
+
+Caveat: the Mouser/Farnell value strings (especially `ROHSStatus` and the
+SVHC attribute) have not all been observed in a live response yet; the
+mapping is defensive and unknown values degrade to `mention` (review),
+never to a wrong `conform`. If a provider consistently yields `mention` for
+known-compliant parts, inspect one live response and extend
+`_map_rohs_status()` / `_parse_svhc()`.
 
 ## Typical agent flow
 
@@ -146,7 +215,10 @@ auth failure, bad input).
 3. Inspect the symbols' property names and fix `field_mapping` in the
    per-project config (`build/<projekt>/kicad-config.json`, create it if the
    defaults `MPN` / `Manufacturer` / `Category` do not match).
-4. Run `export`, review the printed summary + notes, fix config issues,
+4. Run `export`, review the printed summary + notes — including the
+   `compliance (review required, not auto-set)` section when present (those
+   entries are not auto-set by the import and need a human decision) — fix
+   config issues,
    re-run until the notes are clean.
 5. Hand over to the `plm-parts-import` skill: `python3 plm_parts_import.py plan
    --source <stem>` (the export prints the exact command).
@@ -159,5 +231,8 @@ auth failure, bad input).
 - The Mouser/Farnell API responses are assumed stable as documented on
   2026-12-13; if a provider consistently returns "no hit" for known parts,
   check the response shape first.
+- Compliance classification needs `pdftotext` (Poppler) on the `PATH`;
+  without it (or for image-only PDFs) the doc fallback yields a note and the
+  row's `compliance` simply stays `null` for that regulation.
 - Images are validated by magic bytes, datasheets by the `%PDF` header —
   HTML error pages are discarded with a note, never written to disk.

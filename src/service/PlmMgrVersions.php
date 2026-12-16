@@ -110,6 +110,28 @@ class PlmMgrVersions extends PlmMgrBase {
             $v->revisionTag = $inputData['revisionTag'];
         }
 
+        // RoHS/REACH compliance (update0007.sql): validate the status
+        // enum and the comment-required rule for manual statuses.
+        $validStatuses = ['unknown', 'auto_conform', 'reviewed_conform', 'non_conform'];
+        foreach (['rohs', 'reach'] as $reg) {
+            if (isset($inputData[$reg . 'Status'])) {
+                $status = $inputData[$reg . 'Status'];
+                if (!in_array($status, $validStatuses, true)) {
+                    throw new Exception($reg . 'Status must be one of: ' . implode(', ', $validStatuses));
+                }
+                $v->{$reg . 'Status'} = $status;
+            }
+            if (isset($inputData[$reg . 'Comment'])) {
+                $comment = trim((string)$inputData[$reg . 'Comment']);
+                $v->{$reg . 'Comment'} = ($comment !== '') ? $comment : null;
+            }
+
+            if (in_array($v->{$reg . 'Status'}, ['reviewed_conform', 'non_conform'], true)
+                && ($v->{$reg . 'Comment'} === null || $v->{$reg . 'Comment'} === '')) {
+                throw new Exception($reg . 'Comment is required when ' . $reg . 'Status is "reviewed_conform" or "non_conform".');
+            }
+        }
+
         // Save the updated version
         $v->save($db);
 

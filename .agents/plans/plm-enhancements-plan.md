@@ -2960,3 +2960,236 @@ so the `:href`/`x-text` bindings are only compiled when the logo object
 exists. The section's `x-show` is unchanged. Grep-verified: every `detail.*`
 reference in the fragment is guarded (logo by `x-if`, manufacturers/documents
 by `&&`/`!` boolean conditions). Markup-only, one wrapper.
+
+## 23. Round 12 — RoHS/REACH compliance: revision status, category requirements, BOM aggregation (noted 2026-12-16, implemented 2026-12-16)
+
+Approved plan (single source of truth for decisions):
+`~/AI/plans/2026-12-16-plm-rohs-reach-compliance.md` (freigegeben 2026-12-16).
+
+### 23.1 Goal
+
+Track RoHS (2011/65/EU) and REACH (EC 1907/2006) compliance per part
+revision, derive a BOM-wide aggregate from the per-revision statuses and
+the per-category "regulation applies" flags, and let the
+`plm-kicad-export` / `plm-parts-import` skill pair feed automatic
+findings into the PLM without ever overwriting a manual review.
+
+### 23.2 Locked decisions (all confirmed 2026-12-16)
+
+- **Status enum per revision** (per regulation, two independent columns):
+  `unknown` / `auto_conform` / `reviewed_conform` / `non_conform`.
+  `reviewed_conform` and `non_conform` always require a comment (JS +
+  backend validation). `non_conform` is **never** set automatically.
+- **Category requirements:** `plm_categories.rohs_required` /
+  `reach_required` (default **1/1** for both — switch off via the Master
+  Data UI where they don't apply, e.g. MAT → REACH only).
+- **Aggregation (recursive over the BOM, Pairs-CTE with cycle guard,
+  same any-match variant filter as `countBOM`):** only nodes whose
+  category requires the regulation count; no such node → `not_applicable`;
+  one `non_conform` → `non_conform`; else one `unknown` → `unknown`;
+  else `conform`. Aggregate values: `not_applicable` / `non_conform` /
+  `unknown` / `conform`.
+- **Display:** the *calculated* aggregate is BOM-view only (not stored);
+  both the calculated and the manual status are shown (plmbom2 tree dots
+  + detail-pane section). Tab order in the Revision view:
+  **Documents / Children / Compliance / Logo**.
+- **Auto source priority:** (1) provider structured data (Mouser
+  `ROHSStatus`/`REACH-SVHC`, Farnell `rohsStatusCode` + SVHC attribute),
+  (2) document text parsing (skill only, `pdftotext`), (3) manual.
+  The import **never** overwrites `reviewed_conform` / `non_conform` (and
+  re-imports never touch an existing `auto_conform` either).
+- **No new sub-service, no new API route, no CSRF change** — everything
+  goes through the existing `PUT content/versions/<id>` (ContentApi).
+- PHP parses no PDFs in v1 (document text analysis lives in the export
+  skill only, which runs on the same machine with `pdftotext`).
+
+### 23.3 WP1 — Schema + backend (plugin repo)
+
+- `db/update0007.sql` (**new file**, `db/latest.version` → 7):
+  `plm_part_revision`: `rohs_status` / `reach_status` (TEXT NOT NULL
+  DEFAULT 'unknown'), `rohs_comment` / `reach_comment` (TEXT NULL);
+  `plm_categories`: `rohs_required` / `reach_required` (INTEGER NOT NULL
+  DEFAULT 1). Existing rows take the column defaults via SQLite
+  `ALTER TABLE … ADD COLUMN`.
+- `src/persist/Revision.php`, `src/persist/Category.php`: new properties +
+  load/save (mirror of the existing column pattern).
+- `src/service/WebObjectsFactory::buildRevisionData()`: the four revision
+  fields are part of the `content/versions` payload (BOM aggregates are
+  attached separately by `PlmMgrBOM`, never here).
+- `src/service/PlmMgrVersions::update()` (~L113–133): enum validation
+  (`unknown`/`auto_conform`/`reviewed_conform`/`non_conform`), comment
+  trim (empty → NULL), and the comment-required rule for
+  `reviewed_conform`/`non_conform`. Partial PUTs (compliance fields only)
+  work: `ContentApi::handleUpdate` sets `inputData['id']` from the URL
+  path; `$attrNames` is null for `content/versions/<id>`.
+- `src/service/PlmMgrCategories.php`: the two requirement flags in the
+  category CRUD (`rohsRequired`/`reachRequired`, 1/0).
+- `src/persist/PartItemRef::compliancePairs()` (new, ~L405): recursive
+  Pairs-CTE over the BOM from the root revision (cycle guard, any-match
+  variant filter mirroring `countBOM`/`buildBOMNodeData`), one
+  `MAX(CASE …)` per regulation counting required nodes by status;
+  `combineCompliance()` maps the counts to the aggregate value.
+- `src/service/PlmMgrBOM.php`: `countBOM()` now answers
+  `{"count": N, "rohsAgg": …, "reachAgg": …}`; `getChildren()` attaches
+  `rohsAgg`/`reachAgg` to every child node (one query per fetch).
+
+### 23.4 WP2 — Revision "Compliance" tab
+
+- `res/html/revision.html`: new **Compliance** tab (Documents / Children /
+  **Compliance** / Logo). Per regulation: requirement indicator (from the
+  cached category payload), status dropdown (Auto / Reviewed per
+  regulation → the four enum values), comment field, "calculated"
+  read-only aggregate for the part's BOM context.
+- `res/js/plm/Revision.js`: state `compliance` + helpers
+  `regRequired(reg)`, `commentRequired(reg)`, `saveCompliance()` →
+  `PUT content/versions/<id>` with `rohsStatus/rohsComment/
+  reachStatus/reachComment` only (JS mirrors the backend's comment rule).
+
+### 23.5 WP3 — plmbom2: tree dots + detail-pane section
+
+- `res/js/plm/BomNode.js`: `complianceDots()` — per node the manual
+  status (from the node payload) + the calculated aggregate
+  (`rohsAgg`/`reachAgg`), each as a dot with tooltip.
+- `res/js/plm/BomControl.js`: toolbar-level `rootCompliance` (from the
+  `countBOM` response; the root part itself is not a BOM node, so its
+  aggregate comes from the count call), `complianceRequired/Manual/Agg/
+  StatusLabel/BadgeClass/Deviation()` for the detail pane; deviation
+  colors: orange warn vs. red bad (e.g. calculated non-conform while the
+  manual status says conform); a deep link into the Revision compliance
+  tab (`?view=revision&revisionId=…&tab=compliance`).
+- `res/html/bommain.html`: **Compliance** section in the detail pane
+  (manual + calculated status per regulation, badges).
+- `res/html/bomnode.html`: `.node-compliance` span with the per-node dots
+  (after the type glyph column, markup-only — the Round 10 in-place child
+  reuse is unaffected).
+
+### 23.6 WP4 — Master Data: category requirement flags
+
+- `res/js/plm/Masterdata.js`: two checkbox fields on the Categories tab
+  (`rohsRequired`/`reachRequired`, default both on) — the only place to
+  switch a regulation off per category.
+
+### 23.7 WP5 — plm-kicad-export: RoHS/REACH findings (skill)
+
+`.agents/skills/plm-kicad-export/plm_kicad_export.py`:
+
+- **Provider structured data (primary):** `_search_mouser` reads
+  `ROHSStatus` / `REACH-SVHC` / `ProductCompliance`; `_search_farnell`
+  reads `rohsStatusCode` + the SVHC attribute (e.g. "No SVHC (21-Jan-2025)"
+  → date parsed); `_scrape` (Reichelt/Völkner) best-effort, low
+  confidence. Provider hits override scrapes (Mouser before Farnell).
+- **Document text parsing (fallback):** `classify_text_compliance()` /
+  `classify_compliance()` (via `pdftotext`) over the downloaded datasheet
+  — positive RoHS/REACH signal patterns (`ROHS_POSITIVE`/`REACH_POSITIVE`,
+  may span line breaks: `[\s\S]{0,120}?`), negation detection via
+  `_negated()` ⇒ an explicit negative statement yields `non_conform`
+  (review note only — never auto). `--no-fetch` ⇒ no compliance data at
+  all (both null).
+- **Contract:** per row `compliance: {"rohs": {"signal":
+  "conform|non_conform|mention", "source", "value", "date"} or null,
+  "reach": …}` + a top-level `compliance_notes` array.
+- **Regex decisions (2026-12-16, after real-PDF tests):** the `0.1 %` bar
+  was removed from `REACH_MENTION` (false positives on resistor E-series
+  values); SVHC phrasing stays covered via `svhc`/`candidate list`.
+  Asymmetry accepted: a missed negation only produces a review note; a
+  false-positive auto-set is what the heuristics must avoid.
+- **Verified end-to-end with real PDFs:** 08051A220JAT2A → rohs
+  `non_conform` (negated statement), C0805C104K5RAC7210 → both conform,
+  1N4148W-TP → rohs conform.
+- Mouser/Farnell `ROHSStatus`/`REACH-SVHC` *string values* are still
+  unverified — parsed defensively; the value mapping must be documented
+  on the first live fetch.
+- `SKILL.md` / `README.md` updated (new "RoHS/REACH compliance" section,
+  `pdftotext` requirement, `--no-fetch` semantics).
+
+### 23.8 WP6 — plm-parts-import: auto-conform push (skill)
+
+`.agents/skills/plm-parts-import/plm_parts_import.py`:
+
+- `read_export()` passes the per-row `compliance` object through.
+- `plan_compliance()` (new): only an explicit `conform` signal becomes a
+  plan target `{"target": "auto_conform", "comment": "Auto: <source>[,
+  <date>]: <value>"}`; `non_conform`/`mention` become review notes only.
+  The plan row carries a `compliance` block; `print_plan` shows a
+  `compliance:rohs[+reach]` marker; `dry_run_plan` prints
+  `would set compliance (…) → auto_conform …`.
+- `apply_plan()`: after the docs/logo step, a single
+  `PUT content/versions/<revId>` with **only** the compliance fields —
+  per regulation, only when the live stored status is still `unknown`
+  (read from the `content/versions?partId=` payload fetched for the
+  revision). Anything else (`reviewed_conform`, `non_conform`, an
+  existing `auto_conform`) is skipped and reported per row:
+  `compliance: übersprungen (… — manueller Status vorhanden)`. The result
+  JSON rows carry `compliance` / `compliance_skipped`.
+- Unit + stub-apply tests green (unknown → PUT issued with exactly the
+  compliance payload; reviewed/auto → no PUT, skip reported).
+- `SKILL.md` / `README.md` updated (new "RoHS/REACH compliance" section,
+  apply/dry-run behavior, rules).
+
+### 23.9 CSS + verification status
+
+- SCSS in the **wiki repo**: `scss/userall/07-plugin-plm.scss` (tab badges,
+  compliance dots in the tree, `.node-compliance`, detail-pane section,
+  category checkboxes context) — `conf/userall.css` rebuilt once with
+  `scss-compile.py` (+145 lines). Generated files, not hand-edited.
+- Verified: `py_compile` (both skills), `node --check` (all JS), PHP
+  syntax (all touched classes), stub/unit tests for the skill logic,
+  real-PDF roundtrip (WP5), backend contract read-through
+  (`ContentApi::handleUpdate` partial PUT, `PlmMgrVersions::update`
+  validation, `WebObjectsFactory` payload).
+- **Not verified:** the live UI (wiki not reachable from this machine) —
+  tab rendering, dots, badges and the BOM footer need a visual check on
+  the running system. The DB migration (`update0007.sql`) runs on the
+  next request (version-gated, additive only).
+
+### 23.10 Open notes
+
+- Document the Mouser/Farnell structured-value mapping on the first live
+  fetch (defensive parsing in place, values unverified).
+- `pdftotext` layout quirks: table-based compliance statements may parse
+  oddly — the heuristics are intentionally conservative (mention → review
+  note, never auto).
+- The revision "calculated" aggregate in the Compliance tab is
+  context-dependent (a part can sit in several BOMs); the BOM view
+  remains the source for the per-BOM aggregate.
+
+## 24. Round 12a — Bug: Alpine null-deref on BOM node click when part has manufacturers (noted + fixed 2026-12-16)
+
+### 24.1 Symptom
+
+Clicking a part with ≥1 manufacturer in plmbom2 (e.g. "Filament PETG
+Black") throws, uncaught, asynchronously (nextTick):
+
+```
+Uncaught TypeError: Cannot read properties of undefined (reading 'children')
+    at alpine.min.js:5:46261 …
+```
+
+Parts **without** manufacturers never trigger it (the broken directive
+lives behind `x-if="detail.manufacturers && …length > 0"`).
+
+### 24.2 Root cause (verified)
+
+`bommain.html` (Manufacturers section, introduced in Round 6 Task 1,
+commit `08d3338`) used **`x-for` on a `<div>`**:
+
+```html
+<template x-if="detail.manufacturers && detail.manufacturers.length > 0">
+    <div x-for="m in detail.manufacturers" :key="m.id"> …
+```
+
+Alpine's `x-for` requires a **`<template>`** element — the implementation
+reads `element.content` (`e.content.children.length > 1` in
+`alpine.min.js` offset ~46261). On a `<div>` `.content` is `undefined` →
+the TypeError. The effect runs at structural priority inside
+`nextTick`, hence the Alpine-only stack trace. Latent since Round 6;
+first hit now because a manufacturer-carrying part was clicked.
+
+### 24.3 Fix (markup only, `res/html/bommain.html`)
+
+`<div x-for>` → `<template x-for>`; the two content blocks (manufacturer
+`<table>` + `.supplier-block`) wrapped in **one** classless root
+`<div>` — an x-for template must have exactly **one** root element
+(Alpine imports only the first and warns). Inner content re-indented
++4. Tag balance of the whole fragment verified with an HTML parser
+(no mismatches, no unclosed tags). No JS/SCSS change, no CSS rebuild.

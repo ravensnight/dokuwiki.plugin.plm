@@ -18,6 +18,15 @@ mapping: `csv_row, references, value, description, mpn, ipn, manufacturer,
 quantity, dnp, category, extra` plus `datasheet`/`image` as relative file
 paths and `datasheet_url`/`image_url` as provenance (import-ignored).
 
+Each row additionally carries a `compliance` object with the RoHS/REACH
+findings per regulation — provider structured fields first (Mouser
+ROHSStatus/REACH-SVHC, Farnell rohsStatusCode/SVHC attribute), then the
+downloaded datasheet PDF classified via pdftotext, then scraped product
+pages (low confidence) — plus a top-level `compliance_notes` list of
+everything found but NOT auto-settable (non-conform, bare mentions,
+pdftotext failures) for manual review. Only signal "conform" is auto-set
+by the import, and only when the PLM revision status is still "unknown".
+
 Step 2 (the plm-parts-import skill) reads the export JSON and imports everything into
 the PLM exclusively through the REST API.
 
@@ -35,6 +44,8 @@ import getpass
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 import urllib.error
@@ -636,7 +647,196 @@ def aggregate(instances, field_mapping):
 
 
 # ----------------------------------------------------------------------------
-# Provider fetcher (datasheet + image per row, best effort)
+# RoHS/REACH compliance classification
+#
+# Signals: "conform" (explicit positive statement — the import may auto-set
+# the PLM status to auto_conform), "mention" (keyword found but no explicit
+# statement — review note only), "non_conform" (provider says not compliant —
+# review note only). Provider structured fields are the primary source; the
+# downloaded datasheet PDF (via pdftotext) is the secondary fallback; scraped
+# product pages are low-confidence and never yield "conform".
+# ----------------------------------------------------------------------------
+
+# Date formats seen in provider attributes and datasheets.
+_DATE_FORMATS = ("%d-%b-%Y", "%d-%B-%Y", "%d/%m/%Y", "%d.%m.%Y",
+                 "%Y-%m-%d", "%m/%d/%Y")
+
+
+_MONTHS = {m.lower(): i + 1 for i, m in enumerate(
+    ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"])}
+
+
+def parse_date(s):
+    """→ ISO date (YYYY-MM-DD) or None. Accepts '21-Jan-2025', '21/01/2025', …
+    — either as the whole string or embedded in a longer value
+    (e.g. "No SVHC (21-Jan-2025)")."""
+    s = (s or "").strip()
+    if not s:
+        return None
+    for fmt in _DATE_FORMATS:
+        try:
+            return datetime.strptime(s, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+    # d-mmm-yyyy  (21-Jan-2025, "21 Jan 2025")
+    m = re.search(r"(\d{1,2})[- ]([A-Za-z]{3,9})[- ](\d{2,4})", s)
+    if m:
+        mo = _MONTHS.get(m.group(2)[:3].lower())
+        d, y = int(m.group(1)), int(m.group(3))
+        if mo:
+            if y < 100:
+                y += 2000
+            try:
+                return datetime(y, mo, d).strftime("%Y-%m-%d")
+            except ValueError:
+                pass
+    # numeric d/m/y, d.m.y, d-m-y
+    m = re.search(r"(\d{1,2})[-./](\d{1,2})[-./](\d{2,4})", s)
+    if m:
+        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if y < 100:
+            y += 2000
+        try:
+            return datetime(y, mo, d).strftime("%Y-%m-%d")
+        except ValueError:
+            return None
+    return None
+
+
+def _excerpt(text, pos, limit=200):
+    """Collapsed sentence containing the hit at `pos`, truncated to `limit`."""
+    start = max(text.rfind(". ", 0, pos), text.rfind("! ", 0, pos),
+                text.rfind("? ", 0, pos), text.rfind("\n", 0, pos), -1) + 1
+    end_m = re.search(r"[.!?]\s", text[pos:])
+    end = pos + end_m.end() if end_m else min(len(text), pos + limit)
+    return collapse(text[start:end]).strip()[:limit]
+
+
+def _find_date(text, start, end=None):
+    """Date in the ~100/200-char window around a keyword hit, or None."""
+    end = end if end is not None else start
+    window = text[max(0, start - 100): min(len(text), end + 200)]
+    return parse_date(window)
+
+
+# Explicitly positive phrasing → "conform". A RoHS/REACH keyword on its own
+# is only a "mention" (many datasheets quote the directives without a
+# statement about this part).
+ROHS_POSITIVE = re.compile(
+    r"\brohs\b[\s\S]{0,120}?"
+    r"(?:compliant|complies|comply|conform|conformity|"
+    r"statement of conformity|declaration of conformity)|"
+    r"(?:compliant|conformity|conform)\s+(?:with\s+)?[\s\S]{0,80}?\brohs\b",
+    re.I)
+ROHS_MENTION = re.compile(r"\brohs\b|2011/65/|2015/863|\bexempt(?:ion|ed)?\b", re.I)
+REACH_POSITIVE = re.compile(
+    r"\bno\s+svhc\b|\bdoes\s+not\s+contain(?:\s+any)?\s+svhc|"
+    r"\breach\b[\s\S]{0,120}?(?:compliant|complies|conform|conformity)|"
+    r"(?:compliant|conformity|conform)\s+(?:with\s+)?[\s\S]{0,80}?\breach\b",
+    re.I)
+# Note: bare "0.1%" is NOT a mention keyword — passive datasheets quote
+# tolerance specs like "±0.1%" all the time. The SVHC threshold phrasing is
+# already covered by "svhc" / "candidate list".
+REACH_MENTION = re.compile(r"\breach\b|1907/2006|\bsvhc\b|candidate list", re.I)
+
+
+def _negated(text, m):
+    """True if the matched statement is negated — "NOT RoHS compliant"
+    (negation before the keyword) or "RoHS non-compliant" (negation between
+    keyword and qualifier)."""
+    prefix = text[max(0, m.start() - 15):m.start()]
+    if re.search(r"\b(?:not|no|non)\s*$", prefix, re.I):
+        return True
+    return bool(re.search(r"\b(?:not|no|non-?)\b[\s\S]{0,20}?"
+                          r"(?:compliant|conform|comply)", text[m.start():m.end()], re.I))
+
+
+def classify_text_compliance(text):
+    """Keyword classification of plain text (datasheet / provider text pool).
+
+    → {"rohs": {"signal", "value", "date"}|None, "reach": …}. Only explicit
+    positive phrasing yields "conform"; a bare mention yields "mention"."""
+    out = {"rohs": None, "reach": None}
+    for reg, positive, mention in (
+        ("rohs", ROHS_POSITIVE, ROHS_MENTION),
+        ("reach", REACH_POSITIVE, REACH_MENTION),
+    ):
+        m = positive.search(text)
+        if m:
+            signal = "non_conform" if _negated(text, m) else "conform"
+            out[reg] = {"signal": signal,
+                        "value": _excerpt(text, m.start()),
+                        "date": _find_date(text, m.start(), m.end())}
+            continue
+        m = mention.search(text)
+        if m:
+            out[reg] = {"signal": "mention",
+                        "value": _excerpt(text, m.start()),
+                        "date": _find_date(text, m.start(), m.end())}
+    return out
+
+
+def classify_compliance(pdf_path):
+    """Run pdftotext on a datasheet PDF and classify RoHS/REACH keywords.
+
+    → ({"rohs": entry|None, "reach": entry|None}, [error notes]). The `source`
+    field is added by the caller ("doc:<file name>"). pdftotext failures are
+    not fatal — they are returned as notes, not raised."""
+    try:
+        exe = shutil.which("pdftotext") or "/usr/bin/pdftotext"
+        proc = subprocess.run([exe, "-q", pdf_path, "-"],
+                              capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"rohs": None, "reach": None}, \
+            [f"pdftotext failed: {type(e).__name__}: {e}"]
+    if proc.returncode != 0:
+        err = (proc.stderr or b"").decode("utf-8", "replace").strip()
+        return {"rohs": None, "reach": None}, \
+            [f"pdftotext failed (exit {proc.returncode}): {err[:200]}"]
+    text = proc.stdout.decode("utf-8", "replace")
+    if not text.strip():
+        return {"rohs": None, "reach": None}, \
+            ["pdftotext: no text extracted (image-only PDF?)"]
+    return classify_text_compliance(text), []
+
+
+def _map_rohs_status(value):
+    """Provider RoHS status string → "conform"|"non_conform"|"mention"|None.
+    The exact value strings vary per provider and have not all been observed
+    yet — mapping is defensive, unknown values are "mention" (review)."""
+    v = (value or "").strip().casefold()
+    if not v:
+        return None
+    if v in ("yes", "y", "compliant", "conform", "conformant",
+             "rohs compliant", "pass"):
+        return "conform"
+    if v in ("no", "n", "non-compliant", "noncompliant", "not compliant",
+             "not rohs compliant", "fail"):
+        return "non_conform"
+    if v in ("na", "n/a", "n.a.", "not applicable", "unknown"):
+        return None
+    return "mention"
+
+
+def _parse_svhc(value):
+    """SVHC field (Mouser 'REACH-SVHC', Farnell 'SVHC' attribute) →
+    (signal, date). Absent (None) → (None, None) = no information.
+    Empty string → ("conform", None). 'No SVHC (<datum>)' → ("conform", date).
+    A non-empty SVHC list → ("mention", date) — review, never auto-set."""
+    if value is None:
+        return None, None
+    v = str(value).strip()
+    if not v:
+        return "conform", None
+    date = parse_date(v)
+    if re.match(r"^no\s*svhc\b", v, re.I):
+        return "conform", date
+    return "mention", date
+
+
+# ----------------------------------------------------------------------------
+# Provider fetcher (datasheet + image + compliance per row, best effort)
 # ----------------------------------------------------------------------------
 
 class Fetcher:
@@ -648,6 +848,7 @@ class Fetcher:
         self.delay = float(prov.get("delay", 1.0))
         self.outdir = outdir
         self.notes = []
+        self.compliance_notes = []
         self._reqs = 0
 
     # -- plumbing ----------------------------------------------------------
@@ -678,9 +879,34 @@ class Fetcher:
             return None
         return val
 
+    def _merge_compliance(self, prov, comp, prov_comp):
+        """Merge a provider's findings into `comp` — first hit per
+        regulation wins, so the configured provider order decides precedence
+        (default: mouser > farnell > scrape)."""
+        for reg in ("rohs", "reach"):
+            entry = (prov_comp or {}).get(reg)
+            if entry is None or comp[reg] is not None:
+                continue
+            entry = dict(entry)
+            entry["source"] = prov
+            comp[reg] = entry
+
+    def _compliance_notes_for(self, label, comp):
+        """Note everything found but NOT auto-settable (review required)."""
+        for reg in ("rohs", "reach"):
+            entry = comp[reg]
+            if not entry or entry["signal"] == "conform":
+                continue
+            kind = "NON-CONFORM" if entry["signal"] == "non_conform" else "mention"
+            self.compliance_notes.append(
+                f"{label}: {reg.upper()} {kind} per {entry['source']} "
+                f"({collapse(entry['value'])[:160]}) — review required")
+
     def fetch_row(self, row):
-        """→ (datasheet_entry|None, image_entry|None); never raises for provider
-        failures — those are recorded in self.notes.
+        """→ (datasheet_entry|None, image_entry|None, compliance_dict); never
+        raises for provider failures — those are recorded in self.notes.
+        `compliance` is {"rohs": entry|None, "reach": entry|None} with
+        entries {"signal", "source", "value", "date"}.
 
         The row's own `Datasheet` symbol property (in `extra`) is tried first
         — it is the part designer's explicit choice. On failure (dead URL,
@@ -690,10 +916,15 @@ class Fetcher:
         datasheet and an image are found (or the provider list is exhausted).
         This keeps the datasheet fallback working when an earlier provider
         yields only an image (e.g. Mouser serves a WebP thumbnail but its
-        specsheets URL is stale → Farnell still provides the PDF)."""
+        specsheets URL is stale → Farnell still provides the PDF).
+
+        Compliance: provider structured fields first (precedence = provider
+        order), then — for regulations no provider resolved — the downloaded
+        datasheet PDF is classified via pdftotext (source "doc:<name>")."""
         label = self._row_label(row)
         entry_ds = None
         entry_img = None
+        comp = {"rohs": None, "reach": None}
         ds_url = self.direct_datasheet_url(row)
         if ds_url:
             entry_ds = self._download(row, "datasheets", ds_url, "pdf")
@@ -703,13 +934,14 @@ class Fetcher:
                 self.notes.append(f"{label}: provider {prov!r} not implemented — skipped")
                 continue
             try:
-                ds_url, img_url = method(row)
+                ds_url, img_url, prov_comp = method(row)
             except SkipProvider as e:
                 self.notes.append(f"{label}: {prov}: {e}")
                 continue
             except Exception as e:
                 self.notes.append(f"{label}: {prov}: {type(e).__name__}: {e} — skipped")
                 continue
+            self._merge_compliance(prov, comp, prov_comp)
             # Providers may return a list of candidate datasheet URLs (same
             # MPN listed under several SKUs, different URLs, some dead); try
             # them in order until one delivers.
@@ -731,7 +963,22 @@ class Fetcher:
                     self.notes.append(f"{label}: {prov}: image download failed")
             if entry_ds is not None and entry_img is not None:
                 break
-        return entry_ds, entry_img
+        # Secondary source: classify the downloaded datasheet PDF for the
+        # regulations no provider resolved (both resolved → skip pdftotext,
+        # the doc result could not change anything).
+        if entry_ds is not None and (comp["rohs"] is None or comp["reach"] is None):
+            pdf = os.path.join(self.outdir, entry_ds["file"])
+            doc_comp, doc_notes = classify_compliance(pdf)
+            for note in doc_notes:
+                self.compliance_notes.append(f"{label}: {note}")
+            src = "doc:" + os.path.basename(pdf)
+            for reg in ("rohs", "reach"):
+                if comp[reg] is None and doc_comp.get(reg) is not None:
+                    entry = dict(doc_comp[reg])
+                    entry["source"] = src
+                    comp[reg] = entry
+        self._compliance_notes_for(label, comp)
+        return entry_ds, entry_img, comp
 
     @staticmethod
     def _host_headers(url, kind):
@@ -847,7 +1094,35 @@ class Fetcher:
         p = parts[0]
         ds = p.get("DataSheetUrl") or None
         img = normalize_url(p.get("ImagePath") or "", "https://www.mouser.com")
-        return ds, img
+
+        # Compliance (structured, primary source). Key presence matters:
+        # "REACH-SVHC" present-but-empty means "no SVHC found" → conform;
+        # an absent key is no information.
+        comp = {"rohs": None, "reach": None}
+        today = datetime.now().strftime("%Y-%m-%d")
+        if "ROHSStatus" in p:
+            signal = _map_rohs_status(p.get("ROHSStatus"))
+            if signal:
+                comp["rohs"] = {"signal": signal,
+                                "value": str(p.get("ROHSStatus") or "").strip(),
+                                "date": today}
+        if "REACH-SVHC" in p:
+            signal, date = _parse_svhc(p.get("REACH-SVHC"))
+            if signal:
+                comp["reach"] = {"signal": signal,
+                                 "value": (p.get("REACH-SVHC") or "").strip()
+                                 or None,
+                                 "date": date}
+        # Free-text fields as a keyword pool (low confidence — only fills a
+        # regulation the structured fields left unresolved).
+        pool = " ".join(str(p.get(k) or "") for k in
+                        ("ProductCompliance", "RestrictionMessage"))
+        if pool.strip():
+            text_comp = classify_text_compliance(pool)
+            for reg in ("rohs", "reach"):
+                if comp[reg] is None and text_comp[reg] is not None:
+                    comp[reg] = text_comp[reg]
+        return ds, img, comp
 
     @staticmethod
     def _farnell_asset_url(u):
@@ -923,7 +1198,53 @@ class Fetcher:
                       if str(image.get("vrntPath") or "").startswith("nio/")
                       else "en_GB")
             img = f"https://de.farnell.com/productimages/standard/{locale}/{base_name}"
-        return ds_urls, img
+
+        # Compliance (structured, primary source).
+        comp = {"rohs": None, "reach": None}
+        today = datetime.now().strftime("%Y-%m-%d")
+        rohs_code = p.get("rohsStatusCode")
+        if rohs_code:
+            signal = _map_rohs_status(rohs_code)
+            if signal:
+                comp["rohs"] = {"signal": signal,
+                                "value": str(rohs_code).strip(),
+                                "date": today}
+        elif p.get("rohsPhthalatesCompliant") in ("Yes", "yes", "Y", True):
+            # No overall RoHS code, but the phthalates flag is positive.
+            comp["rohs"] = {"signal": "conform",
+                            "value": "rohsPhthalatesCompliant=Yes",
+                            "date": today}
+        svhc = self._farnell_attribute(p, "svhc")
+        if svhc is not None:
+            signal, date = _parse_svhc(svhc)
+            if signal:
+                comp["reach"] = {"signal": signal, "value": svhc or None,
+                                 "date": date}
+        return ds_urls, img, comp
+
+    @staticmethod
+    def _farnell_attribute(p, name):
+        """Best-effort read of a product attribute by name. The attribute
+        container shape has not been observed in a live response yet, so try
+        the plausible shapes: dict {name: value|{value}} and the common list
+        forms. → value (str) or None if the attribute is absent."""
+        attrs = p.get("attributes")
+        if isinstance(attrs, dict):
+            for k, v in attrs.items():
+                if str(k).casefold() == name:
+                    if isinstance(v, dict):
+                        return str(v.get("value") or "")
+                    return str(v or "")
+        for key in ("attributes", "attributeList", "attribute"):
+            sub = p.get(key)
+            if isinstance(sub, list):
+                for a in sub:
+                    if isinstance(a, dict) and \
+                            str(a.get("name") or a.get("attributeName") or "")\
+                            .casefold() == name:
+                        return str(a.get("value")
+                                   or a.get("attributeValue") or "")
+        return None
 
     def _search_reichelt(self, row):
         return self._scrape("reichelt", row)
@@ -951,7 +1272,19 @@ class Fetcher:
         img = urllib.parse.urljoin(url, img_m.group(1)) if img_m else None
         if not ds and not img:
             raise SkipProvider("no product data on page (JS-rendered shell?)")
-        return ds, img
+        # Best-effort compliance scan of the page text (low confidence:
+        # nav/footer mentions are noise, so the signal is capped at
+        # "mention" — never auto-settable).
+        comp = {"rohs": None, "reach": None}
+        text = re.sub(r"<(script|style)[\s\S]*?</\1>", " ", html_text, flags=re.I)
+        text = re.sub(r"<[^>]+>", " ", text)
+        for reg, mention in (("rohs", ROHS_MENTION), ("reach", REACH_MENTION)):
+            m = mention.search(text)
+            if m:
+                comp[reg] = {"signal": "mention",
+                             "value": _excerpt(text, m.start()),
+                             "date": None}
+        return ds, img, comp
 
 
 # ----------------------------------------------------------------------------
@@ -1202,9 +1535,16 @@ def cmd_export(args):
             "datasheet_url": None,
             "image": None,
             "image_url": None,
+            # RoHS/REACH compliance per regulation:
+            # {"signal": "conform"|"non_conform"|"mention", "source", "value",
+            #  "date"} or null. Only "conform" is auto-settable by the
+            # import (and only when the PLM status is still unknown).
+            # --no-fetch leaves both null.
+            "compliance": {"rohs": None, "reach": None},
         }
         if fetcher is not None:
-            ds, img = fetcher.fetch_row(r)
+            ds, img, comp = fetcher.fetch_row(r)
+            er["compliance"] = comp
             if ds is not None:
                 er["datasheet"] = ds["file"]
                 er["datasheet_url"] = ds["url"]
@@ -1221,6 +1561,10 @@ def cmd_export(args):
         "source": [os.path.relpath(f, project) for f in args.files],
         "generated": iso_now(),
         "rows": export_rows,
+        # Everything found but NOT auto-settable (non-conform, mentions,
+        # pdftotext failures) — the review list for the user.
+        "compliance_notes": fetcher.compliance_notes if fetcher is not None
+        else [],
     }
     export_path = os.path.join(outdir, f"{stem}-export.json")
     with open(export_path, "w", encoding="utf-8") as f:
@@ -1232,8 +1576,12 @@ def cmd_export(args):
     print(f"  rows:     {len(exported)} exported"
           + (f", {len(skipped)} skipped (DNP)" if skipped else ""))
     if not args.no_fetch:
+        n_comp = sum(1 for er in export_rows
+                     if er["compliance"]["rohs"] or er["compliance"]["reach"])
         print(f"  fetch:    {n_ds} datasheets, {n_img} images, "
-              f"{len(fetcher.notes)} note(s)")
+              f"{len(fetcher.notes)} note(s), {n_comp} part(s) with "
+              f"compliance data, {len(fetcher.compliance_notes)} "
+              f"compliance note(s)")
     print(f"  export:   {export_path}")
     fetch_notes = set(fetcher.notes) if fetcher is not None else set()
     general = [w for w in warnings if w not in fetch_notes]
@@ -1241,6 +1589,10 @@ def cmd_export(args):
         print("  notes:")
         for w in general:
             print(f"    - {w}")
+    if fetcher is not None and fetcher.compliance_notes:
+        print("  compliance (review required, not auto-set):")
+        for n in fetcher.compliance_notes:
+            print(f"    - {n}")
 
     by_part, _ = group_fetch_notes(export_rows, fetcher.notes) \
         if fetcher is not None else ({}, [])
@@ -1273,8 +1625,10 @@ def main(argv=None):
             "or more KiCad schematics into a single export file\n"
             "  <plugin>/build/plm-kicad-export/<stem>-export.json\n"
             "containing the full BOM rows plus the per-row datasheet/image "
-            "references (shared, MPN-named asset files in the same directory). "
-            "See SKILL.md for the full documentation."),
+            "references (shared, MPN-named asset files in the same directory) "
+            "and the per-row RoHS/REACH compliance findings (provider data + "
+            "datasheet PDF via pdftotext). See SKILL.md for the full "
+            "documentation."),
         epilog=(
             "examples:\n"
             "  python3 plm_kicad_export.py init                        one-time "
@@ -1313,7 +1667,8 @@ def main(argv=None):
                        help="per-project KiCad config override (default <plugin>/build/"
                             "<projekt>/kicad-config.json, optional)")
     p_exp.add_argument("--no-fetch", action="store_true",
-                       help="skip the provider fetcher (no datasheets/images)")
+                       help="skip the provider fetcher (no datasheets/images, "
+                            "no compliance findings)")
 
     args = ap.parse_args(argv)
     try:

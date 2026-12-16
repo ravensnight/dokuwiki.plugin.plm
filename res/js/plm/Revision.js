@@ -33,6 +33,16 @@ class Revision  {
         this.logoFile = null;      // File chosen via the file picker
         this.logoUploading = false;
         this.logoError = null;
+
+        // RoHS/REACH compliance state (manual status per revision,
+        // update0007.sql). Synced from the revision payload in setup().
+        this.compliance = {
+            rohs: { status: 'unknown', comment: '' },
+            reach: { status: 'unknown', comment: '' }
+        };
+        this.complianceSaving = false;
+        this.complianceError = null;
+        this.complianceSaved = false;
     }
 
     /** Whether the current user has the 'plm_write' permission */
@@ -45,7 +55,7 @@ class Revision  {
         // Initial tab from the URL (e.g. the BOM pane's "Manage documents"
         // link opens the editor directly on the Documents tab). Only known
         // tab values are honored; anything else keeps the default.
-        if (this.context && ['documents', 'logo', 'structure'].includes(this.context['tab'])) {
+        if (this.context && ['documents', 'logo', 'structure', 'compliance'].includes(this.context['tab'])) {
             this.tab = this.context['tab'];
         }
 
@@ -74,6 +84,9 @@ class Revision  {
         } else {
             this.revision = null;
         }
+
+        // Sync the compliance tab's local state from the stored status.
+        this.syncCompliance();
 
         if (this.revision) {            
 
@@ -595,6 +608,117 @@ class Revision  {
     getDocumentUrl(doc) {
         if ((this.revision == null) || (doc == null)) return '#';
         return new Api('documents').downloadUrl(this.revision.id, doc.id);
+    }
+
+    // ------------------------------------------------------------------
+    // RoHS / REACH compliance (manual status per revision)
+    // ------------------------------------------------------------------
+
+    /** Status enum + display labels (backend-validated in PlmMgrVersions). */
+    get complianceStatusOptions() {
+        return [
+            { value: 'unknown',          label: 'Unknown' },
+            { value: 'auto_conform',     label: 'Auto - conform' },
+            { value: 'reviewed_conform', label: 'Reviewed - conform' },
+            { value: 'non_conform',      label: 'Non-conform' }
+        ];
+    }
+
+    /** Display name for a regulation key ('rohs' | 'reach'). */
+    regLabel(reg) {
+        return reg === 'rohs' ? 'RoHS' : 'REACH';
+    }
+
+    /**
+     * Whether the part's category requires the regulation. Drives the N/A
+     * badge only — the status stays editable either way (a part may
+     * document compliance even though the category is not counted in the
+     * BOM aggregation). Unknown/missing category defaults to "required".
+     */
+    regRequired(reg) {
+        if ((this.revision == null) || (this.categories == null)) return true;
+        const found = this.categories.find(entry => entry.id == this.revision.part_categoryId);
+        if (found == null) return true;
+        const flag = (reg === 'rohs') ? found.rohsRequired : found.reachRequired;
+        return (flag === undefined) ? true : (flag == 1);
+    }
+
+    /**
+     * Comment is mandatory for the manual statuses 'reviewed_conform' and
+     * 'non_conform' (enforced client-side here and on the backend in
+     * PlmMgrVersions::update()).
+     */
+    commentRequired(reg) {
+        const s = this.compliance[reg].status;
+        return (s === 'reviewed_conform') || (s === 'non_conform');
+    }
+
+    /** Comment placeholder with the agreed comment convention. */
+    regCommentPlaceholder(reg) {
+        return (reg === 'rohs')
+            ? 'e.g. "Auto: Mouser, 2026-01-01: RoHS conform" or "Reviewed 2026-12-16 (user): no lead found"'
+            : 'e.g. "Auto: Farnell, 2026-01-01: SVHC list 2025-12-31, no candidate found" or "Reviewed 2026-12-16 (user): Art. 33 statement"';
+    }
+
+    /** Copy the stored (server-side) status into the local form state. */
+    syncCompliance() {
+        if (this.revision == null) return;
+        this.compliance.rohs.status  = this.revision.rohsStatus  || 'unknown';
+        this.compliance.reach.status = this.revision.reachStatus || 'unknown';
+        this.compliance.rohs.comment  = this.revision.rohsComment  || '';
+        this.compliance.reach.comment = this.revision.reachComment || '';
+    }
+
+    /**
+     * Save the manual RoHS/REACH status of this revision via
+     * PUT content/versions/<id>. The calculated (subtree) status is never
+     * stored — it is derived per variant in the BOM view.
+     */
+    async saveCompliance() {
+        // Saving the compliance status is a write operation.
+        if (!this.canWrite) return;
+
+        if ((this.revision == null) || this.complianceSaving) return;
+
+        // Client-side validation of the comment-required rule (the backend
+        // enforces the same rule and will reject otherwise).
+        for (const reg of ['rohs', 'reach']) {
+            if (this.commentRequired(reg) && ((this.compliance[reg].comment) || '').trim() === '') {
+                this.complianceError =
+                    `${this.regLabel(reg)}: a comment is required when the status is ` +
+                    `"Reviewed - conform" or "Non-conform".`;
+                this.complianceSaved = false;
+                return;
+            }
+        }
+
+        this.complianceSaving = true;
+        this.complianceError = null;
+        this.complianceSaved = false;
+
+        try {
+            var api = new Api('content/versions');
+            const res = await api.put(this.revision.id, {
+                rohsStatus:  this.compliance.rohs.status,
+                rohsComment:  this.compliance.rohs.comment,
+                reachStatus:  this.compliance.reach.status,
+                reachComment: this.compliance.reach.comment
+            });
+
+            // Re-sync from the server response so the form always reflects
+            // the stored value (e.g. a trimmed-away comment).
+            if (res != null) {
+                this.revision.rohsStatus  = res.rohsStatus;
+                this.revision.reachStatus = res.reachStatus;
+                this.revision.rohsComment  = res.rohsComment;
+                this.revision.reachComment = res.reachComment;
+                this.syncCompliance();
+            }
+            this.complianceSaved = true;
+        } catch (e) {
+            this.complianceError = e.message;
+        }
+        this.complianceSaving = false;
     }
 
     // ------------------------------------------------------------------

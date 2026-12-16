@@ -46,11 +46,20 @@ class PlmMgrBOM extends PlmMgrBase {
         if ($variant === null || $variant->revisionId === null) {
             // Unknown variant (or variant without a top revision):
             // empty BOM, not an error — the view just shows "0 parts".
-            return ['count' => 0];
+            return ['count' => 0, 'rohsAgg' => 'not_applicable', 'reachAgg' => 'not_applicable'];
         }
 
+        // RoHS/REACH aggregate of the whole variant BOM (root seed only) —
+        // the BOM view fetches this together with the part count and uses
+        // it for the root node, whose payload otherwise comes from the
+        // BOM-independent content/versions endpoint.
+        $agg = PartItemRef::compliancePairs($db, $variant->revisionId, $variantId);
+        $pair = $agg[$variant->revisionId] ?? null;
+
         return [
-            'count' => PartItemRef::countBOM($db, $variant->revisionId, $variantId)
+            'count' => PartItemRef::countBOM($db, $variant->revisionId, $variantId),
+            'rohsAgg' => $pair['rohs'] ?? 'not_applicable',
+            'reachAgg' => $pair['reach'] ?? 'not_applicable'
         ];
     }
 
@@ -83,6 +92,16 @@ class PlmMgrBOM extends PlmMgrBase {
         $childrenRef = $parentVersion->fetchChildren($db);
 
         if ($childrenRef !== null) {
+            // RoHS/REACH: one recursive Pairs-CTE before the node loop,
+            // seeds = root revision + all its direct children (the CTE
+            // applies the same any-match variant filter as the node list
+            // below). Gives every node the aggregate of its whole subtree.
+            $childIds = [];
+            foreach ($childrenRef as $child) {
+                $childIds[] = $child->childVersionId;
+            }
+            $agg = PartItemRef::compliancePairs($db, $parentId, $variantId, $childIds);
+
             $res = [];
             foreach ($childrenRef as $child) {
 
@@ -93,6 +112,13 @@ class PlmMgrBOM extends PlmMgrBase {
 
                     $node = WebObjectsFactory::buildBOMNodeData($rev, $child, $variantId);
                     if ($node === null) continue;
+
+                    // Missing seed (should not happen — the child was in
+                    // the seed list) degrades to 'unknown', never to an
+                    // implicit conform.
+                    $pair = $agg[$rev->pk] ?? null;
+                    $node['rohsAgg'] = $pair['rohs'] ?? 'unknown';
+                    $node['reachAgg'] = $pair['reach'] ?? 'unknown';
 
                     $res[] = $node;
 

@@ -216,6 +216,38 @@ class BomNode extends PageFragment {
     }
 
     /**
+     * RoHS/REACH status dots for the tree row: one dot per regulation the
+     * part's category requires, colored by the node's calculated subtree
+     * aggregate (rohsAgg/reachAgg from the BOM payload). The root node's
+     * payload comes from the BOM-independent content/versions endpoint, so
+     * for it the aggregate is read from the controller's variant-level
+     * fetch (control.rootCompliance).
+     */
+    complianceDots() {
+        if (this.revision == null) return [];
+
+        const dots = [];
+        for (const reg of ['rohs', 'reach']) {
+            if (!this.control.categoryRequires(this.revision.part_categoryId, reg)) {
+                continue;
+            }
+
+            const key = reg + 'Agg';
+            let agg = this.revision[key];
+            if (agg == null && this.isRoot) {
+                agg = this.control.rootCompliance[key];
+            }
+            if (agg == null) agg = 'unknown';
+
+            dots.push({
+                title: `${this.control.regLabel(reg)}: ${this.control.complianceStatusLabel(agg)} (calculated)`,
+                cls: this.control.complianceBadgeClass(agg)
+            });
+        }
+        return dots;
+    }
+
+    /**
      * Fetch this node's children when they are not loaded yet, then open it
      * and recurse into the (now guaranteed present) subnodes. Round 8 (§18.3
      * B1): the old "Expand all" only flipped `open` on already-loaded nodes,

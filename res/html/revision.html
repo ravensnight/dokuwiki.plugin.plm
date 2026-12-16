@@ -45,6 +45,7 @@
             <nav class="navigation">
                 <button :class="{ 'selected' : tab == 'documents' }" @click="setTab('documents')">Documents</button>
                 <button :class="{ 'selected' : tab == 'structure' }" @click="setTab('structure')">Children</button>
+                <button :class="{ 'selected' : tab == 'compliance' }" @click="setTab('compliance')">Compliance</button>
                 <button :class="{ 'selected' : tab == 'logo' }" @click="setTab('logo')">Logo</button>
             </nav>
 
@@ -70,7 +71,7 @@
     </section>
 
     <section class="document-container" x-show="(tab == 'documents') && (revision != null)">
-        <h3><i class="fa fa-paperclip"></i> Linked Documents</h3>
+        <h3><i class="fa fa-paperclip"></i> Attached Documents</h3>
 
         <!-- Upload Area — writers only: the whole area (canvases, picker,
              pending list, submit) is not rendered without plm_write. -->
@@ -206,6 +207,79 @@
                     <p>No documents attached yet. Use the upload form above to attach files.</p>
                 </div>
             </template>
+        </div>
+    </section>
+
+    <!-- Compliance tab (RoHS / REACH) -->
+    <section class="compliance-container" x-show="(tab == 'compliance') && (revision != null)">
+        <h3><i class="fa fa-shield"></i> RoHS / REACH Compliance</h3>
+
+        <p class="explanation">
+            The status stored here is the <strong>manual</strong> status of this
+            revision. The <strong>calculated</strong> status (aggregated over the
+            whole BOM subtree) is variant-dependent and is only shown in the BOM
+            view. Attach the evidence (certificate / Art.-33 statement) as a
+            document in the Documents tab.
+        </p>
+
+        <!-- One block per regulation; the block is dimmed with an N/A badge
+             when the part's category does not require the regulation (the
+             BOM aggregation ignores it, but the status stays editable). -->
+        <template x-for="reg in ['rohs', 'reach']" :key="reg">
+            <div class="compliance-block" :class="{ 'na' : !regRequired(reg) }">
+                <h4>
+                    <span x-text="regLabel(reg)"></span>
+                    <span
+                        class="compliance-na"
+                        x-show="!regRequired(reg)"
+                        :title="'Parts of this category are not counted in the BOM aggregation for ' + regLabel(reg)"
+                    >N/A (category <span x-text="getCategoryName(revision.part_categoryId)"></span>)</span>
+                </h4>
+
+                <table>
+                    <tr>
+                        <th width="112">Status</th>
+                        <td>
+                            <select :disabled="!canWrite" x-model="compliance[reg].status">
+                                <template x-for="opt in complianceStatusOptions" :key="opt.value">
+                                    <option :value="opt.value" x-text="opt.label"></option>
+                                </template>
+                            </select>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th>
+                            Comment
+                            <span class="compliance-req" x-show="commentRequired(reg)" title="Required for 'Reviewed - conform' and 'Non-conform'">*</span>
+                        </th>
+                        <td>
+                            <textarea
+                                :disabled="!canWrite"
+                                rows="3"
+                                x-model="compliance[reg].comment"
+                                :placeholder="regCommentPlaceholder(reg)"
+                            ></textarea>
+                        </td>
+                    </tr>
+                </table>
+            </div>
+        </template>
+
+        <template x-if="canWrite">
+            <div class="upload-actions">
+                <button type="button" @click="saveCompliance()" :disabled="complianceSaving" class="btn-primary btn-upload">
+                    <i class="fa fa-save"></i>
+                    <span x-text="complianceSaving ? 'Saving…' : 'Save Compliance'"></span>
+                </button>
+            </div>
+        </template>
+
+        <div x-show="complianceError" class="upload-error-box">
+            <i class="fa fa-exclamation-triangle"></i> <span x-text="complianceError"></span>
+        </div>
+
+        <div x-show="complianceSaved" class="compliance-saved">
+            <i class="fa fa-check"></i> Compliance status saved.
         </div>
     </section>
 

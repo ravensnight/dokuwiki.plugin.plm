@@ -33,6 +33,15 @@ quantity and designators (the row's references). Created rows use their
 auto-revision; matched rows default to the latest revision (editable in the
 plan). Without the flag, no BOM links are created.
 
+RoHS/REACH compliance (plm-kicad-export exports only): the export's per-row
+`compliance` findings are turned into plan targets — an explicit `conform`
+signal becomes an `auto_conform` status + composed comment for the
+corresponding regulation on the new auto-revision (PUT
+content/versions/<revId>, only the compliance fields). The auto-set happens
+only when the revision's stored status is still `unknown`; a manual
+reviewed_conform / non_conform is never overwritten (the skipped row is
+reported). `non_conform`/`mention` signals are review notes only.
+
 Python 3 standard library only.
 
 Exit codes:
@@ -486,6 +495,10 @@ def read_export(path):
             "quantity": qty,
             "dnp": dnp,
             "extra": raw.get("extra") or {},
+            # RoHS/REACH findings from the export (None for foreign-CSV
+            # sources / --no-fetch exports); see plan_compliance()
+            "compliance": raw.get("compliance")
+            if isinstance(raw.get("compliance"), dict) else None,
         }
         if not row["value"] and not row["mpn"] and not row["ipn"]:
             notes.append(f"row {row['csv_row']}: no value/mpn/ipn — row skipped")
@@ -623,6 +636,42 @@ def latest_revision(api, part_id):
     return latest["id"], latest.get("revisionTag")
 
 
+def _compliance_comment(source, value, date):
+    """Compose the auto-set comment (convention: 'Auto: <quelle>, <datum>: <befund>')."""
+    c = f"Auto: {source}"
+    if date:
+        c += f", {date}"
+    c += f": {value or 'positiv gefunden'}"
+    return c
+
+
+def plan_compliance(comp):
+    """Export row's compliance object → (plan compliance dict or None, notes).
+
+    Only an explicit `conform` signal becomes an `auto_conform` target with a
+    composed comment; `non_conform`/`mention` are review notes only (never
+    auto-set — the user decides, see the PLM revision compliance tab)."""
+    notes = []
+    if not isinstance(comp, dict):
+        return None, notes
+    out = {}
+    for reg in ("rohs", "reach"):
+        entry = comp.get(reg)
+        if not isinstance(entry, dict):
+            continue
+        signal = entry.get("signal")
+        source = collapse(entry.get("source")) or "?"
+        value = collapse(entry.get("value"))
+        date = collapse(entry.get("date"))
+        if signal == "conform":
+            out[reg] = {"target": "auto_conform",
+                        "comment": _compliance_comment(source, value, date)}
+        elif signal in ("non_conform", "mention"):
+            notes.append(f"compliance: {reg}={signal} ({source}) — review "
+                         "required, not auto-set")
+    return (out or None), notes
+
+
 def build_plan(project, cfg, api, rows, notes, parent_revision=None,
                parent_tag=None, parent_ipn=None):
     idx = fetch_indexes(api)
@@ -676,6 +725,7 @@ def build_plan(project, cfg, api, rows, notes, parent_revision=None,
         # foreign-CSV rows carry no assets at all.
         assets = {k: row[k] for k in ("datasheet", "image") if k in row}
         base = _row_base(row)
+        pc, pc_notes = plan_compliance(row.get("compliance"))
         if part_id is not None:
             bom = {}
             if parent_revision is not None:
@@ -687,6 +737,10 @@ def build_plan(project, cfg, api, rows, notes, parent_revision=None,
                 else:
                     notes_row.append(f"BOM link → revision {rev_id} "
                                      f"({tag or 'untagged'}) — editable in the plan")
+            if pc is not None:
+                notes_row.append(f"compliance: {'+'.join(pc)} conform found — "
+                                 "part already exists, not auto-set")
+            notes_row += pc_notes
             plan_rows.append({
                 **base, "action": "skip", "match": match,
                 "existing_part_id": part_id,
@@ -722,8 +776,11 @@ def build_plan(project, cfg, api, rows, notes, parent_revision=None,
                        if os.path.isfile(v)},
             "assets_missing": [v for k, v in assets.items()
                                if not os.path.isfile(v)],
+            # RoHS/REACH auto-conform targets for the new auto-revision
+            # (None when no regulation resolved to an explicit conform)
+            "compliance": pc,
             **bom,
-            "notes": notes_row,
+            "notes": notes_row + pc_notes,
             "error": any("needs manual IPN" in n or "already used by part" in n
                          for n in notes_row),
         })
@@ -803,6 +860,13 @@ def print_plan(plan, stem):
         if r.get("assets_missing"):
             assets.append("MISSING:" + ",".join(
                 os.path.basename(p) for p in r["assets_missing"]))
+        pc = r.get("compliance")
+        if isinstance(pc, dict):
+            regs = [reg for reg in ("rohs", "reach")
+                    if isinstance(pc.get(reg), dict)
+                    and pc[reg].get("target") == "auto_conform"]
+            if regs:
+                assets.append("compliance:" + "+".join(regs))
         print(f"{r['csv_row']:>4}  {act:<13} {ipn:<28} {r['mpn'][:24]:<24} "
               f"{(r.get('category') or '—')[:16]:<16} {mfr:<16} {' '.join(assets)}")
     for r in plan["rows"]:
@@ -1001,9 +1065,40 @@ def apply_plan(plan, cfg, api):
                 api.post_multipart(f"logo/{rev_id}", "file", logo)
                 logo_ok = True
 
+            # RoHS/REACH auto-conform: PUT the compliance targets onto the
+            # new auto-revision — but only for regulations whose *current*
+            # stored status is still unknown (fresh parts always are; a
+            # re-run against an existing part can never overwrite a manual
+            # reviewed_conform / non_conform). `rev` above is the live
+            # content/versions payload (carries rohsStatus/reachStatus).
+            comp_applied, comp_skipped = [], []
+            pc = r.get("compliance")
+            if isinstance(pc, dict):
+                payload = {}
+                for reg in ("rohs", "reach"):
+                    target = pc.get(reg)
+                    if not (isinstance(target, dict)
+                            and target.get("target") == "auto_conform"):
+                        continue
+                    current = (rev.get(reg + "Status") or "unknown").lower()
+                    if current != "unknown":
+                        comp_skipped.append(f"{reg} — manueller Status vorhanden "
+                                            f"({current})")
+                        continue
+                    payload[reg + "Status"] = "auto_conform"
+                    payload[reg + "Comment"] = target.get("comment") or ""
+                if payload:
+                    api.put_json(f"content/versions/{rev_id}", payload)
+                    comp_applied = [reg for reg in ("rohs", "reach")
+                                    if reg + "Status" in payload]
+            for s in comp_skipped:
+                print(f"  line {line}: compliance: übersprungen ({s})")
+
             created.append({"csv_row": line, "ipn": ipn, "part_id": part_id,
                             "revision_id": rev_id, "mpn": r.get("mpn"),
                             "document_id": doc_id, "logo": logo_ok,
+                            "compliance": comp_applied or None,
+                            "compliance_skipped": comp_skipped or None,
                             "category_created": cat_created})
         except (ContentError, EnvError) as e:
             failed.append({"csv_row": line, "error": str(e)})
@@ -1107,6 +1202,16 @@ def dry_run_plan(plan, idx):
                   f"(category {cat}, mfr {man} + MPN {r.get('mpn') or '—'}, "
                   f"assets: datasheet {'✓' if ds_ok else '✗'}, "
                   f"image {'✓' if img_ok else '✗'}) + auto-revision")
+            pc = r.get("compliance")
+            if isinstance(pc, dict):
+                regs = [reg for reg in ("rohs", "reach")
+                        if isinstance(pc.get(reg), dict)
+                        and pc[reg].get("target") == "auto_conform"]
+                if regs:
+                    print(f"  line {line:>4}: would set compliance "
+                          f"({'/'.join(regs)}) → auto_conform on the "
+                          f"auto-revision (skipped at apply when a manual "
+                          f"status is present)")
             would_create.append(line)
         # planned BOM link for this row (create → auto-revision, matched →
         # the plan's bom_child_revision)
@@ -1197,6 +1302,11 @@ def cmd_apply(args):
             bits.append(f"document {c['document_id']}")
         if c.get("logo"):
             bits.append("logo")
+        if c.get("compliance"):
+            bits.append("compliance " + "/".join(c["compliance"]))
+        if c.get("compliance_skipped"):
+            bits.append("compliance skipped: "
+                        + ", ".join(c["compliance_skipped"]))
         print(f"  line {c['csv_row']}: " + ", ".join(bits))
     print(f"result: {result_path}")
     return 1 if failed else 0

@@ -19,6 +19,14 @@ class WebObjectsFactory {
             "id" => $rev->pk,
             "revisionTag" => $rev->revisionTag,
             "statusId" => $rev->statusId,
+            // RoHS/REACH compliance (manual + auto status). The BOM
+            // aggregated status is attached separately by PlmMgrBOM
+            // (rohsAgg/reachAgg) — never here, so plain revision
+            // payloads stay BOM-independent.
+            "rohsStatus" => $rev->rohsStatus,
+            "reachStatus" => $rev->reachStatus,
+            "rohsComment" => $rev->rohsComment,
+            "reachComment" => $rev->reachComment,
         ];
 
         $p = $rev->fetchPart($db);

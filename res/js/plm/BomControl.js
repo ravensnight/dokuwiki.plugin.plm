@@ -36,6 +36,13 @@ class BomControl extends Application {
         // on init and again by the "Refresh" button.
         this.partCountValue = 0;
 
+        // RoHS/REACH: variant-level aggregate of the whole BOM, for the
+        // ROOT node. The root's payload comes from the BOM-independent
+        // content/versions endpoint (no rohsAgg/reachAgg), so the view reads
+        // the root's calculated status from here (fetched with the part
+        // count in fetchPartCount()).
+        this.rootCompliance = { rohsAgg: 'unknown', reachAgg: 'unknown' };
+
     }
 
     /** Whether the current user has the 'plm_write' permission */
@@ -192,7 +199,13 @@ class BomControl extends Application {
         try {
             var api = new Api('content/bom');
             var res = await api.all({ 'variantId': this.getVariantId() });
-            this.partCountValue = (res != null && res.count != null) ? res.count : 0;
+            if (res != null) {
+                this.partCountValue = res.count != null ? res.count : 0;
+                // Root-node aggregate (the response carries it since the
+                // compliance feature; keep the previous value on failure).
+                if (res.rohsAgg != null) this.rootCompliance.rohsAgg = res.rohsAgg;
+                if (res.reachAgg != null) this.rootCompliance.reachAgg = res.reachAgg;
+            }
         } catch (e) {
             // keep the previous count on failure
         }
@@ -463,6 +476,125 @@ class BomControl extends Application {
 
         const found = this.statusList.find(entry => entry.id == statusId);
         return found ? found.name : statusId;
+    }
+
+    // ---------------------------------------------------------------------
+    // RoHS / REACH compliance (detail pane + tree dots)
+    // ---------------------------------------------------------------------
+
+    /** "RoHS" / "REACH" — same labels the revision Compliance tab uses. */
+    regLabel(reg) {
+        return reg === 'rohs' ? 'RoHS' : 'REACH';
+    }
+
+    /**
+     * Synchronous composite check for template bindings (the async
+     * isComposite() is the one BomNode uses with await).
+     */
+    isCompositeCategory(categoryId) {
+        if (this.categories == null) return false;
+
+        const found = this.categories.find(entry => entry.id == categoryId);
+        return found != null && !!found.composite;
+    }
+
+    /**
+     * Does the given category require the regulation? Unknown/missing
+     * category defaults to "required" (fail-safe: the part is counted in
+     * the aggregation).
+     */
+    categoryRequires(categoryId, reg) {
+        if (this.categories == null) return true;
+
+        const found = this.categories.find(entry => entry.id == categoryId);
+        if (found == null) return true;
+        return found[reg + 'Required'] ? true : false;
+    }
+
+    /** Does the SELECTED node's category require the regulation? */
+    complianceRequired(reg) {
+        if (this.nodeDetails == null) return true;
+        return this.categoryRequires(this.nodeDetails.part_categoryId, reg);
+    }
+
+    /** Manual status stored on the revision (buildRevisionData payload). */
+    complianceManual(reg) {
+        if (this.nodeDetails == null) return 'unknown';
+        const value = this.nodeDetails[reg + 'Status'];
+        return value == null ? 'unknown' : value;
+    }
+
+    /**
+     * Calculated (subtree) status of the selected node. Child nodes carry
+     * their aggregate in the BOM payload (rohsAgg/reachAgg); the root node
+     * does not, so for it the variant-level aggregate from fetchPartCount()
+     * is used instead.
+     */
+    complianceAgg(reg) {
+        if (this.nodeDetails == null) return 'unknown';
+
+        const key = reg + 'Agg';
+        if (this.nodeDetails[key] != null) return this.nodeDetails[key];
+
+        if (this.partNode != null && this.partNode.revision != null
+                && this.nodeDetails.id == this.partNode.revision.id) {
+            return this.rootCompliance[key] != null ? this.rootCompliance[key] : 'unknown';
+        }
+
+        return 'unknown';
+    }
+
+    /** Display label for a manual status or aggregate value. */
+    complianceStatusLabel(value) {
+        switch (value) {
+            case 'unknown':          return 'Unknown';
+            case 'auto_conform':     return 'Auto - conform';
+            case 'reviewed_conform': return 'Reviewed - conform';
+            case 'non_conform':      return 'Non-conform';
+            case 'conform':          return 'Conform';
+            case 'not_applicable':   return 'N/A';
+            default:                 return value;
+        }
+    }
+
+    /** Badge color class for a manual status or aggregate value. */
+    complianceBadgeClass(value) {
+        if (value == null || value === 'not_applicable') return 'compliance-badge-na';
+        if (value === 'non_conform') return 'compliance-badge-bad';
+        if (value === 'conform' || value === 'auto_conform' || value === 'reviewed_conform') return 'compliance-badge-ok';
+        return 'compliance-badge-unknown';
+    }
+
+    /**
+     * Manual-vs-calculated divergence for a REQUIRED regulation: '' (none),
+     * 'compliance-warn' (orange) or 'compliance-bad' (red, e.g. calculated
+     * non_conform while the manual status is still unknown). The manual
+     * auto/reviewed_conform values are compared as "conform", matching the
+     * aggregate value space (conform/unknown/non_conform/not_applicable).
+     */
+    complianceDeviation(reg) {
+        if (!this.complianceRequired(reg)) return '';
+
+        const agg = this.complianceAgg(reg);
+        if (agg === 'not_applicable') return '';
+
+        let manual = this.complianceManual(reg);
+        if (manual === 'auto_conform' || manual === 'reviewed_conform') {
+            manual = 'conform';
+        }
+        if (manual === agg) return '';
+
+        if (agg === 'non_conform' || manual === 'non_conform') return 'compliance-bad';
+        return 'compliance-warn';
+    }
+
+    /**
+     * URL to the revision editor already switched to the Compliance tab, so
+     * the "Manage" link from the BOM pane lands directly on the status form.
+     */
+    revisionComplianceUrl(revisionId) {
+        if (this.adminPage == null || revisionId == null) return null;
+        return `doku.php?id=${this.adminPage}&view=revision&revisionId=${revisionId}&tab=compliance`;
     }
 
 }

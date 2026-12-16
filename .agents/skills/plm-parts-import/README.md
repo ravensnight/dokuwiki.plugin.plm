@@ -4,7 +4,9 @@
 (entweder das `<stem>-export.json`-Artefakt aus Step 1 `plm-kicad-export`,
 oder eine fremde BOM-CSV mit Spalten-Mapping) **ausschließlich über die
 REST-API** ins PLM: MPN-first-Existenzcheck, generierte IPNs, Hersteller-
-Firma + MPN-Link, Datasheet als Dokument, Image als Revision-Logo.
+Firma + MPN-Link, Datasheet als Dokument, Image als Revision-Logo — und bei
+Export-Artefakten die RoHS/REACH-Feststellungen als `auto_conform`-Status
+auf der neuen Revision (nie über einen manuellen Status drüber).
 
 > Vollständige Doku, alle Regeln und die Feld-Details:
 > [`SKILL.md`](./SKILL.md). Dieses README ist die kurze, nutzerorientierte
@@ -17,6 +19,11 @@ Firma + MPN-Link, Datasheet als Dokument, Image als Revision-Logo.
 - Erstellt fehlende Parts (+ Auto-Revision), die Hersteller-Firma, den MPN-
   Link; lädt das Datasheet als Dokument (Kategorie „Datasheet") und das Image
   als Revision-Logo.
+- **RoHS/REACH (nur Export-Artefakte):** Ein expliziter `conform`-Signal in
+  der Export-Zeile wird beim `apply` als `auto_conform` + Kommentar auf der
+  neuen Auto-Revision gesetzt — nur solange der gespeicherte Status noch
+  `unknown` ist (manueller Status wird nie überschrieben); `non_conform`/
+  `mention` erscheinen nur als Review-Hinweise im Plan.
 - Verlinkt optional **jede non-DNP-Zeile als BOM-Kind** einer Parent-
   Revision (`plan --parent-revision <rev>`): Menge + Designators = die
   KiCad-References.
@@ -87,5 +94,8 @@ Vollständige Hilfe: `python3 plm_parts_import.py plan --help` bzw.
 - **Stop on first failure** während `apply`; der Lauf ist **idempotent**
   (schon erstellte Parts werden erkannt und übersprungen) → Ursache beheben
   und einfach erneut `apply`en.
+- **Compliance nie überschreiben:** Das Auto-Set greift nur, wenn der
+  gespeicherte RoHS/REACH-Status der Revision noch `unknown` ist; übersprungene
+  Regulatoriken werden pro Zeile im Report genannt.
 - **Nie Daten erfinden:** Leere BOM-Felder bleiben leer; eine Zeile ohne
   auflösbaren IPN wird als Fehler markiert, nicht geraten.

@@ -104,7 +104,22 @@ class Masterdata {
                         'label': 'Has Children',
                         'choice': yesNo,
                         'editable': true,
-                    },              
+                    },
+                    {
+                        // RoHS/REACH: does the BOM aggregation count parts
+                        // of this category for the regulation? Default on
+                        // (fail-safe: unknown categories are counted).
+                        'name': 'rohsRequired',
+                        'label': 'RoHS Required',
+                        'choice': yesNo,
+                        'editable': true,
+                    },
+                    {
+                        'name': 'reachRequired',
+                        'label': 'REACH Required',
+                        'choice': yesNo,
+                        'editable': true,
+                    },
                 ]
             },
             {
@@ -113,7 +128,9 @@ class Masterdata {
                 "description": '',
                 "sortorder": 0,
                 "active": 0,
-                "composite": 0
+                "composite": 0,
+                "rohsRequired": 1,
+                "reachRequired": 1
             },
             this.permissions
         );

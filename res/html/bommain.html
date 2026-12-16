@@ -137,6 +137,67 @@
                     </table>
                 </div>
 
+                <!-- 2c. RoHS/REACH compliance: the manual per-revision
+                     status plus the calculated subtree aggregate
+                     (variant-dependent). Child nodes carry rohsAgg/
+                     reachAgg in the BOM payload; the root node uses the
+                     variant-level aggregate from fetchPartCount(). Leaf
+                     parts have no subtree of their own, so a single
+                     "Status" column replaces Manual + Calculated. -->
+                <div class="section compliance">
+                    <div class="section-header">
+                        <h4>Compliance</h4>
+                        <!-- The Compliance tab in the revision editor is the
+                             write affordance — writers only. -->
+                        <template x-if="canWrite && revisionComplianceUrl(nodeDetails.id)">
+                            <a class="section-link" :href="revisionComplianceUrl(nodeDetails.id)"><i class="fa fa-shield"></i>Manage</a>
+                        </template>
+                    </div>
+                    <table>
+                        <tbody>
+                            <tr>
+                                <th>Regulation</th>
+                                <th>Required</th>
+                                <th x-show="isCompositeCategory(nodeDetails.part_categoryId)">Manual</th>
+                                <th x-show="isCompositeCategory(nodeDetails.part_categoryId)">Calculated</th>
+                                <th x-show="!isCompositeCategory(nodeDetails.part_categoryId)">Status</th>
+                            </tr>
+                            <template x-for="reg in ['rohs', 'reach']" :key="reg">
+                                <tr :class="{ 'compliance-row-na': !complianceRequired(reg) }">
+                                    <td x-text="regLabel(reg)"></td>
+                                    <td>
+                                        <template x-if="complianceRequired(reg)">
+                                            <span class="compliance-badge compliance-badge-req">Required</span>
+                                        </template>
+                                        <template x-if="!complianceRequired(reg)">
+                                            <span class="compliance-badge compliance-badge-na"
+                                                  :title="'Parts of this category are not counted in the BOM aggregation for ' + regLabel(reg)">N/A</span>
+                                        </template>
+                                    </td>
+                                    <td x-show="isCompositeCategory(nodeDetails.part_categoryId)">
+                                        <span :class="'compliance-badge ' + complianceBadgeClass(complianceManual(reg))"
+                                              x-text="complianceStatusLabel(complianceManual(reg))"></span>
+                                    </td>
+                                    <td x-show="isCompositeCategory(nodeDetails.part_categoryId)">
+                                        <span :class="'compliance-badge ' + complianceBadgeClass(complianceAgg(reg)) + ' ' + complianceDeviation(reg)"
+                                              x-text="complianceStatusLabel(complianceAgg(reg))"></span>
+                                    </td>
+                                    <td x-show="!isCompositeCategory(nodeDetails.part_categoryId)">
+                                        <span :class="'compliance-badge ' + complianceBadgeClass(complianceManual(reg))"
+                                              x-text="complianceStatusLabel(complianceManual(reg))"></span>
+                                    </td>
+                                </tr>
+                            </template>
+                        </tbody>
+                    </table>
+                    <p class="compliance-note" x-show="isCompositeCategory(nodeDetails.part_categoryId)">
+                        Calculated is aggregated recursively over this node's BOM
+                        subtree in the selected variant and counts only parts
+                        whose category requires the regulation. Orange/red marks
+                        a divergence from the manual status.
+                    </p>
+                </div>
+
                 <!-- 2b. Attached logo meta for the revision (the image
                      itself is shown in the panel header, top right) -->
                 <div class="section logo" x-show="detail.logo != null">
@@ -195,43 +256,45 @@
                         </template>
                     </div>
                     <template x-if="detail.manufacturers && detail.manufacturers.length > 0">
-                        <div x-for="m in detail.manufacturers" :key="m.id">
-                            <table>
-                                <tbody>
-                                    <tr>
-                                        <th>Manufacturer</th>
-                                        <td x-text="m.manufacturerName"></td>
-                                    </tr>
-                                    <tr>
-                                        <th>MPN</th>
-                                        <td x-text="m.mpn"></td>
-                                    </tr>
-                                    <template x-if="m.description">
-                                        <tr>
-                                            <th>Description</th>
-                                            <td x-text="m.description"></td>
-                                        </tr>
-                                    </template>
-                                </tbody>
-                            </table>
-                            <div class="supplier-block" x-show="m.suppliers && m.suppliers.length > 0">
-                                <h5>Suppliers</h5>
+                        <template x-for="m in detail.manufacturers" :key="m.id">
+                            <div>
                                 <table>
                                     <tbody>
                                         <tr>
-                                            <th>Supplier</th>
-                                            <th>SPN</th>
+                                            <th>Manufacturer</th>
+                                            <td x-text="m.manufacturerName"></td>
                                         </tr>
-                                        <template x-for="s in m.suppliers" :key="s.id">
+                                        <tr>
+                                            <th>MPN</th>
+                                            <td x-text="m.mpn"></td>
+                                        </tr>
+                                        <template x-if="m.description">
                                             <tr>
-                                                <td x-text="s.supplierName"></td>
-                                                <td x-text="s.spn"></td>
+                                                <th>Description</th>
+                                                <td x-text="m.description"></td>
                                             </tr>
                                         </template>
                                     </tbody>
                                 </table>
+                                <div class="supplier-block" x-show="m.suppliers && m.suppliers.length > 0">
+                                    <h5>Suppliers</h5>
+                                    <table>
+                                        <tbody>
+                                            <tr>
+                                                <th>Supplier</th>
+                                                <th>SPN</th>
+                                            </tr>
+                                            <template x-for="s in m.suppliers" :key="s.id">
+                                                <tr>
+                                                    <td x-text="s.supplierName"></td>
+                                                    <td x-text="s.spn"></td>
+                                                </tr>
+                                            </template>
+                                        </tbody>
+                                    </table>
+                                </div>
                             </div>
-                        </div>
+                        </template>
                     </template>
                     <template x-if="!detail.manufacturers || detail.manufacturers.length == 0">
                         <p class="empty">No manufacturers assigned.</p>

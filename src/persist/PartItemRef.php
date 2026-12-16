@@ -377,4 +377,108 @@ class PartItemRef extends DbObject {
         $result = $db->querySingle($q, $params);
         return (int)$result['count(*)'];
     }
+
+    /**
+     * RoHS/REACH compliance aggregation (update0007.sql).
+     *
+     * One recursive Pairs-CTE per BOM fetch (no per-node queries): it
+     * generates (seed, node) pairs for the whole subtree of every seed —
+     * the root revision plus, optionally, its direct children — then
+     * aggregates each seed's subtree with MAX(CASE ...) over the node's
+     * own revision status and its part category's requirement flags.
+     * The cycle guard (element-wise path match) and the any-match variant
+     * filter are identical to countBOM(), so the aggregated tree always
+     * matches what the BOM view can show.
+     *
+     * Combine rule per regulation (per seed):
+     *   - only nodes whose category requires the regulation count;
+     *   - no such node          -> 'not_applicable'
+     *   - any 'non_conform'     -> 'non_conform'
+     *   - else any 'unknown'    -> 'unknown'
+     *   - else                  -> 'conform' (auto_conform / reviewed_conform)
+     *
+     * @param int $rootRevisionId top-level revision id of the variant BOM
+     * @param ?int $variantId product variant pk, or null for no filtering
+     * @param ?array $extraRoots additional seeds (the root's direct children)
+     * @return array<int, array{rohs: string, reach: string}> keyed by seed revision id
+     */
+    public static function compliancePairs(PlmDB $db, int $rootRevisionId, ?int $variantId = null, ?array $extraRoots = null): array
+    {
+        $seeds = array_values(array_unique(array_merge([$rootRevisionId], $extraRoots ?? [])));
+        if ($seeds === []) {
+            return [];
+        }
+
+        // Anchor: one row per seed (deduped), each seeded with itself.
+        $params = [];
+        $anchor = '';
+        foreach ($seeds as $i => $seedId) {
+            $anchor .= ($i > 0 ? ' UNION ' : '') . "SELECT :seed{$i}, :seed{$i}, ',' || :seed{$i} || ','";
+            $params["seed{$i}"] = $seedId;
+        }
+
+        $variantFilter = "1 = 1";
+        if ($variantId !== null) {
+            $variantFilter = "
+                      NOT EXISTS (SELECT 1 FROM plm_part_item_variant v WHERE v.part_item_id = i.id)
+                      OR EXISTS (SELECT 1 FROM plm_part_item_variant v
+                                 WHERE v.part_item_id = i.id AND v.variant_id = :variant)";
+            $params['variant'] = $variantId;
+        }
+
+        $q = "
+            WITH RECURSIVE pairs(root, node, path) AS (
+                {$anchor}
+                UNION
+                SELECT p.root, i.child_version_id, p.path || i.child_version_id || ','
+                FROM pairs p
+                JOIN plm_part_item i ON i.parent_version_id = p.node
+                WHERE p.path NOT LIKE '%,' || i.child_version_id || ',' || '%'
+                  AND ({$variantFilter})
+            )
+            SELECT p.root AS root,
+                   MAX(CASE WHEN COALESCE(c.rohs_required, 1) = 1 AND COALESCE(r.rohs_status, 'unknown') = 'non_conform' THEN 1 ELSE 0 END) AS rohs_non,
+                   MAX(CASE WHEN COALESCE(c.rohs_required, 1) = 1 AND COALESCE(r.rohs_status, 'unknown') = 'unknown' THEN 1 ELSE 0 END) AS rohs_unk,
+                   MAX(CASE WHEN COALESCE(c.rohs_required, 1) = 1 AND COALESCE(r.rohs_status, 'unknown') IN ('auto_conform', 'reviewed_conform') THEN 1 ELSE 0 END) AS rohs_conf,
+                   MAX(CASE WHEN COALESCE(c.rohs_required, 1) = 1 THEN 1 ELSE 0 END) AS rohs_any,
+                   MAX(CASE WHEN COALESCE(c.reach_required, 1) = 1 AND COALESCE(r.reach_status, 'unknown') = 'non_conform' THEN 1 ELSE 0 END) AS reach_non,
+                   MAX(CASE WHEN COALESCE(c.reach_required, 1) = 1 AND COALESCE(r.reach_status, 'unknown') = 'unknown' THEN 1 ELSE 0 END) AS reach_unk,
+                   MAX(CASE WHEN COALESCE(c.reach_required, 1) = 1 AND COALESCE(r.reach_status, 'unknown') IN ('auto_conform', 'reviewed_conform') THEN 1 ELSE 0 END) AS reach_conf,
+                   MAX(CASE WHEN COALESCE(c.reach_required, 1) = 1 THEN 1 ELSE 0 END) AS reach_any
+            FROM pairs p
+            JOIN plm_part_revision r ON r.id = p.node
+            LEFT JOIN plm_part pt ON pt.id = r.part_id
+            LEFT JOIN plm_categories c ON c.id = pt.category_id
+            GROUP BY p.root;";
+
+        $rows = $db->fetchAll($q, $params);
+
+        $res = [];
+        foreach ($rows as $row) {
+            $res[(int)$row['root']] = [
+                'rohs' => self::combineCompliance((int)$row['rohs_any'], (int)$row['rohs_non'], (int)$row['rohs_unk'], (int)$row['rohs_conf']),
+                'reach' => self::combineCompliance((int)$row['reach_any'], (int)$row['reach_non'], (int)$row['reach_unk'], (int)$row['reach_conf']),
+            ];
+        }
+
+        return $res;
+    }
+
+    /**
+     * Combine the MAX(CASE ...) counts of one subtree into the aggregated
+     * status for one regulation (see compliancePairs() for the rule).
+     */
+    private static function combineCompliance(int $any, int $non, int $unknown, int $conform): string
+    {
+        if ($any === 0) {
+            return 'not_applicable';
+        }
+        if ($non > 0) {
+            return 'non_conform';
+        }
+        if ($unknown > 0) {
+            return 'unknown';
+        }
+        return 'conform';
+    }
 }

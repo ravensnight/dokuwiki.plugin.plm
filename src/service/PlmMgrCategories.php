@@ -15,6 +15,11 @@ class PlmMgrCategories extends PlmMgrBase {
             "sortorder" => $cat->sort_order,
             "active" => ($cat->active ? 1 : 0),
             "composite" => ($cat->isComposite ? 1 : 0),
+            // RoHS/REACH relevance flags for the Master Data UI and the
+            // BOM aggregation (parts of this category are excluded from
+            // the calculation when the flag is 0).
+            "rohsRequired" => ($cat->rohsRequired ? 1 : 0),
+            "reachRequired" => ($cat->reachRequired ? 1 : 0),
             // Icon metadata for the Master Data UI and the BOM tree; both are
             // null when no icon is attached. The on-disk path is never exposed.
             "iconUrl" => ($icon !== null)
@@ -105,6 +110,14 @@ class PlmMgrCategories extends PlmMgrBase {
 
         if (isset($inputData['composite'])) {
             $cat->isComposite = ($inputData['composite'] == 1);
+        }
+
+        if (isset($inputData['rohsRequired'])) {
+            $cat->rohsRequired = ($inputData['rohsRequired'] == 1);
+        }
+
+        if (isset($inputData['reachRequired'])) {
+            $cat->reachRequired = ($inputData['reachRequired'] == 1);
         }
 
         $cat->save($db);

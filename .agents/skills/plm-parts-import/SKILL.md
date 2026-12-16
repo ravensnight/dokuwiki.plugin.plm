@@ -1,6 +1,6 @@
 ---
 name: plm-parts-import
-description: Step 2 of the PLM PCB workflow. Import a canonical PLM BOM (<stem>-export.json from the plm-kicad-export skill, with the per-row datasheet/image references embedded, or a foreign BOM CSV with a column mapping) into the PLM exclusively via the REST API: MPN-first existence check, generated IPNs, manufacturer company + MPN link, datasheet as document (category "Datasheet", auto-created) and image as revision logo. Optionally links every non-DNP row as BOM child of a parent part revision (`plan --parent-revision <rev>`; KiCad references → `designators`); `apply --dry-run` simulates the full run without writing anything. Import artifacts are named per source (<stem>-import-plan.json etc.); --source picks the source when several exports exist. Always plan first, present the proposal, and only apply after the user accepts. Use when the user wants to import a BOM into the PLM, sync parts from a KiCad export, or register manufacturers/MPNs.
+description: Step 2 of the PLM PCB workflow. Import a canonical PLM BOM (<stem>-export.json from the plm-kicad-export skill, with the per-row datasheet/image references and RoHS/REACH compliance findings embedded, or a foreign BOM CSV with a column mapping) into the PLM exclusively via the REST API: MPN-first existence check, generated IPNs, manufacturer company + MPN link, datasheet as document (category "Datasheet", auto-created), image as revision logo, and — for export artifacts only — auto-set of RoHS/REACH `auto_conform` statuses on the new revision (never overwriting a manual status). Optionally links every non-DNP row as BOM child of a parent part revision (`plan --parent-revision <rev>`; KiCad references → `designators`); `apply --dry-run` simulates the full run without writing anything. Import artifacts are named per source (<stem>-import-plan.json etc.); --source picks the source when several exports exist. Always plan first, present the proposal, and only apply after the user accepts. Use when the user wants to import a BOM into the PLM, sync parts from a KiCad export, register manufacturers/MPNs, or push export compliance findings into the PLM.
 ---
 
 # plm-parts-import — PLM BOM → PLM (REST API only)
@@ -23,7 +23,9 @@ dir.
 The export artifact's rows are already in the **canonical import format**
 (the exact row dicts this script reads: `csv_row`, `references`, `value`,
 `description`, `mpn`, `ipn`, `manufacturer`, `quantity`, `dnp`, `category`,
-`extra`), so importing a plm-kicad-export artifact needs **no field mapping**
+`extra`, plus the per-row `compliance` object from the plm-kicad-export
+RoHS/REACH pass), so importing a plm-kicad-export artifact needs **no field
+mapping**
 — the KiCad→canonical mapping lives in the export. The reader is strict:
 `csv_row` must be present, `quantity` an int ≥ 1, `dnp` a bool; old-format
 exports (no `csv_row`, asset objects instead of path strings) are rejected
@@ -101,7 +103,8 @@ relative path strings (resolved against the artifact dir); `datasheet_url` /
    manufacturer company (type from config, default `MAN`), link the MPN
    (globally unique in the PLM), upload the datasheet as a document into the
    (auto-created) "Datasheet" document category, upload the image as the
-   revision logo. **Last phase** (only when the plan carries
+   revision logo, then **RoHS/REACH compliance** (export artifacts only,
+   see below) onto the new auto-revision. **Last phase** (only when the plan carries
    `parent_revision` and no row failed): link every non-DNP row as BOM
    child of the parent revision — `PUT content/bom/<childRevisionId>`
    with `{parentId, quantity, designators, variantIDs: null}`; the
@@ -112,7 +115,8 @@ relative path strings (resolved against the artifact dir); `datasheet_url` /
    (includes a `bom_links` count).
    - **`--dry-run`** (simulation only): simulates the full apply with
      **GETs only** — per row a `would create …` / `would skip …` line,
-     plus a `would link BOM: parent <rev> (tag), qty N, designators
+     a `would set compliance (rohs/reach) → auto_conform …` line per create
+     row with planned compliance targets, and a `would link BOM: parent <rev> (tag), qty N, designators
      '<refs>'` line per linked row; the IPN-collision re-check flags
      `WOULD FAIL` rows. Footer: `would create N, would skip M, would
      fail K — dry-run made no changes`. Exit `0` if nothing would fail,
@@ -129,6 +133,21 @@ A foreign CSV carries no assets — parts are imported without
 datasheet/image. The import artifacts are named after the CSV file name
 (`foreign.csv` → `<stem>-import-plan.json` etc.), so a foreign BOM never
 clashes with a plm-kicad-export artifact unless it shares the exact file name.
+
+## RoHS/REACH compliance (plm-kicad-export artifacts only)
+
+The per-row `compliance` object of the export (`{"rohs": {"signal", "source",
+"value", "date"}, "reach": {...}}` — see the plm-kicad-export skill) is read
+by `plan` and turned into a `compliance` block on the plan row. Only an
+explicit `conform` signal becomes a target: the apply step issues
+`PUT content/versions/<revisionId>` with `rohsStatus: "auto_conform"` /
+`reachStatus: "auto_conform"` plus the composed comment
+(`Auto: <source>[, <date>]: <value>`), **only** when the revision's stored
+status for that regulation is still `unknown` — a manual `reviewed_conform` /
+`non_conform` is never overwritten (skipped regulations are reported per row:
+`compliance: übersprungen (…)`). `non_conform` / `mention` signals never
+auto-set anything; they appear as review notes in the plan. Foreign-CSV
+imports and `--no-fetch` exports carry no compliance data and are unaffected.
 
 ## API facts relied on (verified against the plugin source)
 

@@ -29,6 +29,14 @@
             <a class="node-name" href="#" @click.prevent="$dispatch('node-details', revision)"
                x-text="revision.part_description"></a>
             <span class="node-ipn" x-text="revision.part_ipn"></span>
+            <!-- RoHS/REACH status dots: one per regulation the part's
+                 category requires, colored by the calculated subtree
+                 aggregate (complianceDots()). -->
+            <span class="node-compliance">
+                <template x-for="(d, i) in complianceDots()" :key="i">
+                    <span class="compliance-dot" :class="d.cls" :title="d.title"></span>
+                </template>
+            </span>
         </span>
         <template x-if="revision.quantity != null && revision.quantity != 0">
             <span class="node-meta">

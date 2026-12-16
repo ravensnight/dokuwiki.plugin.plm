@@ -6,10 +6,21 @@ class Revision extends DbObject {
     public int $partId;
     public int $statusId;
 
+    // RoHS/REACH compliance (update0007.sql):
+    // 'unknown' | 'auto_conform' | 'reviewed_conform' | 'non_conform'
+    public string $rohsStatus = 'unknown';
+    public string $reachStatus = 'unknown';
+    public ?string $rohsComment = null;
+    public ?string $reachComment = null;
+
     public function assign(array $fields) {
         $this->revisionTag = $fields['revision_tag'];
         $this->partId = $fields['part_id'];
         $this->statusId = $fields['status_id'];
+        $this->rohsStatus = $fields['rohs_status'] ?? 'unknown';
+        $this->reachStatus = $fields['reach_status'] ?? 'unknown';
+        $this->rohsComment = $fields['rohs_comment'] ?? null;
+        $this->reachComment = $fields['reach_comment'] ?? null;
     }
 
     public static function createNew(Part $part, Status $status, string $revisionTag) : self {
@@ -148,25 +159,38 @@ class Revision extends DbObject {
     {
         if (empty($this->pk)) {
             // Create new part version - get a new ID and insert
-            $q = "INSERT INTO plm_part_revision (revision_tag, part_id, status_id) VALUES (:revision_tag, :part_id, :status_id)";
+            $q = "INSERT INTO plm_part_revision (revision_tag, part_id, status_id, rohs_status, reach_status, rohs_comment, reach_comment)
+                  VALUES (:revision_tag, :part_id, :status_id, :rohs_status, :reach_status, :rohs_comment, :reach_comment)";
 
             $db->querySingle($q, [
                 'revision_tag' => $this->revisionTag,
                 'part_id' => $this->partId,
-                'status_id' => $this->statusId
+                'status_id' => $this->statusId,
+                'rohs_status' => $this->rohsStatus,
+                'reach_status' => $this->reachStatus,
+                'rohs_comment' => $this->rohsComment,
+                'reach_comment' => $this->reachComment
             ]);
 
             // Get the newly created ID and assign it to this object
             $this->pk = $db->lastInsertedId('plm_part_revision');
         } else {
             // Update existing part version
-            $q = "UPDATE plm_part_revision SET revision_tag = :revision_tag, part_id = :part_id, status_id = :status_id WHERE id = :id";
+            $q = "UPDATE plm_part_revision
+                  SET revision_tag = :revision_tag, part_id = :part_id, status_id = :status_id,
+                      rohs_status = :rohs_status, reach_status = :reach_status,
+                      rohs_comment = :rohs_comment, reach_comment = :reach_comment
+                  WHERE id = :id";
 
             $db->querySingle($q, [
                 'id' => $this->pk,
                 'revision_tag' => $this->revisionTag,
                 'part_id' => $this->partId,
-                'status_id' => $this->statusId
+                'status_id' => $this->statusId,
+                'rohs_status' => $this->rohsStatus,
+                'reach_status' => $this->reachStatus,
+                'rohs_comment' => $this->rohsComment,
+                'reach_comment' => $this->reachComment
             ]);
         }
     }

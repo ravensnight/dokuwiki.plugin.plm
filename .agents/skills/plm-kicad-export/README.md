@@ -15,6 +15,10 @@ Referenzen pro Zeile.
   (Gruppierung nach MPN/Hersteller, Mengen aus den References).
 - Holt **best-effort** Datasheets/Bilder von Mouser, Farnell, Reichelt und
   Völkner (geteilte, nach MPN benannte Dateien im selben Verzeichnis).
+- Stellt **RoHS/REACH-Compliance-Ergebnisse** pro Zeile zusammen (aus
+  Provider-Feldern + Datasheet-PDF per `pdftotext`) — `conform` wird später
+  beim Import automatisch übernommen, alles andere landet in der
+  Review-Liste `compliance_notes`.
 - Schreibt alles **flach** unter `<plm-plugin>/build/plm-kicad-export/` —
   benannt nach dem Quelldiagramm, damit mehrere Schaltpläne eines Projekts
   sich nie überschreiben. Das KiCad-Projekt-Verzeichnis bleibt unangetastet.
@@ -25,6 +29,9 @@ der Projektordner-Name).
 ## Voraussetzungen
 
 - Python 3 (nur Standardbibliothek, keine Pakete).
+- `pdftotext` (Poppler, Paket `poppler-utils`) für die RoHS/REACH-
+  Klassifizierung der Datasheets — optional, ohne ihn wird nur der
+  Datasheet-Fallback übersprungen (Hinweis statt Fehler).
 - Einmaliges Setup (erstellt die globale Config + das Auth-File und prüft
   den Login):
 
@@ -55,7 +62,7 @@ Wichtige Parameter von `export`:
 |---|---|
 | `files` | ein oder mehrere `*.kicad_sch` |
 | `--project` | Projektordner (Default: nach oben suchen) |
-| `--no-fetch` | Provider-Fetcher überspringen (keine Datasheets/Bilder) |
+| `--no-fetch` | Provider-Fetcher überspringen (keine Datasheets/Bilder, keine Compliance-Ergebnisse) |
 | `--config` | Pfad-Override für die globale Config |
 | `--kicad-config` | Override der optionalen Projekt-Config |
 
@@ -66,7 +73,8 @@ Vollständige Hilfe: `python3 plm_kicad_export.py export --help` (bzw.
 
 - **Input:** `*.kicad_sch` (+ optional die Projekt-Konfiguration).
 - **Output:** `<stem>-export.json` (komplette BOM-Zeilen im kanonischen
-  PLM-Format) + die geteilten Asset-Dateien, beides unter
+  PLM-Format, inkl. `compliance`-Objekt pro Zeile und top-level
+  `compliance_notes`) + die geteilten Asset-Dateien, beides unter
   `<plm-plugin>/build/plm-kicad-export/`.
 - **Exit-Codes:** `0` ok · `1` Inhalt-/Zeilen-Fehler · `2` Umgebungsfehler
   (Config/Auth/Erreichbarkeit).
@@ -78,6 +86,8 @@ Vollständige Hilfe: `python3 plm_kicad_export.py export --help` (bzw.
   Symbol, bleibt es leer.
 - **Provider-Fehler sind nur Warnungen** — die Zeile wird trotzdem
   exportiert, das Asset bleibt `null`.
+- **Nur `conform` wird automatisch übernommen** (und nur, wenn im PLM noch
+  `unknown` steht); `non_conform`/`mention` sind reine Review-Notizen.
 - **DNP-Parts werden nie exportiert** (harte Regel, kein Opt-in).
 - **Power-Symbole** (`#PWR…`) werden ausgeschlossen.
 
