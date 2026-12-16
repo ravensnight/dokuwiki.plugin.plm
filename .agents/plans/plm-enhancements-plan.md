@@ -3193,3 +3193,53 @@ first hit now because a manufacturer-carrying part was clicked.
 (Alpine imports only the first and warns). Inner content re-indented
 +4. Tag balance of the whole fragment verified with an HTML parser
 (no mismatches, no unclosed tags). No JS/SCSS change, no CSS rebuild.
+
+## 25. Round 12b — Bug: Masterdata page throws ReferenceError for icon filenames (noted + fixed 2026-12-16)
+
+### 25.1 Symptom
+
+Master Data page (categories tab, a row with an uploaded icon) throws in
+Alpine at page load:
+
+```
+Uncaught ReferenceError: elp is not defined
+    at [Alpine] elp.svg (eval at <anonymous> (alpine.min.js:5:742), …)
+```
+
+The icon in question was uploaded as `elp.svg` — the error is in the
+**filename**, not a variable that was ever declared.
+
+### 25.2 Root cause (verified)
+
+`Masterdata.js::iconRowHtml()` (category-icons feature, §3.12) interpolated
+the icon's original filename into **`x-bind` directives**:
+
+```js
+const name = esc(item.iconName || 'icon');   // e.g. "elp.svg"
+...
+<a ... :title="${name}">                     // → :title="elp.svg"
+<img ... :alt="${name}">                     // → :alt="elp.svg"
+```
+
+`x-bind` values are **JavaScript expressions** — Alpine evaluated `elp.svg`
+as a property access on an undefined `elp` → ReferenceError. Every filename
+containing a `.` triggers it, so the very first icon upload broke the page.
+`escapeHtml()` does not help: the value sits in expression context, not HTML
+context. Both branches were affected (reader, attached; 4 occurrences).
+
+All other interpolation sites are safe (checked): `x-text` template literals
+embed data inside a JS string, and `categoryCellHtml` (Parts/Products/
+Revision) already used plain `title="…"` attributes.
+
+### 25.3 Fix (JS only, `res/js/plm/Masterdata.js`)
+
+`iconRowHtml()`, both branches: `:title="${name}"` → `title="${name}"`,
+`:alt="${name}"` → `alt="${name}"` (plain HTML attributes). The name is
+static per row render (the row's HTML is regenerated on every icon change
+via `loadItems(true)`), so no binding is needed; `name` is already
+`escapeHtml`-ed (`"` → `&quot;`) and thus safe in a double-quoted attribute.
+`:src`/`:href="iconUrl(${id})"` are genuine method-call expressions and stay
+as x-bind. Now matches the `categoryCellHtml` pattern.
+
+Verified: `node --check`, grep (no `:title`/`:alt` with `${…}` interpolation
+left in `res/`), live UI check by the user.

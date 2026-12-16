@@ -317,8 +317,8 @@ class Masterdata {
             if (item.iconUrl != null) {
                 const name = esc(item.iconName || 'icon');
                 return `<div class="icon-widget">
-                            <a class="icon-preview-link" :href="iconUrl(${id})" target="_blank" :title="${name}">
-                                <img class="icon-thumb" :src="iconUrl(${id})" :alt="${name}">
+                            <a class="icon-preview-link" :href="iconUrl(${id})" target="_blank" title="${name}">
+                                <img class="icon-thumb" :src="iconUrl(${id})" alt="${name}">
                             </a>
                         </div>
                         ${err}`;
@@ -348,8 +348,8 @@ class Masterdata {
         if (item.iconUrl != null) {
             const name = esc(item.iconName || 'icon');
             return `<div class="icon-widget">
-                        <a class="icon-preview-link" :href="iconUrl(${id})" target="_blank" :title="${name}">
-                            <img class="icon-thumb" :src="iconUrl(${id})" :alt="${name}">
+                        <a class="icon-preview-link" :href="iconUrl(${id})" target="_blank" title="${name}">
+                            <img class="icon-thumb" :src="iconUrl(${id})" alt="${name}">
                         </a>
                         <div class="icon-widget-actions">
                             <a class="icon-filelink" href="#" @click.prevent="pickIconFile(${id})" title="Replace icon">
