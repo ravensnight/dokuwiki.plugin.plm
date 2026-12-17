@@ -390,12 +390,15 @@ class PartItemRef extends DbObject {
      * filter are identical to countBOM(), so the aggregated tree always
      * matches what the BOM view can show.
      *
-     * Combine rule per regulation (per seed):
+     * Combine rule per regulation (per seed): the aggregate is always the
+     * WORST status of the counted nodes (severity order non_conform >
+     * unknown > auto_conform > reviewed_conform):
      *   - only nodes whose category requires the regulation count;
-     *   - no such node          -> 'not_applicable'
-     *   - any 'non_conform'     -> 'non_conform'
-     *   - else any 'unknown'    -> 'unknown'
-     *   - else                  -> 'conform' (auto_conform / reviewed_conform)
+     *   - no such node            -> 'not_applicable'
+     *   - any 'non_conform'       -> 'non_conform'
+     *   - else any 'unknown'      -> 'unknown'
+     *   - else any 'auto_conform' -> 'auto_conform'
+     *   - else                    -> 'reviewed_conform'
      *
      * @param int $rootRevisionId top-level revision id of the variant BOM
      * @param ?int $variantId product variant pk, or null for no filtering
@@ -439,11 +442,13 @@ class PartItemRef extends DbObject {
             SELECT p.root AS root,
                    MAX(CASE WHEN COALESCE(c.rohs_required, 1) = 1 AND COALESCE(r.rohs_status, 'unknown') = 'non_conform' THEN 1 ELSE 0 END) AS rohs_non,
                    MAX(CASE WHEN COALESCE(c.rohs_required, 1) = 1 AND COALESCE(r.rohs_status, 'unknown') = 'unknown' THEN 1 ELSE 0 END) AS rohs_unk,
-                   MAX(CASE WHEN COALESCE(c.rohs_required, 1) = 1 AND COALESCE(r.rohs_status, 'unknown') IN ('auto_conform', 'reviewed_conform') THEN 1 ELSE 0 END) AS rohs_conf,
+                   MAX(CASE WHEN COALESCE(c.rohs_required, 1) = 1 AND COALESCE(r.rohs_status, 'unknown') = 'auto_conform' THEN 1 ELSE 0 END) AS rohs_auto,
+                   MAX(CASE WHEN COALESCE(c.rohs_required, 1) = 1 AND COALESCE(r.rohs_status, 'unknown') = 'reviewed_conform' THEN 1 ELSE 0 END) AS rohs_rev,
                    MAX(CASE WHEN COALESCE(c.rohs_required, 1) = 1 THEN 1 ELSE 0 END) AS rohs_any,
                    MAX(CASE WHEN COALESCE(c.reach_required, 1) = 1 AND COALESCE(r.reach_status, 'unknown') = 'non_conform' THEN 1 ELSE 0 END) AS reach_non,
                    MAX(CASE WHEN COALESCE(c.reach_required, 1) = 1 AND COALESCE(r.reach_status, 'unknown') = 'unknown' THEN 1 ELSE 0 END) AS reach_unk,
-                   MAX(CASE WHEN COALESCE(c.reach_required, 1) = 1 AND COALESCE(r.reach_status, 'unknown') IN ('auto_conform', 'reviewed_conform') THEN 1 ELSE 0 END) AS reach_conf,
+                   MAX(CASE WHEN COALESCE(c.reach_required, 1) = 1 AND COALESCE(r.reach_status, 'unknown') = 'auto_conform' THEN 1 ELSE 0 END) AS reach_auto,
+                   MAX(CASE WHEN COALESCE(c.reach_required, 1) = 1 AND COALESCE(r.reach_status, 'unknown') = 'reviewed_conform' THEN 1 ELSE 0 END) AS reach_rev,
                    MAX(CASE WHEN COALESCE(c.reach_required, 1) = 1 THEN 1 ELSE 0 END) AS reach_any
             FROM pairs p
             JOIN plm_part_revision r ON r.id = p.node
@@ -456,8 +461,8 @@ class PartItemRef extends DbObject {
         $res = [];
         foreach ($rows as $row) {
             $res[(int)$row['root']] = [
-                'rohs' => self::combineCompliance((int)$row['rohs_any'], (int)$row['rohs_non'], (int)$row['rohs_unk'], (int)$row['rohs_conf']),
-                'reach' => self::combineCompliance((int)$row['reach_any'], (int)$row['reach_non'], (int)$row['reach_unk'], (int)$row['reach_conf']),
+                'rohs' => self::combineCompliance((int)$row['rohs_any'], (int)$row['rohs_non'], (int)$row['rohs_unk'], (int)$row['rohs_auto'], (int)$row['rohs_rev']),
+                'reach' => self::combineCompliance((int)$row['reach_any'], (int)$row['reach_non'], (int)$row['reach_unk'], (int)$row['reach_auto'], (int)$row['reach_rev']),
             ];
         }
 
@@ -466,9 +471,10 @@ class PartItemRef extends DbObject {
 
     /**
      * Combine the MAX(CASE ...) counts of one subtree into the aggregated
-     * status for one regulation (see compliancePairs() for the rule).
+     * status for one regulation (see compliancePairs() for the rule): the
+     * result is always the worst status present in the counted nodes.
      */
-    private static function combineCompliance(int $any, int $non, int $unknown, int $conform): string
+    private static function combineCompliance(int $any, int $non, int $unknown, int $auto, int $reviewed): string
     {
         if ($any === 0) {
             return 'not_applicable';
@@ -479,6 +485,11 @@ class PartItemRef extends DbObject {
         if ($unknown > 0) {
             return 'unknown';
         }
-        return 'conform';
+        if ($auto > 0) {
+            return 'auto_conform';
+        }
+        // $any > 0 and every counted node holds one of the four enum values,
+        // so at least one reviewed_conform node is guaranteed here.
+        return 'reviewed_conform';
     }
 }

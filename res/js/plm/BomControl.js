@@ -557,20 +557,27 @@ class BomControl extends Application {
         }
     }
 
-    /** Badge color class for a manual status or aggregate value. */
+    /**
+     * Badge color class for a manual status or aggregate value:
+     * non_conform = red, unknown = orange, auto_conform = light green,
+     * reviewed_conform (and the legacy aggregate 'conform') = dark green.
+     */
     complianceBadgeClass(value) {
         if (value == null || value === 'not_applicable') return 'compliance-badge-na';
         if (value === 'non_conform') return 'compliance-badge-bad';
-        if (value === 'conform' || value === 'auto_conform' || value === 'reviewed_conform') return 'compliance-badge-ok';
+        if (value === 'auto_conform') return 'compliance-badge-auto';
+        if (value === 'conform' || value === 'reviewed_conform') return 'compliance-badge-ok';
         return 'compliance-badge-unknown';
     }
 
     /**
      * Manual-vs-calculated divergence for a REQUIRED regulation: '' (none),
-     * 'compliance-warn' (orange) or 'compliance-bad' (red, e.g. calculated
-     * non_conform while the manual status is still unknown). The manual
-     * auto/reviewed_conform values are compared as "conform", matching the
-     * aggregate value space (conform/unknown/non_conform/not_applicable).
+     * 'compliance-warn' (orange) or 'compliance-bad' (red). The aggregate is
+     * the worst status of the subtree (which includes the node itself), so
+     * it is never better than the manual status — a divergence exists only
+     * when the aggregate is WORSE (higher severity rank):
+     * reviewed_conform(0) < auto_conform(1) < unknown(2) < non_conform(3).
+     * A non_conform aggregate is red, any other worsening is orange.
      */
     complianceDeviation(reg) {
         if (!this.complianceRequired(reg)) return '';
@@ -578,13 +585,11 @@ class BomControl extends Application {
         const agg = this.complianceAgg(reg);
         if (agg === 'not_applicable') return '';
 
-        let manual = this.complianceManual(reg);
-        if (manual === 'auto_conform' || manual === 'reviewed_conform') {
-            manual = 'conform';
-        }
-        if (manual === agg) return '';
+        const rank = { reviewed_conform: 0, conform: 0, auto_conform: 1, unknown: 2, non_conform: 3 };
+        const manual = this.complianceManual(reg);
+        if (rank[agg] == null || rank[manual] == null || rank[agg] <= rank[manual]) return '';
 
-        if (agg === 'non_conform' || manual === 'non_conform') return 'compliance-bad';
+        if (agg === 'non_conform') return 'compliance-bad';
         return 'compliance-warn';
     }
 
