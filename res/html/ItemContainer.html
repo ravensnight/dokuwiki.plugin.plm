@@ -45,7 +45,10 @@
                         </th>
                     </template>
                 </template>
-                <template x-if="canWrite && (metadata['actions'] != null) && (Object.keys(metadata.actions).length > 0)">
+                <!-- Action column: rendered when at least one action is
+                     visible to the current user (write actions for writers,
+                     `visibleToReaders` actions for everyone). -->
+                <template x-if="Object.keys(visibleActions()).length > 0">
                     <th class="action">Action</th>
                 </template>
             </tr>
@@ -72,10 +75,10 @@
                         </td>
                     </template>
                 </template>
-                <template x-if="canWrite && (metadata['actions'] != null) && (Object.keys(metadata.actions).length > 0)">
+                <template x-if="Object.keys(visibleActions()).length > 0">
                     <td class="action">
-                        <template x-for="[action, spec] in Object.entries(metadata.actions)" >
-                            <a href="#" @click.prevent="itemAction(i, action)">
+                        <template x-for="(spec, action) in visibleActions()" >
+                            <a href="#" @click.prevent="itemAction(i, action)" :title="spec.title">
                                 <template x-if="spec.icon" >
                                     <i :class="spec.icon"></i>
                                 </template>

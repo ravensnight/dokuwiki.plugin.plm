@@ -59,6 +59,22 @@ class ItemContainer extends PageFragment {
         return this.permissions.includes('plm_write');
     }
 
+    /**
+     * Actions visible to the current user. Existing actions stay
+     * write-gated (current behaviour); an action opts in for readers
+     * with `visibleToReaders: true` (e.g. a pure navigation button).
+     */
+    visibleActions() {
+        const actions = this.metadata['actions'] || {};
+        const visible = {};
+        for (const [name, spec] of Object.entries(actions)) {
+            if (this.canWrite || spec.visibleToReaders === true) {
+                visible[name] = spec;
+            }
+        }
+        return visible;
+    }
+
     async loadFiltered(filter) {
         if (filter == this.hardFilter) return;
 
@@ -345,7 +361,11 @@ class ItemContainer extends PageFragment {
         this.current = null;
         this.current = await cb(item);
 
-        await this.loadItems(true);
+        // noRefresh: the callback replaced the whole view (a navigation
+        // action) — refreshing the outgoing container would be wasted.
+        if (actionEntry.noRefresh !== true) {
+            await this.loadItems(true);
+        }
     }
 
     async doDelete(item) {

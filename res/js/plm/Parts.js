@@ -199,7 +199,25 @@ class Parts {
                 {
                     "title" : "Part Revisions",
                     'select': (item, field) => this.revisionSelect(item, field),
-                    "actions" : null,
+                    "actions" : {
+                        'edit' : {
+                            'icon': 'fa fa-pencil-square-o',
+                            'title': 'Edit',
+                            'callback' : (item) => this.revisions.doEdit(item)
+                        },
+                        'delete' : {
+                            'icon': 'fa fa-trash-o',
+                            'title': 'Delete',
+                            'callback': (item) => this.revisions.doDelete(item)
+                        },
+                        'details' : {
+                            'icon': 'fa fa-cog',
+                            'title': 'Open revision',
+                            'visibleToReaders': true,
+                            'noRefresh': true,
+                            'callback': (item) => this.appControl.loadView('revision', { "revisionId" : item.id })
+                        }
+                    },
                     "fields" : [
                         {
                             "name": "id",
@@ -210,7 +228,11 @@ class Parts {
                             "name" : "revisionTag",
                             "label" : "Revision",
                             "editable" : true,
-                            'select' : true,
+                            // Not selectable: plain-text cell, no link, no
+                            // click behavior — navigation to the revision
+                            // view is the "details" action in the Action
+                            // column.
+                            'select' : false,
                             "html": (item) => { return `<span>${item.revisionTag}</span><span class='small' >${item.part_description}</span>` }
                         },
                         {
@@ -450,9 +472,10 @@ class Parts {
     }
 
     async revisionSelect(item, field) {
-        if ((item !== null) && (field == 'revisionTag')) {
-            this.appControl.loadView('revision', { "revisionId" : item.id });
-        }
-    } 
+        // A name-column click selects the row only (focus mode). Navigation
+        // to the revision view is the explicit "details" action in the
+        // Action column. Kept as a no-op: selectPart() still calls it to
+        // reset the selection state.
+    }
 
 }

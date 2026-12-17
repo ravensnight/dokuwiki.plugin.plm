@@ -125,7 +125,17 @@ class Revision  {
                     "edit" : {
                         'icon': 'fa fa-pencil-square-o',
                         'callback' : (item) => this.doEdit(item)
-                    } 
+                    },
+                    "details" : {
+                        'icon': 'fa fa-cog',
+                        'title': 'Open revision',
+                        'visibleToReaders': true,
+                        'noRefresh': true,
+                        'callback': (item) => this.appControl.loadView('revision', {
+                            'revisionId' : item.id,
+                            'parentPath': this.breadcrumbs
+                        })
+                    }
                 },
                 "fields": [
                     {
@@ -140,7 +150,10 @@ class Revision  {
                     {
                         "name": "revisionTag",
                         "label": "Revision",
-                        "select": true,
+                        // Not selectable: plain-text cell, no link, no
+                        // click behavior — navigation to the revision view
+                        // is the "details" action in the Action column.
+                        "select": false,
                         "html": (item) => { return `<span>${item.part_description}</span><span class='small' >${item.revisionTag}</span>` }
                     },
                     {
@@ -865,13 +878,6 @@ class Revision  {
     async childSelect(childItem, field) {
         if (childItem != null) {
             switch (field) {
-                case 'revisionTag' : 
-                    this.appControl.loadView('revision', {
-                        'revisionId' : childItem.id,
-                        'parentPath': this.breadcrumbs
-                    });                    
-                    return;
-
                 case 'isChild':
                     this.childAddRemove(childItem);
                     return;

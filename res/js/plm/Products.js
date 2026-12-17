@@ -140,6 +140,16 @@ class Products {
                     "title": null, // title is in html
                     'select': (partVersion, field) => this.selectRevision(partVersion, field),
                     'actions': {
+                        'details' : {
+                            'icon': 'fa fa-cog',
+                            'title': 'Open revision',
+                            'visibleToReaders': true,
+                            'noRefresh': true,
+                            'callback': (item) => this.appControl.loadView('revision', {
+                                'revisionId' : item.id,
+                                'parentPath' : null
+                            })
+                        }
                     },
                     "fields": [
                         {
@@ -149,7 +159,11 @@ class Products {
                         {
                             "name": "revisionTag",
                             "label": "Revision",
-                            'select': true,
+                            // Not selectable: plain-text cell, no link, no
+                            // click behavior — navigation to the revision
+                            // view is the "details" action in the Action
+                            // column.
+                            'select': false,
                             "html": (item) => { return `<span>${item.part_description}</span><span class='small' >${item.revisionTag}</span>` }
                         },
                         {
@@ -232,10 +246,9 @@ class Products {
     async selectRevision(revision, field) {
         switch (field) {
             case 'revisionTag':
-                await this.appControl.loadView('revision', {
-                    'revisionId' : revision.id,
-                    'parentPath' : null
-                });
+                // A name-column click selects the row only (focus mode).
+                // Navigation to the revision view is the explicit "details"
+                // action in the Action column.
                 break;
 
             case 'assign':
