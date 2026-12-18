@@ -1,0 +1,757 @@
+.plm-plugin {
+    &.plm-bom {
+        h1,
+            h2,
+            h3,
+            h4,
+            h5,
+            h6 {
+                margin-bottom: 10px;
+            }
+
+        .small {
+            font-size: small;
+        }
+
+        margin-bottom: 15px;
+
+        // --- BOM tree card (Round 7) ---
+        //
+        // The tree half of the BOM view: a card (same language as .bom-details
+        // on the right) with a toolbar (title, variant, search, expand/collapse
+        // buttons), a plain tree body and a part-count footer. The card has no
+        // fixed or capped height: it grows with the tree and the page scrolls.
+        .bom-tree-card {
+            float: left;
+            width: 58%;
+            box-sizing: border-box;
+            margin: 0 2% 20px 0;
+
+            background-color: transparent;
+            border: 1px solid var(--plm-blue-35);
+            border-radius: 6px;
+            // box-shadow: 0 1px 3px var(--plm-bg-dark-10);
+        }
+
+        // Toolbar header: sitemap glyph + title/variant on the left, search box
+        // and the three flat icon buttons on the right.
+        .bom-tree-toolbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 12px 16px;
+            border-bottom: 1px solid var(--plm-bg-medium-25);
+        }
+
+        .bom-tree-title {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            min-width: 0;
+
+            > i {
+                flex: none;
+                font-size: 22px;
+                color: var(--plm-blue);
+            }
+
+            h3 {
+                margin-bottom: 0;
+                font-size: 16px;
+                white-space: nowrap;
+            }
+
+            .bom-tree-variant {
+                font-size: small;
+                color: var(--plm-text-darker);
+            }
+        }
+
+        .bom-tree-actions {
+            flex: none;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        // Filter box: search glyph + input, with an in-field clear "x".
+        .bom-search {
+            position: relative;
+            display: flex;
+            align-items: center;
+
+            > i {
+                position: absolute;
+                left: 8px;
+                font-size: 12px;
+                color: var(--plm-text-darker);
+                pointer-events: none;
+            }
+
+            input {
+                width: 180px;
+                height: 28px;
+                padding: 0 26px 0 26px;
+                font-size: 13px;
+                color: var(--plm-text-dark);
+                border: 1px solid var(--plm-text-darker);
+                border-radius: 4px;
+                background-color: var(--plm-text-light);
+                box-shadow: none;
+            }
+
+            input:focus {
+                border-color: var(--plm-blue);
+                outline: none;
+            }
+
+            .bom-search-clear {
+                position: absolute;
+                right: 4px;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                width: 20px;
+                height: 20px;
+                color: var(--plm-text-darker);
+                border-radius: 4px;
+
+                &:hover {
+                    color: var(--plm-text-dark);
+                    background-color: var(--plm-bg-medium-15);
+                }
+            }
+        }
+
+        // Flat toolbar icon buttons (expand all / collapse all / toggle).
+        .bom-tree-btn {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 28px;
+            height: 28px;
+            color: var(--plm-text-darker);
+            border: 1px solid var(--plm-bg-medium-45);
+            border-radius: 4px;
+            background-color: var(--plm-text-light);
+
+            &:hover {
+                color: var(--plm-blue);
+                border-color: var(--plm-blue);
+            }
+        }
+
+        // Tree body: no inner scroll — the tree grows and the page scrolls.
+        .bom-tree {
+            padding: 8px 8px 4px;
+        }
+
+        .bom-tree-foot {
+            padding: 8px 16px;
+            border-top: 1px solid var(--plm-bg-medium-25);
+            font-size: small;
+            color: var(--plm-text-darker);
+        }
+
+        // One row per part: chevron | type glyph | name | meta. The IPN is not
+        // shown inline — it appears as a hover tooltip (see .node-tip).
+        // Full-width, single line (ellipsis), hoverable. position: relative is
+        // the containing block for the .node-tip tooltip.
+        .node-row {
+            position: relative;
+            display: grid;
+            grid-template-columns: 20px 18px minmax(0, 1fr) auto;
+            align-items: center;
+            gap: 6px;
+            margin: 1px 0;
+            padding: 4px 8px;
+            border-radius: 4px;
+            border-left: 2px solid transparent;
+
+            &:hover {
+                background-color: var(--plm-orange-08);
+                .node-name {
+                    color: var(--plm-orange);
+                }
+            }
+        }
+
+        // The root row reads bolder (it is the variant's top part).
+        .node-root {
+            > .node-row .node-name {
+                font-weight: bold;
+            }
+        }
+
+        // Persistent marker for the node shown in the details pane: an orange
+        // tint with an orange left accent bar instead of the orange underlined
+        // link (Round 7b, §17) — the detail pane is always next to the tree, so
+        // the highlight only needs to be findable.
+        //
+        // Scoped to the node's own row with > .node-row: child nodes are nested
+        // inside the selected node's .subnode-list, so a bare descendant
+        // selector would mark the whole subtree of a selected assembly.
+        .node-selected {
+            > .node-row {
+                background-color: var(--plm-orange-14);
+                border-left-color: var(--plm-orange);
+
+                .node-name {
+                    color: var(--plm-orange);
+                    text-decoration: underline;
+                }
+            }
+        }
+
+        // Chevron in a 20x20 round hit area; the glyph rotates smoothly between
+        // the expanded (down) and collapsed (right) state.
+        .node-toggle {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+
+            .node-chevron {
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                width: 20px;
+                height: 20px;
+                color: var(--plm-text-darker);
+                border-radius: 50%;
+
+                &:hover {
+                    color: var(--plm-blue);
+                    background-color: var(--plm-bg-medium-15);
+                }
+
+                i {
+                    transition: transform 0.15s ease;
+                }
+
+                i.rotated {
+                    transform: rotate(-90deg);
+                }
+            }
+
+            // Leaf rows carry an invisible placeholder so the chevron column
+            // keeps its width and the rows stay column-aligned.
+            .node-chevron-spacer {
+                display: inline-block;
+                width: 20px;
+                height: 20px;
+            }
+        }
+
+        // Type glyph: folder = assembly, cube = component.
+        .node-type {
+            font-size: 14px;
+            text-align: center;
+            color: var(--plm-blue);
+        }
+
+        // Category icon (own image file) replaces the type glyph when the part's
+        // category has one — square, contained, filling the same 18px column.
+        .node-cat-icon {
+            display: block;
+            width: 18px;
+            height: 18px;
+            object-fit: contain;
+        }
+
+        // "TOP" pill on the variant's root row (classical BOM report
+        // convention); it sits inside the label column.
+        .node-badge {
+            flex: none;
+            padding: 2px 6px;
+            font-size: 11px;
+            font-weight: bold;
+            letter-spacing: 0.06em;
+            color: var(--plm-text-light);
+            border-radius: 8px;
+            background-color: var(--plm-bg-medium);
+        }
+
+        // Label column: "TOP" badge (root only), the part name (the clickable
+        // link) and the out-of-flow .node-tip tooltip — one flex line that
+        // shrinks as a unit, so the name takes all the slack space.
+        .node-label {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            min-width: 0;
+        }
+
+        .node-name {
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            color: var(--plm-text-dark);
+            text-decoration: none;
+            font-size: 0.9em;
+        }
+
+        // IPN hover tooltip: invisible until the row is hovered for ~0.5s, then
+        // fades in (the delay lives on the :hover rule, so fading out on
+        // mouse-leave is instant + 0.25s). Absolutely positioned above the row
+        // (containing block: .node-row), out of flow, never intercepts the
+        // pointer. Chip styling mirrors the .node-badge pill.
+        .node-tip {
+            position: absolute;
+            bottom: calc(100% + 6px);
+            left: 8px;
+            z-index: 30;
+            padding: 3px 8px;
+            font-size: 11px;
+            line-height: 1.3;
+            white-space: nowrap;
+            color: var(--plm-text-light);
+            background-color: var(--plm-bg-medium);
+            border-radius: 4px;
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity 0.25s ease;
+            transition-delay: 0s;
+        }
+
+        .node-row:hover .node-tip {
+            opacity: 1;
+            transition-delay: 0.45s;
+        }
+
+        // RoHS/REACH status dots next to the node label: one per regulation the
+        // part's category requires, colored by the calculated subtree aggregate
+        // (reuses the compliance-badge-* color classes of the detail pane).
+        .node-compliance {
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+            flex: none;
+        }
+
+        .compliance-dot {
+            display: inline-block;
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background-color: var(--plm-text-darker);
+
+            &.compliance-badge-ok {
+                background-color: #2E7D32;
+            }
+
+            &.compliance-badge-auto {
+                background-color: #66BB6A;
+            }
+
+            &.compliance-badge-unknown {
+                background-color: var(--plm-orange);
+            }
+
+            &.compliance-badge-bad {
+                background-color: #C62828;
+            }
+
+            &.compliance-badge-na {
+                background-color: var(--plm-text-darker);
+            }
+        }
+
+        // Right-aligned meta: the bordered quantity pill.
+        .node-meta {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+            gap: 2px;
+        }
+
+        .qty-pill {
+            padding: 1px 7px;
+            font-size: 12px;
+            line-height: 1.3;
+            color: var(--plm-orange);
+            border: 1px solid var(--plm-orange);
+            border-radius: 10px;
+            background-color: var(--plm-orange-20);
+        }
+
+        // Search states: a matched row gets a yellow-orange marker on its name;
+        // rows not on the path to a match are dimmed while the filter is active.
+        .node-search-hit {
+            .node-name {
+                background-color: var(--plm-orange-25);
+            }
+        }
+
+        .node-search-dim {
+            opacity: 0.45;
+        }
+
+        // "Loading children…" affordance while acquireSubNodes() is fetching;
+        // the left offset lines it up with the name column of the row above.
+        .node-status {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            margin: 2px 0 2px 64px;
+            font-size: 12px;
+            font-style: italic;
+            color: var(--plm-text-darker);
+        }
+
+        // Muted note for a composite without children in this variant.
+        .node-empty {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            margin: 2px 0 2px 64px;
+            font-size: 12px;
+            font-style: italic;
+            color: var(--plm-text-darker);
+        }
+
+        // Children: shown via x-show in the fragment (from `open`, or from
+        // `searchVisible` while a search is active). Each nested list draws a
+        // 1px vertical guide (border-left) plus a short horizontal tick at
+        // every row, so depth is visible at a glance.
+        .subnode-list {
+            margin: 0 0 2px 16px;
+            padding-left: 12px;
+            border-left: 1px solid var(--plm-bg-medium-30);
+
+            .subnode {
+                position: relative;
+
+                &::before {
+                    content: '';
+                    position: absolute;
+                    left: -12px;
+                    top: 14px;
+                    width: 12px;
+                    border-top: 1px solid var(--plm-bg-medium-30);
+                }
+            }
+        }
+
+        .bom-details {
+            margin: 0;
+
+            display: inline-block;
+            width: 40%;
+
+            // Card look so the pane reads as one panel instead of a bare
+            // collection of tables.
+            background-color: var(--plm-bg-light);
+            border: 1px solid var(--plm-bg-medium-35);
+            border-radius: 6px;
+            // box-shadow: 0 1px 3px var(--plm-bg-dark-10);
+            padding: 12px 16px;
+
+            // While another node is being loaded, the previous node's content
+            // stays visible but dimmed, then swaps atomically to the new content —
+            // no collapse/re-expand flash between selections.
+            transition: opacity 0.15s ease;
+
+            &.switching {
+                opacity: 0.55;
+            }
+
+            // Panel header: part description on the left, the revision logo
+            // (or a default "profile image" placeholder) in the top right.
+            .details-header {
+                display: flex;
+                align-items: flex-start;
+                justify-content: space-between;
+                gap: 12px;
+                margin-bottom: 12px;
+
+                h3 {
+                    margin-bottom: 0;
+                    padding-left: 10px;
+                    border-left: 3px solid var(--plm-blue);
+                }
+            }
+
+            // Revision logo in the panel header (served from the inline
+            // download route).
+            .bom-logo-link {
+                display: inline-block;
+                flex: none;
+                line-height: 0;
+
+                &:hover {
+                    .bom-logo {
+                        box-shadow: 0 1px 4px var(--plm-bg-dark-35);
+                    }
+                }
+            }
+
+            .bom-logo {
+                max-width: 96px;
+                max-height: 72px;
+                width: auto;
+                height: auto;
+                border: 1px solid var(--plm-bg-medium-40);
+                border-radius: 4px;
+                background-color: var(--plm-text-light);
+            }
+
+            // Default "profile image" shown when no logo is attached; the glyph
+            // doubles as the link to the editor's Logo tab when one is offered.
+            .bom-logo-default {
+                flex: none;
+                width: 56px;
+                height: 56px;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                border: 1px solid var(--plm-bg-medium-40);
+                border-radius: 4px;
+                background-color: var(--plm-text-light);
+
+                a {
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                }
+
+                i {
+                    font-size: 34px;
+                    color: var(--plm-text-darker);
+                }
+
+                a:hover i {
+                    color: var(--plm-blue);
+                }
+            }
+
+            .section {
+
+                margin-bottom: 14px;
+
+                // Section title row; the action link (edit/manage) sits on the
+                // right of the title, belonging to its section.
+                .section-header {
+                    display: flex;
+                    justify-content: space-between;
+                    align-items: baseline;
+                    margin-bottom: 6px;
+
+                    h4 {
+                        margin-bottom: 0;
+                        font-size: 12px;
+                        font-weight: bold;
+                        text-transform: uppercase;
+                        letter-spacing: 0.04em;
+                        color: var(--plm-text-darker);
+                    }
+                }
+
+                .section-link {
+                    font-size: small;
+                    color: var(--plm-blue);
+                    text-decoration: none;
+
+                    &:hover {
+                        text-decoration: underline;
+                    }
+
+                    i {
+                        margin-right: 4px;
+                    }
+                }
+
+                table {
+                    width: 100%;
+                    background-color: var(--plm-text-light);
+                    border: 1px solid var(--plm-bg-medium-20);
+                    border-radius: 4px;
+
+                    th,
+                    td {
+                        border: 1px solid var(--plm-bg-medium-15);
+                        text-align: left;
+                        padding: 4px 8px;
+                        font-size: 13px;
+                    }
+
+                    th {
+                        padding-top: 3px;
+                        padding-bottom: 3px;
+                        font-size: 11px;
+                        text-transform: uppercase;
+                        letter-spacing: 0.03em;
+                        color: var(--plm-text-darker);
+                    }
+
+                    // Uniform attribute-name column across all detail-pane
+                    // tables (Round 11): fits the longest label ("MANUFACTURER",
+                    // 11px bold — the UA stylesheet makes th bold — + 0.03em
+                    // letter-spacing = 94.4px text, + 16px horizontal padding =
+                    // 110.4px, measured against assets/fonts/opensans; these
+                    // tables are content-box, so the padding is in addition to
+                    // the width — 112px leaves a small safety margin).
+                    th:first-child {
+                        width: 112px;
+                        min-width: 112px;
+                    }
+
+                    // Product-page links (manufacturer / supplier name cells):
+                    // blue anchor, underline on hover — same language as the
+                    // .section-link above.
+                    a {
+                        color: var(--plm-blue);
+                        text-decoration: none;
+                        word-break: break-all;
+
+                        &:hover {
+                            text-decoration: underline;
+                        }
+                    }
+                }
+
+                // RoHS/REACH compliance badges: colored status pills in the
+                // Compliance section (Required / N-A / manual / calculated).
+                // The tree status dots (.compliance-dot) reuse the
+                // compliance-badge-* color classes.
+                .compliance-badge {
+                    display: inline-block;
+                    padding: 1px 8px;
+                    border: 1px solid;
+                    border-radius: 10px;
+                    font-size: 11px;
+                    line-height: 1.5;
+                    white-space: nowrap;
+
+                    &.compliance-badge-ok {
+                        color: #2E7D32;
+                        border-color: #2E7D32;
+                        background-color: rgba(#2E7D32, 0.1);
+                    }
+
+                    &.compliance-badge-auto {
+                        color: #66BB6A;
+                        border-color: #66BB6A;
+                        background-color: rgba(#66BB6A, 0.1);
+                    }
+
+                    &.compliance-badge-unknown {
+                        color: var(--plm-orange);
+                        border-color: var(--plm-orange);
+                        background-color: var(--plm-orange-10);
+                    }
+
+                    &.compliance-badge-bad {
+                        color: #C62828;
+                        border-color: #C62828;
+                        background-color: rgba(#C62828, 0.1);
+                    }
+
+                    &.compliance-badge-na {
+                        color: var(--plm-text-darker);
+                        border-color: var(--plm-text-darker);
+                        background-color: var(--plm-bg-light);
+                    }
+
+                    &.compliance-badge-req {
+                        color: var(--plm-blue);
+                        border-color: var(--plm-blue);
+                        background-color: var(--plm-blue-10);
+                    }
+                }
+
+                // Manual-vs-calculated divergence, applied on top of the badge
+                // color class — the solid fill marks that the two disagree.
+                .compliance-badge.compliance-warn {
+                    color: var(--plm-text-light);
+                    border-color: var(--plm-orange);
+                    background-color: var(--plm-orange);
+                }
+
+                .compliance-badge.compliance-bad {
+                    color: var(--plm-text-light);
+                    border-color: #C62828;
+                    background-color: #C62828;
+                }
+
+                // Row dimmed when the part's category does not require the
+                // regulation (it is not counted in the BOM aggregation).
+                tr.compliance-row-na {
+                    opacity: 0.55;
+                }
+
+                .compliance-note {
+                    margin-top: 4px;
+                    font-size: 11px;
+                    color: var(--plm-text-darker);
+                }
+
+                // Supplier rows nested under a manufacturer (MPN) block.
+                .supplier-block {
+                    margin-top: 6px;
+                    padding-left: 10px;
+                    border-left: 2px solid var(--plm-blue);
+
+                    h5 {
+                        margin-bottom: 4px;
+                    }
+                }
+
+                .doc-link {
+                    color: var(--plm-blue);
+                    text-decoration: none;
+
+                    &:hover {
+                        text-decoration: underline;
+                    }
+                }
+
+                .doc-icon {
+                    font-size: 14px;
+
+                    &.doc-icon-pdf {
+                        color: #C62828;
+                    }
+
+                    &.doc-icon-doc {
+                        color: var(--plm-blue);
+                    }
+
+                    &.doc-icon-xls {
+                        color: #2E7D32;
+                    }
+
+                    &.doc-icon-generic {
+                        color: var(--plm-text-darker);
+                    }
+                }
+
+                .empty {
+                    font-size: small;
+                    color: var(--plm-text-darker);
+                    font-style: italic;
+                    padding: 4px 0;
+                }
+
+                // File-name caption for the attached logo (the image itself is
+                // shown in the panel header); links to the inline download.
+                .logo-caption {
+                    display: inline-block;
+                    font-size: small;
+                    color: var(--plm-blue);
+                    text-decoration: none;
+                    word-break: break-all;
+
+                    &:hover {
+                        text-decoration: underline;
+                    }
+                }
+
+                i {
+                    margin-right: 10px;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,33 @@
+:root {
+    // Theme-Defaults (= aktuelle synthhead-wiki-Theme-Werte).
+    // Das Wiki darf jede dieser Variablen in
+    // scss/userall/07-plugin-plm.scss overrideen (lädt später, gewinnt
+    // per Cascade).
+    --plm-blue: #579DFF;
+    --plm-blue-10: rgba(87, 157, 255, 0.1);
+    --plm-blue-35: rgba(87, 157, 255, 0.35);
+    --plm-orange: #ED830D;
+    --plm-orange-08: rgba(237, 131, 13, 0.08);
+    --plm-orange-10: rgba(237, 131, 13, 0.1);
+    --plm-orange-14: rgba(237, 131, 13, 0.14);
+    --plm-orange-15: rgba(237, 131, 13, 0.15);
+    --plm-orange-20: rgba(237, 131, 13, 0.2);
+    --plm-orange-25: rgba(237, 131, 13, 0.25);
+    --plm-bg-dark: #0F0F0F;
+    --plm-bg-dark-10: rgba(15, 15, 15, 0.1);
+    --plm-bg-dark-35: rgba(15, 15, 15, 0.35);
+    --plm-bg-medium: #383838;
+    --plm-bg-medium-15: rgba(56, 56, 56, 0.15);
+    --plm-bg-medium-20: rgba(56, 56, 56, 0.2);
+    --plm-bg-medium-25: rgba(56, 56, 56, 0.25);
+    --plm-bg-medium-30: rgba(56, 56, 56, 0.3);
+    --plm-bg-medium-35: rgba(56, 56, 56, 0.35);
+    --plm-bg-medium-40: rgba(56, 56, 56, 0.4);
+    --plm-bg-medium-45: rgba(56, 56, 56, 0.45);
+    --plm-bg-medium-50: rgba(56, 56, 56, 0.5);
+    --plm-bg-light: #EFEFEF;
+    --plm-text-light: #F7F7F7;
+    --plm-text-darker: #808080;
+    --plm-text-darker-40: rgba(128, 128, 128, 0.4);
+    --plm-text-dark: #383838;
+}
