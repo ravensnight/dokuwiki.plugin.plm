@@ -106,7 +106,7 @@ class syntax_plugin_plm extends DokuWiki_Syntax_Plugin
             switch ($context->type) {
 
                 case 'bom2':
-                    // plm:bom > MC1210F-BLACK                    
+                    // plm:bom > EXAMPLE-PRODUCT-A                
                     $macro = new PlmBom2();
                     break;
 

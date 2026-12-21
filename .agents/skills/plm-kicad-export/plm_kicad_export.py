@@ -904,7 +904,7 @@ def classify_compliance(pdf_path):
 _INVISIBLE = re.compile(r"[\u200b\u200c\u200d\u200e\u200f\ufeff]")
 
 # Window spec extraction, calibrated 2026-12-16 line-exactly against the
-# seven MC1210F datasheets (see the plan log in
+# seven EXAMPLE-PRODUCT datasheets (see the plan log in
 # ~/AI/plans/2026-12-16-plm-desc-ipn-enrichment.md):
 #   YAGEO resistor  Resistance Tolerance(67)→1%(69)  Power(75)→0.125 W(77)
 #                   Voltage DC(95)→150 V(97)
