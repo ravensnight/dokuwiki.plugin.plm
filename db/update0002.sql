@@ -1,24 +1,20 @@
 -- ============================================================
--- Documents
+-- 2. Index delta (2026-12-21, consolidation)
 -- ============================================================
--- Attached documents for a part revision.
--- Stored file bytes live on the filesystem (plugin data dir);
--- only metadata and the relative media path are kept here.
+-- Adds the three indexes that exist in the migration history
+-- (update0001/update0004) but were never present in the live
+-- database (the v2 incident, see .agents/plans/plm-enhancements-
+-- plan.md §10.2), so that fresh and live installations converge:
+--   * idx_plm_part_revision_part     (part_id)
+--   * idx_plm_part_revision_status   (status_id)
+--   * idx_plm_product_variant_product (product_id)
 -- ============================================================
 
-CREATE TABLE plm_documents (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    revision_id INTEGER NOT NULL,
-    media_path  TEXT NOT NULL,
-    mime_type   TEXT,
-    size        INTEGER,
-    uploaded_by TEXT,
-    created_at  TEXT,
+CREATE INDEX idx_plm_part_revision_part
+    ON plm_part_revision(part_id);
 
-    FOREIGN KEY (revision_id)
-        REFERENCES plm_part_revision(id)
-        ON UPDATE CASCADE
-        ON DELETE CASCADE
-);
+CREATE INDEX idx_plm_part_revision_status
+    ON plm_part_revision(status_id);
 
-CREATE INDEX idx_plm_documents_revision ON plm_documents(revision_id);
+CREATE INDEX idx_plm_product_variant_product
+    ON plm_product_variant(product_id);
