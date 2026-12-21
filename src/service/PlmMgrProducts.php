@@ -112,10 +112,10 @@ class PlmMgrProducts extends PlmMgrBase {
     {
         $db = PlmDB::get();
 
-        // Find the company
+        // Find the product
         $product = Product::byPk($db, $data['id']);
         if ($product === null) {
-            throw new Exception('Company not found for id: ' . $data['id']);
+            throw new Exception('Product not found for id: ' . $data['id']);
         }
 
         // Delete from database

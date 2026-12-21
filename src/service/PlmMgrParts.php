@@ -11,7 +11,7 @@ class PlmMgrParts extends PlmMgrBase
         if ($key === null) {
 
             // filtered?
-            $partId = $params['partId'];
+            $partId = $params['partId'] ?? null;
             if ($partId === null) {
                 /** @var Part[] $parts */
                 $parts = Part::entries($db);

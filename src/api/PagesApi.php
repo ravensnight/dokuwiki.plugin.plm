@@ -25,6 +25,10 @@ class PagesApi extends AbstractApi {
             return;
         }
 
+        // This route serves raw HTML fragments (injected via x-html); the
+        // writer defaults to application/json, so set the type explicitly.
+        $this->out->contentType = 'text/html; charset=utf-8';
+
         // Load app main page.
         $file = PLM_HTML_DIR . '/' . $view .'.html';
 

@@ -1,10 +1,9 @@
 base   plm
 author Raven's Night
 email  ravensnight@hoheisels-welt.de
-date   2026-08-16
+date   2026-12-21
 name   PLM Plugin
-desc   Provides scripts for a simple plm system. Note: this plugin requires Struct plugin.
+desc   Provides scripts for a simple plm system.
 url    https://dokuwiki.org
 type   syntax
-depends struct
 conflicts
