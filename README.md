@@ -1,133 +1,108 @@
-# PLM DokuWiki Plugin
+# PLM Plugin for DokuWiki
 
-## Purpose
-The PLM (Product Lifecycle Management) plugin provides a comprehensive Single Page Application (SPA) interface for managing product lifecycle data within DokuWiki. It enables users to efficiently manage parts, versions, bill of materials relationships, products, companies, and reference data through a unified administrative console.
+🔵 **What it is:** a self-contained Product Lifecycle Management (PLM) system that
+runs *inside* a DokuWiki installation. It ships a full Single Page Application
+(SPA) for managing parts, part revisions, products, variants, bills of
+materials (BOM), manufacturers/suppliers, documents, logos and category icons —
+plus a read-only BOM explorer for any wiki page.
 
-## Architecture
-This plugin consists of the following application layers:
+The plugin stores all data in a SQLite database (managed by the `sqlite`
+plugin) and serves it through its own REST API. No external services are
+required.
 
-### Integration 
-Responsible for the integration into dokuwiki itself.
-- **Request/Response Handling:** done by `./lib/plugins/plm/action.php`
-- **Page Processing/Rendering:** done by `./lib/plugins/plm/syntax.php`
-- **Custom Javascript:** loaded from `./lib/plugins/plm/js`
+---
 
-### Persistence
-Defines the storage base for PLM objects.
-- **Framework:** uses dokuwiki SQLite plugin (`./lib/plugins/sqlite`) as base. 
-- **Schema Files:** `./lib/plugins/plm/db`
-- **PHP Sources:** `./lib/plugins/plm/persist`
+## Features
 
-### Utilities
-Provides plugin helper classes.
-- **PHP Sources:** `./lib/plugins/plm/util`
+| Area | What you get |
+|---|---|
+| 🔵 **Parts & revisions** | IPN-unique parts, revision tags, workflow status (e.g. In Progress / Released / Obsolete) |
+| 🔵 **Products & variants** | Products with named variants; each variant pins a *root revision* (the BOM top node) |
+| 🔵 **BOM engine** | Revision-to-revision BOM structure with quantity + designators, per-variant applicability (any-match filter), recursive CTE queries (count, ancestors, compliance) |
+| 🔵 **Manufacturers / suppliers** | MPN rows (unique manufacturer part number, optional product-page URL) and SPN rows (unique supplier part number per supplier, optional URL) |
+| 🔵 **Documents** | Per-revision document uploads (20 MB default limit) with document categories, rename, per-category drop canvases, authed download |
+| 🔵 **Logos & icons** | Per-revision logo (replace-on-reupload), per-category icon (used in the BOM tree) |
+| 🔵 **RoHS / REACH compliance** | Per-revision manual/auto status + comment, per-category requirement flags, worst-status BOM aggregation (calculated, never stored) |
+| 🔵 **BOM explorer** | `bom2` macro: interactive tree (search, expand/collapse, refresh, part count, compliance dots) with a detail pane |
+| 🔵 **Permissions** | Two DokuWiki groups (`plm_reader`, `plm_author`), CSRF protection, three-layer access gating (API / macro / UI) |
 
-### Services
-Defines controller services that handle UI/API requests, fetch/write data to persistence and reply data to UI/API.
-- **PHP Sources:** `./lib/plugins/plm/service`
+## Documentation index
 
-### UI
-Implements macros, being inserted to dokuwiki pages.
-- **PHP Sources:** `./lib/plugins/plm/macro`
+| Document | Contents |
+|---|---|
+| [`docs/01-concepts.md`](docs/01-concepts.md) | Domain model: parts, revisions, BOM, compliance — with the logical object model diagram |
+| [`docs/02-dependencies.md`](docs/02-dependencies.md) | DokuWiki, PHP, `sqlite` plugin, Alpine.js, SCSS build, optional tools |
+| [`docs/03-installation.md`](docs/03-installation.md) | Setup, database auto-migration, groups, ACL, page examples |
+| [`docs/04-configuration.md`](docs/04-configuration.md) | Macro JSON config, URL parameters, theme variables |
+| [`docs/05-permissions.md`](docs/05-permissions.md) | Groups → permissions, API roles, CSRF, three-layer model |
+| [`docs/06-page-integration.md`](docs/06-page-integration.md) | Macro syntax `<!plm:…!>`, parameters, deep links, error behavior |
+| [`docs/07-user-guide.md`](docs/07-user-guide.md) | Per-view walkthrough: Products, Parts, Revision, Master Data, BOM |
+| [`docs/08-troubleshooting.md`](docs/08-troubleshooting.md) | Migrations, CSRF 403s, known data issues, recovery procedures |
+| [`docs/developer/README.md`](docs/developer/README.md) | Architecture overview, layers, SPA flow, file inventory |
+| [`docs/developer/data-model.md`](docs/developer/data-model.md) | All 18 tables, physical ERD, migration mechanism, file storage |
+| [`docs/developer/api.md`](docs/developer/api.md) | Complete REST API reference (all routes, payloads, status codes) |
+| [`docs/developer/services.md`](docs/developer/services.md) | Service layer: facade, the 15 sub-services, factories, validation |
+| [`docs/developer/persistence.md`](docs/developer/persistence.md) | Persistence layer: DAOs, base classes, layout migrations |
+| [`docs/developer/frontend.md`](docs/developer/frontend.md) | Front-end: Alpine providers, controllers, ItemContainer, SCSS build |
 
-### API
-Provides the PLM plugin REST API. This one is involved by *Request/Response Handling*
-- **PHP Sources:** `./lib/plugins/plm/api`
+## Quick start
 
-## Key Components
-
-### Data Models
-The plugin implements a comprehensive data model with the following entities:
-- **Core Entities**: Parts, Part Versions, Categories, Status, Companies, Products, Product Variants, BOM relationships
-- **Database Schema**: Complex relational structure with proper foreign key constraints and cascening behaviors
-
-### Service Layer
-Provides core business logic and data orchestration:
-- **PlmManagerService**: Main service layer for fetching data related to the PLM Manager views
-- **Specialized Services**: PlmMgrParts, PlmMgrVersions, PlmMgrProducts, PlmMgrCompanies, PlmMgrMasterdata
-- **Business Logic Separation**: Clear separation between API routing and business logic
-
-## Database Schema
-The plugin implements a complex relational database schema designed for product lifecycle management:
-
-### Core Entities
-- **Categories**: Product category definitions with sort order and active status
-- **Status**: Part version status definitions (e.g., draft, released, deprecated)
-- **Companies**: Organization definitions with company types
-- **Parts**: Product component definitions with IPN (Internal Part Number)
-- **Part Versions**: Version tracking for parts with major/revision numbers
-- **Products**: Product definitions with product IDs
-- **Product Variants**: Product variant definitions linked to products
-- **BOM Relationships**: Bill of Materials relationships between parts and their components
-
-### Relationships
-- Parts have many versions (one-to-many)
-- Versions can be linked to products and variants
-- BOM relationships define hierarchical component structures
-- All relationships have proper foreign key constraints with cascading behavior
-
-## Architecture Notes
-- **SPA Logic**: Managed via `js/manager.js` interacting with `api/` endpoints.
-- **Schema Coverage**: Covers all entities defined in `db/update0001.sql`.
-- **JavaScript Integration**: Custom JavaScript components interact with API endpoints to provide SPA functionality
-
-## JavaScript Integration
-The plugin includes JavaScript components that provide SPA functionality:
-
-### Manager JavaScript
-- **File**: `js/manager.js`
-- **Functionality**: Provides SPA logic for the manager interface
-- **Communication**: Interacts with API endpoints for data management
-- **Features**: CRUD operations, real-time updates, UI state management
-
-### Integration Pattern
-- JavaScript components are loaded via DokuWiki's JavaScript system
-- Communicate with API endpoints using AJAX requests
-- Handle user interactions and update UI based on API responses
-- Provide responsive, interactive user experience
-
-## Macro Components
-The plugin implements the following UI components through DokuWiki macros:
-
-### Main Components
-- **plm:manager**: A Single Page Application (SPA) for full CRUD management of Parts, Versions, and BOMs. It acts as the primary administrative console for the plugin.
-- **plm:bom**: Bill of Materials rendering component
-
-### Component Features
-- Each macro component has specific functionality and parameters
-- All components integrate with the service layer for data access
-- Responsive UI that updates based on data changes
-
-## Usage Examples
-
-### Basic Usage
-```
-{{plm:manager}}
+```text
+<!plm:manager!>
 ```
 
-### Advanced Usage
-```
-{{plm:bom variant="my_variant_name"}}
-```
-
-### Configuration Parameters
-```
-{{plm:manager}}
-{{plm:bom variant="my_variant_name"}}
+```text
+<!plm:bom2
+{"variant": "EXAMPLE-PRODUCT-A", "admin-page": "plm:admin"}
+!>
 ```
 
-## Technical Specifications
+🟠 The macro syntax is the **container form** `<!plm:…!>` — *not* the classic
+DokuWiki `{{plm:…}}` double-brace form. Details and all parameters:
+[`docs/06-page-integration.md`](docs/06-page-integration.md).
 
-### Service Layer Details
-The service layer is designed with the following characteristics:
-- **Stateless Design**: All services are stateless and designed for re-use across different UI components
-- **Database Integration**: Services utilize the persistence layer for all database operations
-- **Data Transformation**: Services handle data transformation and formatting for UI presentation
-- **Error Handling**: Comprehensive error handling with meaningful error messages
-- **Performance**: Optimized for efficient data retrieval and processing
+## Repository layout (short)
 
-### Database Schema Features
-- **Foreign Key Constraints**: All relationships are properly enforced with foreign key constraints
-- **Indexing Strategy**: Strategic indexing for common query patterns
-- **Data Integrity**: Constraint checking for data validation
-- **Referential Integrity**: Cascade and restrict behaviors for maintaining data consistency
+```
+lib/plugins/plm/
+├── action.php          # DokuWiki action plugin: REST API routing + CSRF token hook
+├── syntax.php          # DokuWiki syntax plugin: <!plm:…!> container macro
+├── init.php            # loads/registers all plugin PHP classes
+├── script.js           # loads all JavaScript in fixed order
+├── plugin.info.txt     # plugin metadata
+├── db/                 # SQL migrations (update0001 = full schema, update0002 = index delta)
+├── src/
+│   ├── api/            # REST API route handlers
+│   ├── macro/          # macro implementations (PlmAdmin, PlmBom2)
+│   ├── persist/        # DAOs + database access (PlmDB, DbObject)
+│   ├── service/        # business logic (PlmMgrService + 15 sub-services)
+│   └── util/           # helpers (PlmAuth, PlmCsrf, writers, HTML builders)
+├── res/
+│   ├── html/           # SPA shell + per-view HTML fragments
+│   ├── js/plm/         # Alpine.js controllers and helpers
+│   └── js/             # bundled frameworks (alpine.min.js, htmx.min.js)
+├── scss/               # SCSS sources (compiled to style.css)
+└── docs/               # this documentation
+```
+
+Full file inventory and layer responsibilities:
+[`docs/developer/README.md`](docs/developer/README.md).
+
+## Changelog
+
+The plugin lives in a git repository; the authoritative changelog is the git
+history. From inside the plugin directory:
+
+```bash
+git log --oneline
+git log --stat -n 20
+```
+
+## Conventions used in these docs
+
+- 🔵 **core concept / info** · 🟠 **note / warning** · ✅ **verified against
+  code** · ⚠️ **quirk / discrepancy** · 🔴 **error / blocker**
+- All diagrams are Mermaid, themed with the plugin palette (blue `#579DFF`,
+  orange `#ED830D`).
+- Code facts were verified against the source; file/line references point at
+  the state this documentation was written.
