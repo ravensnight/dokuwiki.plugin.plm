@@ -4,6 +4,5 @@ plans
 build/
 # Python bytecode caches from the skill scripts
 __pycache__/
-# but keep the plugin's agent plans (living enhancement plan) tracked
-!.agents/plans/
+
 
