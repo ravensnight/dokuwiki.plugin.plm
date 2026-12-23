@@ -5,13 +5,17 @@ Path grammar (canonical, lower-case folder names):
     /                                        root
     /parts                                   all parts
     /parts/<ipn>                             part detail
-    /parts/<ipn>/<revtag>                    revision detail
-    /parts/<ipn>/<revtag>/bom[/<ipn>/<revtag>...]   BOM (no variant filter)
+    /parts/<ipn>/<revId>                     revision detail
+    /parts/<ipn>/<revId>/bom[/<ipn>/<revId>...]   BOM (no variant filter)
     /products                                all products
     /products/<name>                         product detail
     /products/<name>/variants[/<vname>]      variants / variant detail
-    /products/<name>/variants/<vname>/bom[/<ipn>/<revtag>...]  BOM (filtered)
-    /categories /companies /document-categories /statuses  master data
+    /products/<name>/variants/<vname>/bom[/<ipn>/<revId>...]  BOM (filtered)
+
+Revisions are addressed by their numeric revision ID (the ID shown in the
+part detail and BOM tables). Revision tags usually contain '/' and spaces
+and are therefore not usable as path segments; a tag that contains neither
+is accepted as a fallback.
 
 A `Location` is just a canonical path string plus its parsed segments; the
 `Model` resolves it against the API (with per-session caches) into a context
@@ -47,10 +51,10 @@ class Location:
     segments: list = field(default_factory=list)
     kind: str = "root"
     part_ipn: str = ""
-    rev_tag: str = ""
+    rev_ref: str = ""  # revision id (primary) or plain tag (fallback)
     product_name: str = ""
     variant_name: str = ""
-    bom_path: list = field(default_factory=list)  # [(ipn, revtag), ...] below root
+    bom_path: list = field(default_factory=list)  # [(ipn, revref), ...] below root
 
     @classmethod
     def parse(cls, path):
@@ -73,13 +77,13 @@ class Location:
             if len(segs) == 2:
                 self.kind = "part"
                 return
-            self.rev_tag = segs[2]
+            self.rev_ref = segs[2]
             if len(segs) == 3:
                 self.kind = "revision"
                 return
             if segs[3] != "bom":
                 raise ModelError(
-                    "unknown path segment: %s (expected a revision tag or 'bom')"
+                    "unknown path segment: %s (expected a revision id or 'bom')"
                     % "/".join(segs[:4])
                 )
             self._parse_bom_tail(segs[4:])
@@ -113,7 +117,7 @@ class Location:
     def _parse_bom_tail(self, rest):
         if len(rest) % 2 != 0:
             raise ModelError(
-                "BOM drill-down segments come in <ipn>/<revision> pairs: %s"
+                "BOM drill-down segments come in <ipn>/<revId> pairs: %s"
                 % "/".join(rest)
             )
         self.bom_path = list(zip(rest[0::2], rest[1::2]))
@@ -128,6 +132,18 @@ class Location:
         """True where a revision is the current object (revision path or a
         BOM node - a BOM node is a revision with its BOM context)."""
         return self.kind in ("revision", "bom")
+
+    def parent(self):
+        """The Location one level up. BOM drill-down pairs (<ipn>/<revId>)
+        pop as a unit so the result is always a valid path; at the root the
+        location stays put (bash semantics)."""
+        if not self.segments:
+            return self
+        if self.kind == "bom" and self.bom_path:
+            segs = self.segments[:-2]
+        else:
+            segs = self.segments[:-1]
+        return Location.parse("/" + "/".join(segs))
 
 
 def join_path(current, target):
@@ -227,11 +243,25 @@ class Model:
                 return part
         raise NotFound("no part with IPN '%s'" % ipn)
 
-    def find_revision(self, part_id, tag):
+    def find_revision(self, part_id, ref):
+        """Resolve a revision reference of a part.
+
+        A numeric reference is matched against the revision ID (the primary
+        addressing mode); anything else is matched against the revision tag
+        (fallback - tags containing '/' or spaces can never appear here).
+        """
+        if ref.isdigit():
+            for rev in self.versions():
+                if rev.get("part_id") == part_id and str(rev.get("id")) == ref:
+                    return rev
+            raise NotFound("part id %s has no revision with id %s" % (part_id, ref))
         for rev in self.versions():
-            if rev.get("part_id") == part_id and rev.get("revisionTag") == tag:
+            if (
+                rev.get("part_id") == part_id
+                and str(rev.get("revisionTag") or "").casefold() == ref.casefold()
+            ):
                 return rev
-        raise NotFound("part id %s has no revision '%s'" % (part_id, tag))
+        raise NotFound("part id %s has no revision '%s'" % (part_id, ref))
 
     def revision_by_id(self, revision_id):
         for rev in self.versions():
@@ -257,14 +287,30 @@ class Model:
                 return cat
         return None
 
-    def find_bom_child(self, parent_id, variant_id, ipn, tag):
-        for child in self.bom_children(parent_id, variant_id):
+    def find_bom_child(self, parent_id, variant_id, ipn, ref):
+        """Resolve a BOM drill-down pair <ipn>/<revId> under a parent node.
+
+        A numeric reference is matched against the child's revision ID (the
+        IPN must agree as well); anything else falls back to tag matching.
+        """
+        children = self.bom_children(parent_id, variant_id)
+        if ref.isdigit():
+            for child in children:
+                if (
+                    str(child.get("part_ipn") or "").casefold() == ipn.casefold()
+                    and str(child.get("id")) == ref
+                ):
+                    return child
+            raise NotFound(
+                "no BOM child '%s/%s' under parent id %s" % (ipn, ref, parent_id)
+            )
+        for child in children:
             if (
                 child.get("part_ipn", "").casefold() == ipn.casefold()
-                and child.get("revisionTag") == tag
+                and str(child.get("revisionTag") or "").casefold() == ref.casefold()
             ):
                 return child
-        raise NotFound("no BOM child '%s/%s' under parent id %s" % (ipn, tag, parent_id))
+        raise NotFound("no BOM child '%s/%s' under parent id %s" % (ipn, ref, parent_id))
 
     # -- context resolution ------------------------------------------------
 
@@ -285,7 +331,7 @@ class Model:
         if loc.kind in ("part", "revision"):
             ctx["part"] = self.find_part(loc.part_ipn)
         if loc.kind in ("revision",):
-            ctx["revision"] = self.find_revision(ctx["part"]["id"], loc.rev_tag)
+            ctx["revision"] = self.find_revision(ctx["part"]["id"], loc.rev_ref)
         if loc.kind in ("product", "variants", "variant"):
             ctx["product"] = self.find_product(loc.product_name)
         if loc.kind in ("variant",):
@@ -298,7 +344,7 @@ class Model:
                 ctx["root_revision_id"] = ctx["variant"]["revisionId"]
             else:
                 ctx["part"] = self.find_part(loc.part_ipn)
-                ctx["revision"] = self.find_revision(ctx["part"]["id"], loc.rev_tag)
+                ctx["revision"] = self.find_revision(ctx["part"]["id"], loc.rev_ref)
                 ctx["root_revision_id"] = ctx["revision"]["id"]
             node_id = ctx["root_revision_id"]
             node = None

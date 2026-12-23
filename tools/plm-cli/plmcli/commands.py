@@ -277,6 +277,7 @@ def cmd_ls(sess, args, flags):
         ]
         rows = [
             [
+                r.get("id"),
                 pal.blue(r.get("revisionTag") or ""),
                 _status_name(model, r.get("statusId")),
                 compliance_badge(pal, r.get("rohsStatus")),
@@ -286,9 +287,9 @@ def cmd_ls(sess, args, flags):
         ]
         text += "\n\n" + pal.bold("Revisions")
         text += "\n" + render_table(
-            pal, ["TAG", "STATUS", "ROHS", "REACH"], rows
+            pal, ["ID", "TAG", "STATUS", "ROHS", "REACH"], rows
         )
-        text += "\n" + pal.dim("cd <tag> to enter a revision")
+        text += "\n" + pal.dim("cd <id> to enter a revision")
         emit(sess, text, json_data=part)
         return
 
@@ -443,6 +444,7 @@ def cmd_ls(sess, args, flags):
                 qty_text_cell = pal.gray(qty_text_cell)
             rows.append(
                 [
+                    child.get("id"),
                     pal.blue(child.get("part_ipn") or ""),
                     child.get("revisionTag") or "",
                     qty_text_cell,
@@ -457,11 +459,11 @@ def cmd_ls(sess, args, flags):
         text = pal.bold(title)
         text += "\n" + render_table(
             pal,
-            ["IPN", "TAG", "QTY", "DESIGNATORS", "ROHS", "REACH"],
+            ["ID", "IPN", "TAG", "QTY", "DESIGNATORS", "ROHS", "REACH"],
             rows,
         )
         text += "\n" + pal.dim(
-            "cd <ipn>/<tag> to drill down, cd .. to go up, tree for the full tree"
+            "cd <ipn>/<id> to drill down, cd .. to go up, tree for the full tree"
         )
         emit(sess, text, json_data=children)
         return
@@ -721,14 +723,14 @@ def cmd_search(sess, args, flags):
     rows = []
     for part in model.parts():
         haystack = " ".join(
-            [part.get("ipn") or "", part.get("description") or ""].casefold()
-        )
+            [part.get("ipn") or "", part.get("description") or ""]
+        ).casefold()
         if needle in haystack:
             rows.append([pal.blue("/parts/" + part.get("ipn")), "part", part.get("description") or ""])
     for product in model.products():
         haystack = " ".join(
-            [product.get("name") or "", product.get("description") or ""].casefold()
-        )
+            [product.get("name") or "", product.get("description") or ""]
+        ).casefold()
         if needle in haystack:
             rows.append([pal.blue("/products/" + product.get("name")), "product", product.get("description") or ""])
     if not rows:
@@ -750,7 +752,7 @@ def _require_revision(sess):
     if not sess.location.in_revision:
         raise UsageError(
             "this command needs a revision context",
-            "cd into /parts/<ipn>/<tag> or a BOM node first",
+            "cd into /parts/<ipn>/<revId> or a BOM node first",
         )
     rev = sess.model.revision_context(sess.resolved)
     if rev is None:
@@ -784,6 +786,8 @@ def cmd_compliance_set(sess, args, flags):
         )
     status = args[1].lower() if len(args) > 1 else None
     comment = flags.get("comment", _UNSET)
+    if comment is None:
+        comment = _UNSET  # flag default None means "not provided"
     if status is not None and status not in COMPLIANCE_STATUSES:
         raise UsageError(
             "invalid status '%s'" % status,
@@ -866,6 +870,25 @@ def cmd_cd(sess, args, flags):
         return
     if not target:
         target = "/"
+    if ".." in target.split("/"):
+        # '..' pops one Location level per segment, and BOM drill-down pairs
+        # pop as a unit (Location.parent); trailing segments are re-joined
+        # relative to the result
+        base = sess.location
+        rest = []
+        for seg in target.split("/"):
+            if seg in ("", "."):
+                continue
+            if seg == "..":
+                if base.segments:
+                    base = base.parent()
+            else:
+                rest.append(seg)
+        target = join_path(base.path, "/".join(rest))
+    else:
+        # relative targets resolve against the current location (join_path
+        # leaves absolute targets unchanged)
+        target = join_path(sess.location.path, target)
     target = _expand_bom_shortcut(sess.model, target)
     try:
         loc = Location.parse(target)
@@ -930,7 +953,13 @@ def cmd_doc_import(sess, args, flags):
         display_name = os.path.basename(src)
         try:
             if src.startswith(("http://", "https://")):
-                data, display_name = model.client.fetch_file(src)
+                try:
+                    data, display_name = model.client.fetch_file(src)
+                except urllib.error.URLError as exc:
+                    # URLError covers connection refused/reset and HTTP
+                    # error responses (HTTPError is a subclass)
+                    reason = getattr(exc, "reason", None) or str(exc)
+                    raise UsageError("cannot fetch %s: %s" % (src, reason))
                 suffix = os.path.splitext(display_name)[1]
                 tmp = tempfile.NamedTemporaryFile(
                     prefix="plmcli-", suffix=suffix, delete=False
@@ -1043,9 +1072,11 @@ def cmd_remove(sess, args, flags):
 
 def cmd_help(sess, args, flags):
     if args:
-        cmd = find_command(args[0])
+        # match_command first: longest name wins, so 'help compliance set'
+        # finds 'compliance set', not 'compliance'
+        cmd, _rest = match_command(args)
         if cmd is None:
-            cmd, _rest = match_command(args)  # multi-word names: 'help doc import'
+            cmd = find_command(args[0])
         if cmd is None:
             raise UsageError("unknown command '%s'" % " ".join(args), "try 'help' for the list")
         pal = sess.pal
@@ -1376,7 +1407,7 @@ def check_context(cmd, sess):
     if cmd.context == "revision" and not sess.location.in_revision:
         raise UsageError(
             "'%s' needs a revision context" % cmd.name,
-            "cd into /parts/<ipn>/<tag> or a BOM node first",
+            "cd into /parts/<ipn>/<revId> or a BOM node first",
         )
     if cmd.context == "bom" and sess.location.kind not in ("bom", "variant"):
         raise UsageError(

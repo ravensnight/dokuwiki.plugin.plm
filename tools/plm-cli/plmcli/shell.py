@@ -111,11 +111,13 @@ class Shell:
             elif kind == "parts":
                 tokens = [p.get("ipn") for p in model.parts() if p.get("ipn")]
             elif kind == "part":
+                # revisions are addressed by their numeric id (tags contain
+                # '/' and are not valid path segments)
                 part = self.sess.resolved["part"]
                 tokens = [
-                    r.get("revisionTag")
+                    str(r.get("id"))
                     for r in model.versions()
-                    if r.get("part_id") == part.get("id") and r.get("revisionTag")
+                    if r.get("part_id") == part.get("id") and r.get("id") is not None
                 ]
                 tokens.append("bom")
             elif kind == "revision":
@@ -141,9 +143,9 @@ class Shell:
                     else resolved["root_revision_id"]
                 )
                 tokens = [
-                    "%s/%s" % (c.get("part_ipn"), c.get("revisionTag"))
+                    "%s/%s" % (c.get("part_ipn"), c.get("id"))
                     for c in model.bom_children(parent_id, resolved["variant_id"])
-                    if c.get("part_ipn") and c.get("revisionTag")
+                    if c.get("part_ipn") and c.get("id") is not None
                 ]
             else:
                 tokens = []
@@ -187,6 +189,7 @@ class Shell:
                 line = input(self._prompt())
             except EOFError:
                 print()
+                self._last_code = 0
                 break
             except KeyboardInterrupt:
                 print()
@@ -194,12 +197,17 @@ class Shell:
             line = line.strip()
             if not line:
                 continue
+            # an explicit exit/quit (and Ctrl-D) is a clean termination:
+            # the error of the last command was already reported, the
+            # shell itself exits 0 (bash semantics)
             if line in ("exit", "quit"):
+                self._last_code = 0
                 break
             try:
                 dispatch(self.sess, line.split())
                 self._last_code = 0
             except ExitRequested:
+                self._last_code = 0
                 break
             except CommandError as exc:
                 self._last_code = exc.code

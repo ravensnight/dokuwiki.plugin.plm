@@ -75,7 +75,7 @@ def _help_text(pal):
         + "  %s <command> [path] [flags]   run one command and exit "
         "(single-shot)\n" % PROG
         + "\n"
-        + "  path: the location to operate on, e.g. /parts/IPN-A1/A "
+        + "  path: the location to operate on, e.g. /parts/IPN-A1/7 "
         "(absolute, or\n"
         + "  relative to /). For path_first commands it comes before the "
         "command's\n"
@@ -163,13 +163,12 @@ def _build_parser():
         action="store_true",
         help="skip TLS certificate verification (local self-signed wikis)",
     )
-    parser.add_argument(
-        "command",
-        nargs="*",
-        metavar="COMMAND",
-        help="command line (single-shot mode); omit for the interactive "
-        "shell",
-    )
+    # No `command` positional on purpose: argparse with a nargs="*" positional
+    # drops the remaining positionals when a global flag appears anywhere in
+    # the command line (verified: parse_args(['get','--json','/parts/x'])
+    # fails, parse_args(['get','/parts/x']) works). We therefore parse only
+    # the global flags with parse_known_args() and keep every other token,
+    # in order, as the command line (see main()).
     return parser
 
 
@@ -246,7 +245,7 @@ def main(argv=None):
     """CLI entry point; returns the process exit code."""
     if argv is None:
         argv = sys.argv[1:]
-    args = _build_parser().parse_args(argv)
+    args, unknown = _build_parser().parse_known_args(argv)
     pal = Palette(enabled=sys.stdout.isatty() and not args.no_color)
 
     if args.password:
@@ -258,7 +257,7 @@ def main(argv=None):
             file=sys.stderr,
         )
 
-    tokens = args.command or []
+    tokens = unknown
 
     # local commands (install/remove): pure file operations, run before
     # any config/auth handling (plan §5)
@@ -308,19 +307,19 @@ def main(argv=None):
     resolved = model.resolve(location)
 
     # path_first commands: the first positional argument is the location
-    if cmd is not None and cmd.path_first:
-        _matched, rest = match_command(tokens)
-        if _matched is not None:
-            path, rest = _extract_path(_matched, rest)
-            if path is not None:
-                try:
-                    location, resolved = _resolve_target(model, path)
-                except CommandError as exc:
-                    print(pal.red("error: %s" % exc.message), file=sys.stderr)
-                    if exc.hint:
-                        print(pal.dim("hint: %s" % exc.hint), file=sys.stderr)
-                    return exc.code
-            tokens = _matched.name.split(" ") + rest
+    # (match_command, not find_command - multi-word names like 'doc import')
+    matched, rest = match_command(tokens)
+    if matched is not None and matched.path_first:
+        path, rest = _extract_path(matched, rest)
+        if path is not None:
+            try:
+                location, resolved = _resolve_target(model, path)
+            except CommandError as exc:
+                print(pal.red("error: %s" % exc.message), file=sys.stderr)
+                if exc.hint:
+                    print(pal.dim("hint: %s" % exc.hint), file=sys.stderr)
+                return exc.code
+        tokens = matched.name.split(" ") + rest
 
     sess = Session(
         model=model,

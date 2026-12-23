@@ -91,7 +91,7 @@ interactive shell.
 /                                  # root: folders + entry points
 /parts                             # all parts (IPN, description, revision tags)
 /parts/IPN-A1                      # one part (details + its revisions)
-/parts/IPN-A1/A                    # one part revision (attributes, compliance,
+/parts/IPN-A1/7                    # one part revision (attributes, compliance,
                                    #   MPN/SPN, documents, logo)
 /products                          # all products
 /products/EXAMPLE-PRODUCT          # one product (its variants)
@@ -100,11 +100,16 @@ interactive shell.
                                    #   (error with the variant list when there
                                    #   is more than one variant)
 /products/EXAMPLE-PRODUCT/V1/bom   # the BOM of one variant (root node)
-/products/EXAMPLE-PRODUCT/V1/bom/IPN-B2/B
+/products/EXAMPLE-PRODUCT/V1/bom/IPN-B2/12
                                    # a BOM node (one level of children,
                                    #   quantity, compliance aggregate)
 /categories, /companies, ...       # master data folders
 ```
+
+Revisions are addressed by their **numeric revision ID** (the `ID` column
+of the part-detail and BOM tables) — revision tags usually contain `/`
+and spaces and are not valid path segments. A tag that contains neither
+is accepted as a fallback.
 
 `cd` only changes the location when the target exists; a dead path is an
 error. `cd -` / `back` returns to the previous location (stack, like bash).
