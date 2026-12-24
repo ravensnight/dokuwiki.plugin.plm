@@ -157,6 +157,12 @@ class Revision extends DbObject {
      */
     public function save(PlmDB $db): void
     {
+        // Tag convention (2026-12-24): tags must be addressable as a single
+        // path segment — reject "/" on every write (create + update).
+        if (str_contains($this->revisionTag, '/')) {
+            throw new Exception('Revision tag must not contain "/" (path-addressing convention).');
+        }
+
         if (empty($this->pk)) {
             // Create new part version - get a new ID and insert
             $q = "INSERT INTO plm_part_revision (revision_tag, part_id, status_id, rohs_status, reach_status, rohs_comment, reach_comment)
