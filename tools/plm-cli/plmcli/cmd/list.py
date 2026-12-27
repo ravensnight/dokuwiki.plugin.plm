@@ -484,58 +484,63 @@ def _list_masterdata(sess):
 def _list_masterdata_sub(sess, sub, rows):
     pal = sess.pal
     if sub == "categories":
+        items = sorted(rows, key=lambda c: str(c.get("name") or "").casefold())
         rows = [
             [
                 pal.blue("/masterdata/part-cats/" + sanitize_segment(str(c.get("name") or ""))),
                 c.get("name") or "",
                 c.get("iconUrl") or "",
             ]
-            for c in sorted(rows, key=lambda c: str(c.get("name") or "").casefold())
+            for c in items
         ]
         headers = ["PATH", "NAME", "ICON"]
         json_data = [
-            {"name": c.get("name"), "iconUrl": c.get("iconUrl")} for c in rows
+            {"name": c.get("name"), "iconUrl": c.get("iconUrl")} for c in items
         ]
     elif sub == "companies":
         types = {
             t.get("id"): t.get("name")
             for t in sess.model.company_types()
         }
+        items = sorted(rows, key=lambda c: str(c.get("name") or "").casefold())
         rows = [
             [
                 pal.blue("/masterdata/firms/" + sanitize_segment(str(c.get("name") or ""))),
                 c.get("name") or "",
-                types.get(c.get("companyId"), c.get("companyId") or ""),
+                types.get(c.get("typeId"), c.get("typeId") or ""),
             ]
-            for c in sorted(rows, key=lambda c: str(c.get("name") or "").casefold())
+            for c in items
         ]
         headers = ["PATH", "NAME", "TYPE"]
         json_data = [
-            {"name": c.get("name"), "type": types.get(c.get("companyId"))}
-            for c in rows
+            {"name": c.get("name"), "type": types.get(c.get("typeId"))}
+            for c in items
         ]
     elif sub == "documentcategories":
+        items = sorted(rows, key=lambda c: str(c.get("name") or "").casefold())
         rows = [
             [
                 pal.blue("/masterdata/doc-cats/" + sanitize_segment(str(c.get("name") or ""))),
                 c.get("name") or "",
             ]
-            for c in sorted(rows, key=lambda c: str(c.get("name") or "").casefold())
+            for c in items
         ]
         headers = ["PATH", "NAME"]
-        json_data = [{"name": c.get("name")} for c in rows]
+        json_data = [{"name": c.get("name")} for c in items]
     else:  # status
+        items = sorted(rows, key=lambda s: str(s.get("name") or "").casefold())
         rows = [
             [
                 pal.blue("/masterdata/stats/" + sanitize_segment(str(s.get("name") or ""))),
                 s.get("name") or "",
                 s.get("description") or "",
             ]
-            for s in sorted(rows, key=lambda s: str(s.get("name") or "").casefold())
+            for s in items
         ]
         headers = ["PATH", "NAME", "DESCRIPTION"]
         json_data = [
-            {"name": s.get("name"), "description": s.get("description")} for s in rows
+            {"name": s.get("name"), "description": s.get("description")}
+            for s in items
         ]
     emit(
         sess,

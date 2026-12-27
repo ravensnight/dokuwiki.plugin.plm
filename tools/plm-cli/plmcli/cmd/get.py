@@ -55,22 +55,14 @@ def _current_json(sess):
             count=count,
         )
     if kind == "bom":
-        variant_id = resolved["variant_id"]
-        parent_id = (
-            resolved["bom_node"]["id"]
-            if resolved["bom_node"] is not None
-            else resolved["root_revision_id"]
-        )
+        # the current object is the BOM node itself (a part + revision with
+        # quantity/designators/variantIDs); 'list' shows its children
         node = (
             resolved["bom_node"]
             if resolved["bom_node"] is not None
-            else model.revision_by_id(parent_id)
+            else model.revision_by_id(resolved["root_revision_id"])
         )
-        return {
-            "node": node,
-            "children": model.bom_children(parent_id, variant_id),
-            "variantId": variant_id,
-        }
+        return node
     if kind == "mparts":
         return model.part_manufacturers(resolved["part"].get("id"))
     if kind == "mpn":

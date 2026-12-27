@@ -249,11 +249,12 @@ class Shell:
 
     def _complete(self, text, state):
         line = readline.get_line_buffer()
-        if line.startswith(" "):
+        # the current word is the line's suffix; something non-blank before
+        # it means a command word is already there (later word)
+        before = line[: len(line) - len(text)]
+        if before.strip():
             # later word: path-segment completion against the current location
             candidates = list(self._entry_tokens())
-            if not line.strip():
-                candidates.append("..")
         else:
             # first word: command names + aliases (prefix match)
             candidates = []
