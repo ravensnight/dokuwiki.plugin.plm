@@ -20,7 +20,8 @@ from .commands import (
     Session,
     dispatch,
 )
-from .model import ROOT_ENTRIES, Location, Model
+from .location import ROOT_ENTRIES, Location
+from .model import Model
 
 
 HISTORY_PATH = os.path.join(

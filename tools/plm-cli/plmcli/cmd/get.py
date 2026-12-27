@@ -3,7 +3,7 @@
 import json
 
 from ..commands import Command, UsageError, emit
-from ..model import ROOT_ENTRIES
+from ..location import ROOT_ENTRIES
 
 
 def _current_json(sess):

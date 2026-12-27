@@ -1,7 +1,7 @@
 """The 'cd' command (absolute or relative paths, 'cd -' back-stack)."""
 
 from ..commands import Command, UsageError
-from ..model import Location, ModelError, join_path
+from ..location import Location, ModelError, join_path
 
 
 def _expand_bom_shortcut(model, target):

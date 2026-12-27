@@ -22,7 +22,7 @@ from dataclasses import dataclass
 
 from .api import ApiError
 from .display import compliance_badge, render_table
-from .model import ModelError, NotFound
+from .location import ModelError, NotFound
 
 
 # -- errors ---------------------------------------------------------------

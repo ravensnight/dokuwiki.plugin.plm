@@ -34,7 +34,8 @@ from .commands import (
 from .cmd.cd import _expand_bom_shortcut
 from .config import Config, ConfigError, load as load_config
 from .display import Palette, render_table
-from .model import Location, Model, ModelError, NotFound, join_path
+from .location import Location, ModelError, NotFound, join_path
+from .model import Model
 
 PROG = "plm"
 

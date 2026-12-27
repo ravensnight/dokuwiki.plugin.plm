@@ -11,7 +11,7 @@ from ..commands import (
     emit,
 )
 from ..display import compliance_badge, kv_table, render_table
-from ..model import ROOT_ENTRIES
+from ..location import ROOT_ENTRIES
 
 
 def cmd_ls(sess, args, flags):
