@@ -233,7 +233,7 @@ def _require_revision(sess):
     if not sess.location.in_revision:
         raise UsageError(
             "this command needs a revision context",
-            "cd into /parts/<ipn>/<revId> or a BOM node first",
+            "cd into /parts/<category>/<ipn>/<tag> or a BOM node first",
         )
     rev = sess.model.revision_context(sess.resolved)
     if rev is None:
@@ -294,6 +294,12 @@ def _post_with_confirm(sess, path, file_path, fields, display_name):
 # NOTE: every name the cmd/ modules import from this module is defined above
 # this line. Keep it that way.
 
+# RoHS/REACH status enum (mirrors the plugin's plm_part_revision values).
+# The compliance commands (round 3) and the compliance table builder share
+# this tuple.
+COMPLIANCE_STATUSES = ("unknown", "auto_conform", "reviewed_conform", "non_conform")
+
+
 from .cmd import COMMANDS  # noqa: E402
 
 REGISTRY = list(COMMANDS)
@@ -310,9 +316,8 @@ def find_command(name):
 
 
 def match_command(tokens):
-    """Match a token list against the registry (longest name wins, so
-    'compliance set' beats 'compliance'). Returns (cmd, rest_tokens) or
-    (None, None)."""
+    """Match a token list against the registry (longest name wins).
+    Returns (cmd, rest_tokens) or (None, None)."""
     best = None
     best_len = 0
     for cmd in REGISTRY:
@@ -330,13 +335,13 @@ def check_context(cmd, sess):
     """Validate the current location against the command's context."""
     if cmd.context == "revision" and not sess.location.in_revision:
         raise UsageError(
-            "'%s' needs a revision context" % cmd.name,
-            "cd into /parts/<ipn>/<revId> or a BOM node first",
+            "'%s' needs a revision context",
+            "cd into /parts/<category>/<ipn>/<tag> or a BOM node first",
         )
-    if cmd.context == "bom" and sess.location.kind not in ("bom", "variant"):
+    if cmd.context == "bom" and sess.location.kind not in ("bom", "rev-bom"):
         raise UsageError(
             "'%s' needs a BOM context" % cmd.name,
-            "cd into a .../bom or .../variants/<v>/bom path first",
+            "cd into a /bom/… path first",
         )
 
 
@@ -367,4 +372,4 @@ def dispatch(sess, tokens):
     except NotFound as exc:
         raise NotFoundError(str(exc))
     except ModelError as exc:
-        raise UsageError(str(exc), "try 'ls' to see where you can go")
+        raise UsageError(str(exc), "try 'list' to see where you can go")

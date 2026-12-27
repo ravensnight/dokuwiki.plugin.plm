@@ -2,26 +2,24 @@
 
 from ..commands import Command, UsageError, emit
 from ..display import qty_text
+from ..location import composite_segment
 
 
 def cmd_tree(sess, args, flags):
     loc, resolved = sess.location, sess.resolved
-    if loc.kind not in ("bom", "variant"):
+    if loc.kind not in ("bom", "rev-bom"):
         raise UsageError(
             "tree needs a BOM context",
-            "cd into a BOM first (…/bom or …/variants/<v>/bom)",
+            "cd into a BOM first (/bom/<seg>, a product tree, or <tag>/bom)",
         )
     pal, model = sess.pal, sess.model
     max_depth = int(flags.get("depth") or 3)
     variant_id = resolved["variant_id"]
-    if loc.kind == "variant":
-        root_id = resolved["root_revision_id"]
-    else:
-        root_id = (
-            resolved["bom_node"]["id"]
-            if resolved["bom_node"] is not None
-            else resolved["root_revision_id"]
-        )
+    root_id = (
+        resolved["bom_node"]["id"]
+        if resolved["bom_node"] is not None
+        else resolved["root_revision_id"]
+    )
 
     lines = []
     counter = {"nodes": 0, "truncated": 0}
@@ -48,9 +46,16 @@ def cmd_tree(sess, args, flags):
                 extension = "    " if last else "│   "
                 walk(child.get("id"), prefix + extension, level + 1)
 
-    root_label = "BOM"
-    if variant_id is not None:
-        root_label += " of variant '%s'" % resolved["variant"].get("name")
+    node = (
+        resolved["bom_node"]
+        if resolved["bom_node"] is not None
+        else resolved["bom_root_node"]
+    )
+    root_label = "BOM of '%s'" % composite_segment(
+        str(node.get("part_ipn") or ""), str(node.get("revisionTag") or "")
+    )
+    if resolved["variant"] is not None:
+        root_label += " (variant '%s')" % resolved["variant"].get("name")
     lines.append(pal.bold(root_label))
     walk(root_id, "", 1)
 
@@ -89,8 +94,9 @@ COMMANDS = [
         example="tree --depth 5",
         detail=(
             "Walks the BOM below the current node, one level per indentation. "
-            "Needs a BOM context (a .../bom path or a variant). The footer "
-            "shows the server-side part count (variant BOMs)."
+            "Needs a BOM context (/bom/<seg>, a product tree, or a revision's "
+            "bom/ folder - standalone BOMs are unfiltered). The footer shows "
+            "the server-side part count for variant BOMs."
         ),
         flags=(("depth", True, "3"),),
         context="bom",

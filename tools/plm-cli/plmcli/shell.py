@@ -20,7 +20,15 @@ from .commands import (
     Session,
     dispatch,
 )
-from .location import ROOT_ENTRIES, Location
+from .location import (
+    MASTERDATA_SUBS,
+    ROOT_ENTRIES,
+    UNCAT,
+    Location,
+    ModelError,
+    composite_segment,
+    sanitize_segment,
+)
 from .model import Model
 
 
@@ -107,47 +115,130 @@ class Shell:
         tokens = []
         try:
             kind = loc.kind
+            resolved = self.sess.resolved
             if kind == "root":
                 tokens = [name for name, _desc in ROOT_ENTRIES]
             elif kind == "parts":
-                tokens = [p.get("ipn") for p in model.parts() if p.get("ipn")]
-            elif kind == "part":
-                # revisions are addressed by their numeric id (tags contain
-                # '/' and are not valid path segments)
-                part = self.sess.resolved["part"]
                 tokens = [
-                    str(r.get("id"))
-                    for r in model.versions()
-                    if r.get("part_id") == part.get("id") and r.get("id") is not None
+                    sanitize_segment(str(c.get("name") or ""))
+                    for c in model.categories()
+                    if c.get("name")
                 ]
-                tokens.append("bom")
+                if any(p.get("categoryId") is None for p in model.parts()):
+                    tokens.append(UNCAT)
+            elif kind == "category":
+                cat = resolved["category"]
+                cat_id = cat.get("id") if cat else None
+                tokens = [
+                    p.get("ipn")
+                    for p in model.parts()
+                    if (cat_id is None and p.get("categoryId") is None)
+                    or p.get("categoryId") == cat_id
+                ]
+            elif kind == "part":
+                # revisions: the sanitized tag is primary, the numeric ID
+                # the fallback - offer both
+                part = resolved["part"]
+                tokens = ["mparts"]
+                for r in model.versions():
+                    if r.get("part_id") != part.get("id"):
+                        continue
+                    try:
+                        ref = sanitize_segment(str(r.get("revisionTag") or ""))
+                    except ModelError:
+                        ref = str(r.get("id"))
+                    for tok in dict.fromkeys((ref, str(r.get("id")))):
+                        if tok and tok not in tokens:
+                            tokens.append(tok)
+            elif kind == "mparts":
+                # MPN rows: sanitized MPN primary, numeric row ID fallback
+                for m in model.part_manufacturers(resolved["part"].get("id")):
+                    try:
+                        ref = sanitize_segment(str(m.get("mpn") or ""))
+                    except ModelError:
+                        ref = str(m.get("id"))
+                    for tok in dict.fromkeys((ref, str(m.get("id")))):
+                        if tok and tok not in tokens:
+                            tokens.append(tok)
+            elif kind == "mpn":
+                tokens = ["sparts"]
             elif kind == "revision":
-                tokens = ["bom"]
+                tokens = ["bom", "docs", "used-in"]
+            elif kind in ("bom", "rev-bom"):
+                if kind == "bom":
+                    parent_id = (
+                        resolved["bom_node"]["id"]
+                        if resolved["bom_node"] is not None
+                        else resolved["root_revision_id"]
+                    )
+                    variant_id = resolved["variant_id"]
+                else:
+                    parent_id = resolved["root_revision_id"]
+                    variant_id = None
+                tokens = [
+                    composite_segment(
+                        str(c.get("part_ipn") or ""), str(c.get("revisionTag") or "")
+                    )
+                    for c in model.bom_children(parent_id, variant_id)
+                    if c.get("part_ipn") and c.get("revisionTag")
+                ]
+            elif kind == "bom-root":
+                tokens = [
+                    composite_segment(
+                        str(n.get("part_ipn") or ""), str(n.get("revisionTag") or "")
+                    )
+                    for n in model.bom_discovery()
+                    if n.get("part_ipn") and n.get("revisionTag")
+                ]
+            elif kind == "docs":
+                docs = model.documents(resolved["revision"].get("id"))
+                for d in docs:
+                    cid = d.get("categoryId")
+                    if cid is None:
+                        cat_name = UNCAT
+                    else:
+                        cat = model.find_doc_category(str(cid))
+                        cat_name = (cat or {}).get("name") or UNCAT
+                    ref = sanitize_segment(str(cat_name))
+                    if ref not in tokens:
+                        tokens.append(ref)
+            elif kind == "docs-cat":
+                cat = resolved["doc_category"]
+                for d in model.documents(resolved["revision"].get("id")):
+                    if (cat is None and d.get("categoryId") is None) or (
+                        cat is not None
+                        and str(d.get("categoryId")) == str(cat.get("id"))
+                    ):
+                        try:
+                            ref = sanitize_segment(str(d.get("fileName") or ""))
+                        except ModelError:
+                            ref = str(d.get("id"))
+                        if ref not in tokens:
+                            tokens.append(ref)
+            elif kind == "products":
+                tokens = [
+                    sanitize_segment(str(p.get("name") or ""))
+                    for p in model.products()
+                    if p.get("name")
+                ]
             elif kind == "product":
                 tokens = [
-                    v.get("name")
+                    sanitize_segment(str(v.get("name") or ""))
                     for v in model.variants_for_product(
-                        self.sess.resolved["product"].get("id")
+                        resolved["product"].get("id")
                     )
                     if v.get("name")
                 ]
-                tokens.append("variants")
-            elif kind == "variants":
-                tokens = []
             elif kind == "variant":
-                tokens = ["bom"]
-            elif kind == "bom":
-                resolved = self.sess.resolved
-                parent_id = (
-                    resolved["bom_node"]["id"]
-                    if resolved["bom_node"] is not None
-                    else resolved["root_revision_id"]
-                )
+                root = model.revision_by_id(resolved["variant"].get("revisionId"))
                 tokens = [
-                    "%s/%s" % (c.get("part_ipn"), c.get("id"))
-                    for c in model.bom_children(parent_id, resolved["variant_id"])
-                    if c.get("part_ipn") and c.get("id") is not None
+                    composite_segment(
+                        str(root.get("part_ipn") or ""),
+                        str(root.get("revisionTag") or ""),
+                    )
                 ]
+            elif kind == "masterdata":
+                tokens = sorted(MASTERDATA_SUBS)
             else:
                 tokens = []
         except Exception:
@@ -164,8 +255,7 @@ class Shell:
             if not line.strip():
                 candidates.append("..")
         else:
-            # first word: command names + aliases (prefix match, so
-            # 'compliance' also offers 'compliance set')
+            # first word: command names + aliases (prefix match)
             candidates = []
             for cmd in REGISTRY:
                 for name in (cmd.name,) + tuple(cmd.aliases):

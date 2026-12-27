@@ -31,7 +31,6 @@ from .commands import (
     match_command,
     raise_from_api,
 )
-from .cmd.cd import _expand_bom_shortcut
 from .config import Config, ConfigError, load as load_config
 from .display import Palette, render_table
 from .location import Location, ModelError, NotFound, join_path
@@ -67,20 +66,19 @@ def _help_text(pal):
         + "\n"
         + "A filesystem-style console for the PLM REST API: navigate parts, "
         "products,\n"
-        + "variants and BOMs like directories; read attributes; import "
-        "documents;\n"
-        + "set RoHS/REACH compliance.\n"
+        + "variants and BOMs like directories; list and read data; search.\n"
         + "\n"
         + "usage:\n"
         + "  %s                    start the interactive shell\n" % PROG
         + "  %s <command> [path] [flags]   run one command and exit "
         "(single-shot)\n" % PROG
         + "\n"
-        + "  path: the location to operate on, e.g. /parts/IPN-A1/7 "
-        "(absolute, or\n"
+        + "  path: the location to operate on, e.g. "
+        "/parts/<category>/<ipn>/<tag> (absolute, or\n"
         + "  relative to /). For path_first commands it comes before the "
         "command's\n"
-        + "  own arguments (e.g. %s get /parts/IPN-A1 part_ipn).\n" % PROG
+        + "  own arguments (e.g. %s get /parts/ELP/IPN-A1/Rev.-A part_ipn).\n"
+        % PROG
         + "\n"
         + "global flags:\n"
         + "  -h, --help         show this help (generated from the command "
@@ -205,11 +203,9 @@ def _extract_path(cmd, rest):
 
 def _resolve_target(model, path):
     """Resolve a single-shot path argument into (Location, context).
-    Relative paths are taken against the root location; the
-    `/products/<name>/bom` shortcut applies (plan §3)."""
+    Relative paths are taken against the root location."""
     try:
         target = join_path("/", path)
-        target = _expand_bom_shortcut(model, target)
         location = Location.parse(target)
         return location, model.resolve(location)
     except ApiError as exc:
@@ -220,8 +216,8 @@ def _resolve_target(model, path):
         raise NotFoundError(str(exc))
     except ModelError as exc:
         raise UsageError(
-            str(exc), "locations start with /parts, /products or a master "
-            "data folder (see 'ls /')"
+            str(exc), "locations start with /parts, /bom, /products or a "
+            "master data folder (see 'list /')"
         )
 
 
@@ -308,7 +304,7 @@ def main(argv=None):
     resolved = model.resolve(location)
 
     # path_first commands: the first positional argument is the location
-    # (match_command, not find_command - multi-word names like 'doc import')
+    # (match_command, not find_command - multi-word command names)
     matched, rest = match_command(tokens)
     if matched is not None and matched.path_first:
         path, rest = _extract_path(matched, rest)

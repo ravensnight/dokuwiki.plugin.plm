@@ -119,7 +119,10 @@ class Model:
     # -- lookups ----------------------------------------------------------
 
     def find_category(self, ref):
-        """Resolve a part category: name (casefolded) or numeric ID."""
+        """Resolve a part category: name (casefolded) or numeric ID.
+        `_uncategorized` (a part without category) resolves to None."""
+        if ref is None or ref == UNCAT:
+            return None
         cats = self.categories()
         hits = [
             c for c in cats if str(c.get("name") or "").casefold() == ref.casefold()

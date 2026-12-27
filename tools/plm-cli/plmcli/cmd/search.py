@@ -2,6 +2,7 @@
 
 from ..commands import Command, UsageError, emit
 from ..display import render_table
+from ..location import UNCAT, sanitize_segment
 
 
 def cmd_search(sess, args, flags):
@@ -15,13 +16,17 @@ def cmd_search(sess, args, flags):
             [part.get("ipn") or "", part.get("description") or ""]
         ).casefold()
         if needle in haystack:
-            rows.append([pal.blue("/parts/" + part.get("ipn")), "part", part.get("description") or ""])
+            cat = model.category_by_id(part.get("categoryId"))
+            cat_name = (cat or {}).get("name") or UNCAT
+            path = "/parts/%s/%s" % (sanitize_segment(str(cat_name)), part.get("ipn"))
+            rows.append([pal.blue(path), "part", part.get("description") or ""])
     for product in model.products():
         haystack = " ".join(
             [product.get("name") or "", product.get("description") or ""]
         ).casefold()
         if needle in haystack:
-            rows.append([pal.blue("/products/" + product.get("name")), "product", product.get("description") or ""])
+            path = "/products/" + sanitize_segment(str(product.get("name") or ""))
+            rows.append([pal.blue(path), "product", product.get("description") or ""])
     if not rows:
         emit(sess, pal.dim("no match for '%s'" % args[0]), json_data=[])
         return
@@ -41,7 +46,8 @@ COMMANDS = [
         example="search capacitor",
         detail=(
             "Client-side substring search over all part IPNs/descriptions "
-            "and product names. Results are cd-able paths."
+            "and product names/descriptions. Results are cd-able paths "
+            "(/parts/<category>/<ipn>, /products/<name>)."
         ),
         context="any",
     ),
