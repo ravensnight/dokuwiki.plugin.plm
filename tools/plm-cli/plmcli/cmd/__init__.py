@@ -1,0 +1,44 @@
+"""Command handlers, one file per command.
+
+Each module defines its handler function(s) plus a `COMMANDS` list of
+`Command` specs; `__init__` aggregates them into the `COMMANDS` list
+imported by `plmcli.commands` (the original registry order is preserved
+so the help output is unchanged).
+
+Import rule: a module in this package may import shared names from
+`..commands`, but only those defined *above* the `from .cmd import ...`
+line in `commands.py` (the cmd package is imported while that module is
+still initializing).
+"""
+
+from .ls import COMMANDS as _LS
+from .cd import COMMANDS as _CD
+from .back import COMMANDS as _BACK
+from .pwd import COMMANDS as _PWD
+from .get import COMMANDS as _GET
+from .tree import COMMANDS as _TREE
+from .search import COMMANDS as _SEARCH
+from .compliance import COMMANDS as _COMPLIANCE
+from .doc import COMMANDS as _DOC
+from .refresh import COMMANDS as _REFRESH
+from .config_cmd import COMMANDS as _CONFIG
+from .local import COMMANDS as _LOCAL
+from .help import COMMANDS as _HELP
+from .exit import COMMANDS as _EXIT
+
+COMMANDS = (
+    _LS
+    + _CD
+    + _BACK
+    + _PWD
+    + _GET
+    + _TREE
+    + _SEARCH
+    + _COMPLIANCE
+    + _DOC
+    + _REFRESH
+    + _CONFIG
+    + _LOCAL
+    + _HELP
+    + _EXIT
+)
