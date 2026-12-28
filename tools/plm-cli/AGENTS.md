@@ -131,6 +131,13 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   `Model.find_*` methods (unknown → exit 3 with candidates), never
   `session._resolve_doc_category` (which exits 1 and passes numeric
   strings through).
+- **Category fields cannot be cleared via the API (verified 2026-12-28):**
+  `PlmMgrParts::update` applies `categoryId ?? 1` (a missing/null value
+  silently becomes category 1), and `PlmMgrDocuments::update` treats a
+  missing/null/empty `categoryId` as "no change" (unknown values degrade to
+  the default category via `resolveCategoryId`). The client therefore
+  rejects empty `category=` values (exit 1) and always sends the explicitly
+  resolved id — there is no "clear category" operation.
 
 ## 7. Location model
 
