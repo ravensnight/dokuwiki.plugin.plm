@@ -1,6 +1,6 @@
 """The 'back' command: return to the previously visited location."""
 
-from ..commands import Command
+from .command import Command
 from .cd import cmd_cd
 
 COMMANDS = [

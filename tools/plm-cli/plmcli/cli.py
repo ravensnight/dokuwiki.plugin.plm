@@ -5,13 +5,13 @@ Two modes (plan §1):
   plm <command> [path] [flags] -> single-shot (same command logic, no state)
 
 The global flags are parsed by argparse; the command line itself (name +
-path + command flags) is handed to the shared `dispatch()` from commands.py,
+path + command flags) is handed to the shared `dispatch()` from session.py,
 which is also what the REPL uses. For path_first commands the first
 positional argument of the single-shot line is the location path
 (consumed here, resolved against the root); the remaining tokens are the
 command's own arguments.
 
-Local commands (install/remove) run before config/auth is touched (plan
+Local commands (install/uninstall) run before config/auth is touched (plan
 §5): they are pure file operations.
 """
 
@@ -20,10 +20,10 @@ import sys
 
 from . import __version__
 from .api import ApiError
-# Order matters (circular import): `..commands` first — it pulls in the cmd
+# Order matters (circular import): `.session` first — it pulls in the cmd
 # package (and with it `.cmd.errors`); importing `.cmd.errors` before
-# `.commands` would start the cmd package while commands.py has not run yet.
-from .commands import REGISTRY, Session, dispatch, find_command, match_command
+# `.session` would start the cmd package while session.py has not run yet.
+from .session import REGISTRY, Session, dispatch, find_command, match_command
 from .cmd.errors import (
     CommandError,
     NotFoundError,

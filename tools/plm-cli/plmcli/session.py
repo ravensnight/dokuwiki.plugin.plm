@@ -1,15 +1,15 @@
-"""Command registry, session infrastructure and dispatch.
+"""Session infrastructure, command registry and dispatch.
 
 The handlers live in the `plmcli.cmd` package (one file per command), the
 error types (the CommandError hierarchy + `raise_from_api`) live in
-`plmcli.cmd.errors`. This module is the switch around them: the
-`Command`/`Session` data structures, flag parsing, output emission, the
-confirm helpers for state-changing requests, the render helpers shared
-by several handlers, and the `dispatch` shared by the REPL and the
-single-shot mode. The REGISTRY (assembled at the bottom) is the single
-source of truth for the help output, the tab completer, the context
-validation and the dispatch — a command without a registry entry does
-not exist.
+`plmcli.cmd.errors`, and the `Command` dataclass (the command spec) lives
+in `plmcli.cmd.command`. This module is the switch around them: the
+`Session` data structure, flag parsing, output emission, the confirm
+helpers for state-changing requests, the render helpers shared by several
+handlers, and the `dispatch` shared by the REPL and the single-shot mode.
+The REGISTRY (assembled at the bottom) is the single source of truth for
+the help output, the tab completer, the context validation and the
+dispatch — a command without a registry entry does not exist.
 
 Import rules:
 - Every name the `cmd/` modules import from here must be defined *above*
@@ -21,6 +21,9 @@ Import rules:
   *after* `from .cmd import COMMANDS`: importing the errors submodule
   first would trigger the `cmd` package __init__, which imports the
   command modules, which need the names defined above.
+- The `Command` dataclass is deliberately NOT imported here: this module
+  only *uses* command objects (from the REGISTRY) and never references
+  the class, so importing it would add nothing but a cycle risk.
 """
 
 import json
@@ -32,26 +35,7 @@ from .display import compliance_badge, render_table
 from .location import ModelError, NotFound
 
 
-# -- command / session data structures -------------------------------------
-
-_UNSET = object()
-
-
-@dataclass
-class Command:
-    name: str
-    handler: object
-    description: str = ""
-    aliases: tuple = ()
-    usage: str = ""
-    detail: str = ""
-    example: str = ""
-    context: str = "any"  # any | revision | bom
-    flags: tuple = ()  # ((long, has_value, default), ...)
-    path_first: bool = False  # single-shot: first positional arg is the path
-    write: bool = False  # state-changing -> confirm in the REPL
-    local: bool = False  # no API/config needed
-    repl_only: bool = False
+# -- session data structure --------------------------------------------------
 
 
 @dataclass

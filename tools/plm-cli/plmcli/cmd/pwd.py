@@ -1,6 +1,7 @@
 """The 'pwd' command: print the full current path."""
 
-from ..commands import Command, emit
+from ..session import emit
+from .command import Command
 from .errors import UsageError
 
 

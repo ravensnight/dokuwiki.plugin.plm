@@ -8,9 +8,8 @@ data. `list **` (recursive, the only supported wildcard) and
 `list assignable` add two special modes.
 """
 
-from ..commands import (
+from ..session import (
     COMPLIANCE_STATUSES,
-    Command,
     _cat_name,
     _compliance_table,
     _root_label,
@@ -19,6 +18,7 @@ from ..commands import (
     emit,
 )
 from ..display import compliance_badge, kv_table, qty_text, render_table
+from .command import Command
 from .errors import NotFoundError, UsageError
 from ..location import (
     ROOT_ENTRIES,

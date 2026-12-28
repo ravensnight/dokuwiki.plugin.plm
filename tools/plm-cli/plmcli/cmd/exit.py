@@ -1,6 +1,6 @@
 """The 'exit'/'quit' command: leave the interactive shell."""
 
-from ..commands import Command
+from .command import Command
 from .errors import ExitRequested
 
 

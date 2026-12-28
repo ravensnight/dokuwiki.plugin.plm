@@ -4,7 +4,8 @@ default (key-value for single objects, a count line for collections - use
 
 import json
 
-from ..commands import Command, emit
+from ..session import emit
+from .command import Command
 from .errors import UsageError
 from ..display import kv_table
 from ..location import ROOT_ENTRIES

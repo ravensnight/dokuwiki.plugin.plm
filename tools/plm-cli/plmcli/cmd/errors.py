@@ -5,9 +5,9 @@ Every command failure is a CommandError (or subclass) carrying an exit code
 single-shot mode both translate it into the process exit code.
 
 Self-Containment rule (circular import): this module must NOT import
-anything from `..commands`. It is imported by the `cmd/` modules while
-`plmcli.commands` is still initializing (via `from .cmd import COMMANDS`
-at the bottom of that module), and `commands.py` itself only imports from
+anything from `..session`. It is imported by the `cmd/` modules while
+`plmcli.session` is still initializing (via `from .cmd import COMMANDS`
+at the bottom of that module), and `session.py` itself only imports from
 here *after* that same line.
 """
 

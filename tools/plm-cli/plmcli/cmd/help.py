@@ -1,12 +1,13 @@
 """The 'help' command: all commands, or details for one."""
 
-from ..commands import Command, emit
+from ..session import emit
+from .command import Command
 from .errors import UsageError
 from ..display import render_table
 
-# NOTE: REGISTRY, find_command and match_command are defined in commands.py
+# NOTE: REGISTRY, find_command and match_command are defined in session.py
 # *after* the `from .cmd import ...` line, so they must not be imported at
-# module level here (the cmd package is imported while commands.py is still
+# module level here (the cmd package is imported while session.py is still
 # initializing). Lazy import inside the handler instead.
 
 
@@ -27,7 +28,7 @@ def _command_json(cmd):
 
 
 def cmd_help(sess, args, flags):
-    from ..commands import REGISTRY, find_command, match_command
+    from ..session import REGISTRY, find_command, match_command
 
     if args:
         # match_command first: longest name wins, so 'help compliance set'

@@ -1,6 +1,7 @@
 """The 'refresh' command: clear the session caches."""
 
-from ..commands import Command, emit
+from ..session import emit
+from .command import Command
 from .errors import UsageError
 
 

@@ -1,16 +1,17 @@
 """Command handlers, one file per command.
 
 Each module defines its handler function(s) plus a `COMMANDS` list of
-`Command` specs; `__init__` aggregates them into the `COMMANDS` list
-imported by `plmcli.commands` (the original registry order is preserved
+`Command` specs (the `Command` dataclass lives in the self-contained
+`.command` module); `__init__` aggregates them into the `COMMANDS` list
+imported by `plmcli.session` (the original registry order is preserved
 so the help output is unchanged).
 
 Import rule: a module in this package may import shared names from
-`..commands`, but only those defined *above* the `from .cmd import ...`
-line in `commands.py` (the cmd package is imported while that module is
+`..session`, but only those defined *above* the `from .cmd import ...`
+line in `session.py` (the cmd package is imported while that module is
 still initializing). The error types (the CommandError hierarchy) live in
 the self-contained `.errors` module and are imported from there, not from
-`..commands`.
+`..session`.
 """
 
 from .list import COMMANDS as _LIST

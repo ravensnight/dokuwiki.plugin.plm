@@ -13,9 +13,9 @@ import os
 import readline
 
 from . import __version__
-# Order matters (circular import): `.commands` first — it pulls in the cmd
+# Order matters (circular import): `.session` first — it pulls in the cmd
 # package (and with it `.cmd.errors`); see the note in cli.py.
-from .commands import REGISTRY, Session, dispatch
+from .session import REGISTRY, Session, dispatch
 from .cmd.errors import CommandError, ExitRequested
 from .location import (
     MASTERDATA_SUBS,
