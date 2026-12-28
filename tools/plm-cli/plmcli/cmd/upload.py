@@ -17,7 +17,13 @@ import tempfile
 import urllib.error
 
 from ..location import UNCAT
-from ..session import _post_with_confirm, _require_revision, _size, emit
+from ..session import (
+    _post_with_confirm,
+    _refresh_resolved,
+    _require_revision,
+    _size,
+    emit,
+)
 from .command import Command
 from .errors import UsageError
 
@@ -116,6 +122,7 @@ def cmd_upload(sess, args, flags):
                 os.unlink(tmp_path)
 
     model.client.clear_caches()
+    _refresh_resolved(sess)
     text = pal.green("uploaded %d document(s) to " % len(uploaded)) + pal.blue(
         "%s/%s" % (rev.get("part_ipn"), rev.get("revisionTag"))
     )

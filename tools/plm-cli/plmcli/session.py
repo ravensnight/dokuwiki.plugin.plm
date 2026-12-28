@@ -226,6 +226,19 @@ def _post_with_confirm(sess, path, file_path, fields, display_name):
         raise_from_api(exc)
 
 
+def _refresh_resolved(sess):
+    """Re-resolve the current location into sess.resolved after a write.
+
+    The context dict is a snapshot taken when the location was entered
+    (cd / single-shot resolve); client.clear_caches() alone would leave
+    `get` showing the pre-write state until the next cd. Failures keep
+    the old context - the write itself already succeeded."""
+    try:
+        sess.resolved = sess.model.resolve(sess.location)
+    except (ModelError, ApiError):
+        pass
+
+
 # -- registry (assembled from the cmd/ package) -----------------------------
 # NOTE: every name the cmd/ modules import from this module is defined above
 # this line. Keep it that way.

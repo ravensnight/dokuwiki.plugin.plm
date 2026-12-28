@@ -108,8 +108,11 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   `_put_with_confirm` / `_post_with_confirm` (`Proceed? [y/N]`);
   single-shot runs directly.
 - **Cache invalidation:** after every successful write call
-  `sess.model.client.clear_caches()` so the next `list`/`get` shows the
-  new state (same as `refresh`).
+  `sess.model.client.clear_caches()` **and** `_refresh_resolved(sess)`
+  (re-resolves the current location into `sess.resolved`) so the next
+  `list`/`get` shows the new state (same as `refresh`). `clear_caches()`
+  alone is not enough: `sess.resolved` is the snapshot taken when the
+  location was entered, and `get` renders from it.
 - **Full vs partial PUT (verified plugin semantics):**
   - `PUT content/parts/<id>` is **not partial** — it always writes
     `ipn`, `description`, `categoryId`. GET the part first, send the

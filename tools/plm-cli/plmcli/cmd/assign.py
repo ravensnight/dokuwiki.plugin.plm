@@ -27,7 +27,12 @@ children (`model.find_bom_node`, composite segment or numeric id).
 """
 
 from ..location import composite_segment
-from ..session import _put_with_confirm, _require_revision, emit
+from ..session import (
+    _put_with_confirm,
+    _refresh_resolved,
+    _require_revision,
+    emit,
+)
 from .command import Command
 from .errors import NotFoundError, UsageError
 
@@ -199,6 +204,7 @@ def cmd_assign(sess, args, flags):
 
     _put_with_confirm(sess, "content/bom/%s" % child_id, payload)
     model.client.clear_caches()
+    _refresh_resolved(sess)
 
     text = pal.green("assigned ") + pal.blue(_node_label(node)) + pal.green(
         " to "
@@ -243,6 +249,7 @@ def cmd_remove(sess, args, flags):
     }
     _put_with_confirm(sess, "content/bom/%s" % child_id, payload)
     model.client.clear_caches()
+    _refresh_resolved(sess)
 
     text = pal.green("removed ") + pal.blue(_node_label(node)) + pal.green(
         " from "

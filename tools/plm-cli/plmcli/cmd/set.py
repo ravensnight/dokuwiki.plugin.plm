@@ -16,7 +16,12 @@ successful write clears the session caches (AGENTS.md §6).
 
 from ..api import ApiError
 from ..location import UNCAT, Location, ModelError, NotFound, sanitize_segment
-from ..session import COMPLIANCE_STATUSES, _put_with_confirm, emit
+from ..session import (
+    COMPLIANCE_STATUSES,
+    _put_with_confirm,
+    _refresh_resolved,
+    emit,
+)
 from .command import Command
 from .errors import UsageError
 
@@ -172,6 +177,7 @@ def _set_part(sess, args):
     payload.update(changes)
     result = _put_with_confirm(sess, "content/parts/%s" % part_id, payload)
     model.client.clear_caches()
+    _refresh_resolved(sess)
 
     text = (
         pal.green("updated ")
@@ -248,6 +254,7 @@ def _set_revision(sess, args):
         sess, "content/versions/%s" % rev.get("id"), payload
     )
     model.client.clear_caches()
+    _refresh_resolved(sess)
 
     text = (
         pal.green("updated ")
@@ -301,6 +308,7 @@ def _set_document(sess, args):
         payload,
     )
     model.client.clear_caches()
+    _refresh_resolved(sess)
     emit(
         sess,
         pal.green("updated ")
