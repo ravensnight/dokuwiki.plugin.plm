@@ -279,7 +279,7 @@ def check_context(cmd, sess):
     """Validate the current location against the command's context."""
     if cmd.context == "revision" and not sess.location.in_revision:
         raise UsageError(
-            "'%s' needs a revision context",
+            "'%s' needs a revision context" % cmd.name,
             "cd into /parts/<category>/<ipn>/<tag> or a BOM node first",
         )
     if cmd.context == "bom" and sess.location.kind not in ("bom", "rev-bom"):
