@@ -9,6 +9,7 @@ location stack. State-changing commands are confirmed by the handlers
 """
 
 import os
+import shlex
 
 import readline
 
@@ -16,7 +17,7 @@ from . import __version__
 # Order matters (circular import): `.session` first — it pulls in the cmd
 # package (and with it `.cmd.errors`); see the note in cli.py.
 from .session import REGISTRY, Session, dispatch
-from .cmd.errors import CommandError, ExitRequested
+from .cmd.errors import CommandError, ExitRequested, UsageError
 from .location import (
     MASTERDATA_SUBS,
     ROOT_ENTRIES,
@@ -293,7 +294,16 @@ class Shell:
                 self._last_code = 0
                 break
             try:
-                dispatch(self.sess, line.split())
+                # POSIX tokenization (quotes!) so values with spaces can be
+                # passed: `set tag="Rev. B"`, `set fileName="my doc.pdf"`.
+                # A plain split() broke every single-value setter whose
+                # value contained a space (the revision-tag convention
+                # "Rev. A" always does).
+                try:
+                    tokens = shlex.split(line)
+                except ValueError as exc:
+                    raise UsageError("cannot parse the command line: %s" % exc)
+                dispatch(self.sess, tokens)
                 self._last_code = 0
             except ExitRequested:
                 self._last_code = 0
