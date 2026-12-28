@@ -1,5 +1,9 @@
 """ANSI colors (plugin theme), table rendering, tree rendering, badges."""
 
+import re
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
 # Theme colors (match the PLM web UI)
 BLUE = "\033[38;2;87;157;255m"      # #579DFF  paths, links, headers
 ORANGE = "\033[38;2;237;131;13m"    # #ED830D  accents, warnings, unknown
@@ -43,7 +47,10 @@ class Palette:
 
 
 def _visible_length(text):
-    return len(str(text))
+    # ANSI SGR escapes must NOT count towards column width: render_table
+    # pads pre-colored cells with this, so counting the escape codes would
+    # shift every column after a colored cell (found in the round-3 test).
+    return len(_ANSI_RE.sub("", str(text)))
 
 
 def render_table(pal, headers, rows):
@@ -63,8 +70,15 @@ def render_table(pal, headers, rows):
     def line(cells):
         parts = []
         for i, cell in enumerate(cells):
-            pad = widths[i] - _visible_length(cell) if i < len(widths) else 0
-            parts.append(str(cell) + " " * max(pad, 1))
+            # fixed one-space separator + full column padding: a cell that
+            # exactly fills its column must still be separated (the old
+            # max(pad, 1) let it swallow the separator and shifted the
+            # following columns by one)
+            if i < len(widths):
+                pad = widths[i] - _visible_length(cell) + 1
+            else:
+                pad = 1
+            parts.append(str(cell) + " " * pad)
         return "".join(parts).rstrip()
 
     out = [pal.blue(pal.bold(line(headers)))]
