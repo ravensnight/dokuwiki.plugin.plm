@@ -92,6 +92,9 @@ class Shell:
         try:
             readline.set_completer_delims(" \t\n;:")
             readline.set_completer(self._complete)
+            # the readline module does not bind Tab by default - without
+            # this the completer never fires (verified via pty test)
+            readline.parse_and_bind("tab: complete")
         except Exception:
             pass  # no tty / no readline: completion disabled, still usable
         try:
