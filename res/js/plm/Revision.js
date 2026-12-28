@@ -106,7 +106,7 @@ class Revision  {
 
             this.breadcrumbs.push({
                 'id' : this.revision.id,
-                'name' : this.revision.revisionTag
+                'name' : this.revision.part_ipn + ' - ' + this.revision.revisionTag
             });
 
             // check composite feature
@@ -154,7 +154,7 @@ class Revision  {
                         // click behavior — navigation to the revision view
                         // is the "details" action in the Action column.
                         "select": false,
-                        "html": (item) => { return `<span>${item.part_description}</span><span class='small' >${item.revisionTag}</span>` }
+                        "html": (item) => { return `<span>${item.part_description}</span><span class='small' >${item.part_ipn} - ${item.revisionTag}</span>` }
                     },
                     {
                         "name" : "part_categoryId",
@@ -299,7 +299,7 @@ class Revision  {
         if ((idx >= 0) && (idx < this.breadcrumbs.length)) {
             this.breadcrumbs.splice(idx, this.breadcrumbs.length - idx);
 
-            console.log("new parents: " + JSON.stringify(this.breadcrumbs));
+            // console.log("new parents: " + JSON.stringify(this.breadcrumbs));
 
             this.appControl.loadView('revision', {
                 'revisionId' : parentId,
