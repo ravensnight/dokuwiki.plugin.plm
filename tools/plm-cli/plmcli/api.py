@@ -113,8 +113,13 @@ class PlmClient:
         except (ValueError, UnicodeDecodeError):
             return body.decode("utf-8", "replace")
 
-    def post_multipart(self, path, file_path, fields=None):
-        """POST a file upload: field `file` + optional extra text fields."""
+    def post_multipart(self, path, file_path, fields=None, filename=None):
+        """POST a file upload: field `file` + optional extra text fields.
+
+        `filename` overrides the multipart filename the server stores as
+        the document's original name (needed for URL uploads, where the
+        local path is a random temp name and the display name comes from
+        the URL). Defaults to the file's basename."""
         boundary = "----plmcli" + uuid.uuid4().hex
         chunks = []
         for name, value in (fields or {}).items():
@@ -126,7 +131,7 @@ class PlmClient:
                 ).encode("utf-8")
             )
         file_path = str(file_path)
-        filename = os.path.basename(file_path) or "upload"
+        filename = filename or os.path.basename(file_path) or "upload"
         mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
         with open(file_path, "rb") as fh:
             file_bytes = fh.read()

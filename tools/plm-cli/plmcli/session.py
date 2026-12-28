@@ -221,7 +221,9 @@ def _post_with_confirm(sess, path, file_path, fields, display_name):
         if answer not in ("y", "yes"):
             raise UsageError("aborted")
     try:
-        return sess.model.client.post_multipart(path, file_path, fields)
+        return sess.model.client.post_multipart(
+            path, file_path, fields, filename=display_name
+        )
     except ApiError as exc:
         raise_from_api(exc)
 
