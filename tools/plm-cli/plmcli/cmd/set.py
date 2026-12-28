@@ -34,6 +34,22 @@ _DOC_SUBS = ("category", "fileName")
 # -- parsing helpers ----------------------------------------------------------
 
 
+def _normalize(args, allowed):
+    """Accept the documented single-token form `sub=<value>` next to the
+    two-token forms `sub <value>` (desc) and `sub sub=<value>`: when the
+    first token carries '=' and its key is a known subcommand, split it
+    into [key, key=<value>, ...] so _subcommand/_single_value see the
+    canonical shape. (Found by the live round-3 test: `set ipn=NEW` was
+    rejected as an unknown subcommand although help documents it.)
+    `desc` is exempt: it takes free text, not a KEY=VALUE token, so
+    `set desc=...` stays an unknown-subcommand error (help: set desc <text>)."""
+    if args and "=" in args[0]:
+        key = args[0].split("=", 1)[0]
+        if key in allowed and key != "desc":
+            return [key, args[0]] + list(args[1:])
+    return args
+
+
 def _subcommand(args, allowed, what):
     """The subcommand token (first positional) or a context-specific usage
     error naming the valid subcommands of this object type."""
@@ -139,7 +155,7 @@ def _announce_move(text, pal, new):
 
 def _set_part(sess, args):
     model, pal = sess.model, sess.pal
-    sub, rest = _subcommand(args, _PART_SUBS, "a part")
+    sub, rest = _subcommand(_normalize(args, _PART_SUBS), _PART_SUBS, "a part")
     part = sess.resolved["part"]
     part_id = part.get("id")
 
@@ -207,7 +223,7 @@ def _set_part(sess, args):
 
 def _set_revision(sess, args):
     model, pal = sess.model, sess.pal
-    sub, rest = _subcommand(args, _REV_SUBS, "a revision")
+    sub, rest = _subcommand(_normalize(args, _REV_SUBS), _REV_SUBS, "a revision")
     rev = sess.resolved["revision"]
     payload = {}
     new_tag = None
@@ -267,7 +283,7 @@ def _set_revision(sess, args):
         try:
             new = _rewrite_location(
                 sess,
-                "/%s/%s/%s"
+                "/parts/%s/%s/%s"
                 % (
                     sess.location.category,
                     sess.location.part_ipn,
@@ -282,7 +298,7 @@ def _set_revision(sess, args):
 
 def _set_document(sess, args):
     model, pal = sess.model, sess.pal
-    sub, rest = _subcommand(args, _DOC_SUBS, "a document")
+    sub, rest = _subcommand(_normalize(args, _DOC_SUBS), _DOC_SUBS, "a document")
     rev = sess.resolved["revision"]
     doc = sess.resolved["document"]
     value = _single_value(sub, rest)
