@@ -1,4 +1,4 @@
-"""The 'install' / 'remove' pair: manage the local 'plm' entry script."""
+"""The 'install' / 'uninstall' pair: manage the local 'plm' entry script."""
 
 from ..commands import Command, UsageError, emit
 from ..install import InstallError
@@ -18,7 +18,7 @@ def cmd_install(sess, args, flags):
     emit(sess, text, json_data=result)
 
 
-def cmd_remove(sess, args, flags):
+def cmd_uninstall(sess, args, flags):
     try:
         result = remove_tool(target=flags.get("target") or None)
     except InstallError as exc:
@@ -45,11 +45,11 @@ COMMANDS = [
         context="any",
     ),
     Command(
-        name="remove",
-        handler=cmd_remove,
-        description="remove the installed 'plm' entry script",
-        usage="remove [--target DIR]",
-        example="remove",
+        name="uninstall",
+        handler=cmd_uninstall,
+        description="uninstall the installed 'plm' entry script",
+        usage="uninstall [--target DIR]",
+        example="uninstall",
         detail="Deletes the installed shim (default ~/.local/bin/plm).",
         flags=(("target", True, None),),
         local=True,
