@@ -22,6 +22,7 @@ from .get import COMMANDS as _GET
 from .tree import COMMANDS as _TREE
 from .set import COMMANDS as _SET
 from .upload import COMMANDS as _UPLOAD
+from .assign import COMMANDS as _ASSIGN
 from .search import COMMANDS as _SEARCH
 from .refresh import COMMANDS as _REFRESH
 from .config_cmd import COMMANDS as _CONFIG
@@ -38,6 +39,7 @@ COMMANDS = (
     + _TREE
     + _SET
     + _UPLOAD
+    + _ASSIGN
     + _SEARCH
     + _REFRESH
     + _CONFIG
