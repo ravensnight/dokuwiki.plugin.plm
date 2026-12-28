@@ -1,0 +1,195 @@
+# AGENTS.md — plm-cli (PLM console client)
+
+Agent-facing architecture and convention reference for `tools/plm-cli/`
+(the Python console client for the PLM DokuWiki plugin). User-facing
+documentation (usage, command reference, examples) lives in `README.md`;
+this file documents how the code is organized, which invariants must hold,
+and how changes are verified.
+
+Keep this file in sync with the code: when the architecture or a
+convention below changes, update the matching section in the same change.
+Rules marked **(frozen)** were verified against the plugin's actual API
+behavior — if one turns out wrong, fix the source plan and this section
+together.
+
+## 1. Stack & scope
+
+- Python >= 3.9, **standard library only** (no third-party dependencies,
+  no build step). Entry points: the `plm` source script and
+  `python3 -m plmcli` (both call `plmcli.cli.main()`).
+- Talks to the PLM plugin REST API only (`PlmClient` in `api.py`) — never
+  to SQLite or DokuWiki internals.
+- Two run modes share one command implementation:
+  - `plm` → interactive REPL (`shell.py`): persistent location, back
+    stack for `cd -`/`back`, state-changing commands are confirmed
+    (`Proceed? [y/N]`).
+  - `plm <command> [path] [flags]` → single-shot (`cli.py`): no state,
+    writes run directly (no confirmation).
+- The local commands (`install`/`uninstall`, `cmd/local.py`) are the only
+  ones that run before config/auth is touched — they are pure file
+  operations (`install.py`).
+- Global flags are parsed with `parse_known_args()` on purpose (an
+  argparse positional would drop tokens after a flag); everything not
+  recognized is the command line, in order.
+
+## 2. Layout
+
+| File | Responsibility |
+|---|---|
+| `plmcli/cli.py` | arg parsing, REPL bootstrap, single-shot dispatch, `path_first` path extraction |
+| `plmcli/shell.py` | interactive REPL: prompt, readline tab-completion, command loop, confirm wiring |
+| `plmcli/session.py` | `Session` dataclass, `parse_flags`, `emit`, shared render/confirm helpers, `COMPLIANCE_STATUSES`, REGISTRY assembly, `find_command`/`match_command`/`check_context`/`dispatch` |
+| `plmcli/api.py` | `PlmClient` (HTTP, `get`/`put_json`/`post_multipart`/`fetch_file`, response cache + `clear_caches`) and `ApiError` |
+| `plmcli/config.py` | config resolution (flags > env `PLM_CLI_*` > config file), `Config`, `ConfigError` |
+| `plmcli/location.py` | `Location` (path → `kind` + segments), `sanitize_segment`, `composite_segment`, `join_path`, `ModelError`/`NotFound` |
+| `plmcli/model.py` | `Model`: cached API access + all lookups (`find_*`, `resolve`, `revision_context`, …) |
+| `plmcli/display.py` | `Palette` (ANSI), `render_table`, `kv_table`, `render_tree`, `compliance_badge`, `qty_text`, … |
+| `plmcli/install.py` | install/uninstall of the tool shim (no API) |
+| `plmcli/cmd/` | one file per command: handler function(s) + a `COMMANDS` list (see §4) |
+| `plmcli/cmd/command.py` | the `Command` dataclass (self-contained, §3) |
+| `plmcli/cmd/errors.py` | the `CommandError` hierarchy + `raise_from_api` (self-contained, §3) |
+
+## 3. Import rules (circular import — read before touching imports)
+
+`session.py` ends with `from .cmd import COMMANDS`, which starts the `cmd`
+package while `session.py` is still initializing. Therefore:
+
+1. Every name a `cmd/` module imports from `..session` must be defined in
+   `session.py` **above** that line (the "registry assembly" section marks
+   the boundary).
+2. `cmd/command.py` and `cmd/errors.py` are **self-contained**: they must
+   not import anything from `..session`.
+3. In `cli.py`/`shell.py`, `from .session import …` must come **before**
+   `from .cmd.errors import …` (importing `.cmd.errors` first would start
+   the `cmd` package while `session.py` has not run yet).
+4. Names defined in `session.py` **below** the `from .cmd import …` line
+   (REGISTRY, `find_command`, `match_command`, `check_context`, `dispatch`)
+   must not be imported at module level by `cmd/` modules — lazy-import
+   them inside the handler (pattern: `cmd/help.py`).
+
+`session.py` itself never imports `cmd.command`: it uses command objects
+from the REGISTRY without naming the class.
+
+## 4. Command conventions
+
+- A command = one `plmcli/cmd/<name>.py` with handler function(s)
+  `cmd_<name>(sess, args, flags)` and a `COMMANDS = [Command(...), …]`
+  list.
+- Registering a new command: add the module to `cmd/__init__.py`
+  (import alias `_NAME` + append to the `COMMANDS` tuple — that order is
+  the help/completion order).
+- `Command` fields (see `cmd/command.py`): `name`, `handler`,
+  `description` (help table), `aliases`, `usage`, `detail` (long help),
+  `example`, `context` (`any` | `revision` | `bom` — enforced by
+  `check_context`), `flags` (`((long, has_value, default), …)`),
+  `path_first` (single-shot: the first positional is the location path),
+  `write` (state-changing → confirm in the REPL), `local` (no
+  config/auth), `repl_only`.
+- Errors are **raised, not printed**: `UsageError` / `NotFoundError` /
+  `ApiFailure` (+ `raise_from_api`) from `cmd/errors.py`; both run modes
+  translate `CommandError.code` into the process exit code (§5).
+- Output goes through `emit(sess, text, json_data=…)` (JSON-mode aware) —
+  never raw `print` for command results.
+
+## 5. Exit codes (frozen)
+
+`0` ok · `1` usage · `2` auth (HTTP 401) · `3` not found (404 + `NotFound`)
+· `4` API error (403, 5xx, …). Mapped in `cmd/errors.py`
+(`raise_from_api`); `ExitRequested` is a `CommandError` with code 0 (clean
+REPL end).
+
+## 6. Write-command rules (frozen, verified against the plugin API)
+
+Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
+(verified 2026-12-26/27 against `PlmMgrParts::update`,
+`PlmMgrVersions::update`, `PlmMgrDocuments::update`, `PlmMgrBOM::update`).
+
+- **Confirm:** in the REPL every write goes through
+  `_put_with_confirm` / `_post_with_confirm` (`Proceed? [y/N]`);
+  single-shot runs directly.
+- **Cache invalidation:** after every successful write call
+  `sess.model.client.clear_caches()` so the next `list`/`get` shows the
+  new state (same as `refresh`).
+- **Full vs partial PUT (verified plugin semantics):**
+  - `PUT content/parts/<id>` is **not partial** — it always writes
+    `ipn`, `description`, `categoryId`. GET the part first, send the
+    full payload with the changed field.
+  - `PUT content/versions/<id>` and `PUT documents/<revId>/<docId>`
+    **are partial** — send only the changed keys.
+- **BOM structure** `PUT content/bom/<childRevId>`: `quantity > 0` =
+  upsert (assign), `quantity = 0` = remove (never null). `variantIDs`
+  has **replace semantics** and the server reads it via direct subscript:
+  the key is always present — explicit `null` when there is nothing to
+  assign, **never `[]`** (an empty list is not null and would delete all
+  `plm_part_item_variant` rows of the node).
+- **Location rewrite:** `set tag=` / `set ipn=` / `set category=` (part)
+  rewrite `sess.location`/`sess.resolved` to the new (sanitized) path —
+  validate first via `Location.parse` + `model.resolve` — and announce
+  `location now: …`. **No back-stack push** (it is not a `cd`; single-shot
+  has no stack).
+- **Resolver choice:** lookups in write commands use the `NotFound`-based
+  `Model.find_*` methods (unknown → exit 3 with candidates), never
+  `session._resolve_doc_category` (which exits 1 and passes numeric
+  strings through).
+
+## 7. Location model
+
+`Location.parse(path)` classifies the path into a `kind` (the single
+source of truth for context checks): `root`, `parts`, `category`, `part`,
+`mparts`, `mpn`, `sparts`, `revision`, `rev-bom`, `docs`, `docs-cat`,
+`document`, `used-in`, `bom-root`, `bom`, `products`, `product`,
+`variant`, `masterdata`, `masterdata-sub`.
+
+- `in_revision` = `kind ∈ {revision, rev-bom, docs, docs-cat, document,
+  used-in, bom}` (a revision is the current object somewhere below).
+- `in_bom` = `kind ∈ {bom, rev-bom}`.
+- Path segments are sanitized (`sanitize_segment`); composite BOM-node
+  segments are `<ipn> - <tag>` (`composite_segment`).
+- `model.resolve(location)` returns the context dict `sess.resolved`
+  (keys per kind, e.g. `part`, `revision`, `bom_node`, `document`, …);
+  `model.revision_context(ctx)` / `model.current_revision_id(ctx)` give
+  the revision object/id from any `in_revision` context.
+
+## 8. Verification
+
+There is no test suite; verify every change with:
+
+1. Import-cycle check:
+   `python3 -c "import plmcli.cli, plmcli.shell, plmcli.session, plmcli.cmd.command, plmcli.cmd.errors"`
+2. Offline smoke (no network needed): `plm --help`, `plm help`,
+   `plm help <cmd>`.
+3. Live read-only smoke against the test wiki: `plm config`, `plm list`,
+   `plm get …`.
+4. Write commands: run in the REPL (confirm `y`) **and** single-shot,
+   verify the effect read-only right after, then **revert** it (full
+   Seq-4 test plan in the write-commands plan file).
+
+Test environment (recreated on demand; the password is never written into
+any file or the repo):
+
+```
+# config (write once)
+mkdir -p /tmp/opencode/plmcli-test
+echo '{"url": "http://wiki", "user": "syntheadSuper"}' > /tmp/opencode/plmcli-test/config.json
+
+# run (password = line 2 of the credential file)
+cd tools/plm-cli
+PLM_CLI_CONFIG=/tmp/opencode/plmcli-test/config.json \
+PLM_CLI_PASSWORD="$(sed -n '2p' ~/.config/dokuwiki/plm/credentials)" \
+python3 plm …
+```
+
+## 9. Git & change discipline
+
+- Commits for plm-cli changes touch `tools/plm-cli/` only; other dirty
+  files in the wiki repo stay uncommitted (they are someone else's
+  context).
+- No push without an explicit request; commit and push are separate
+  actions.
+- Commit messages: what + why, imperative subject with a `plm-cli: …`
+  prefix, one logical change per commit.
+- No new dependencies, no new frameworks; standard library only
+  (Python >= 3.9).
+- `README.md` = user documentation (usage, command reference) — update
+  it when the command surface changes; this file = the architecture
+  reference.
