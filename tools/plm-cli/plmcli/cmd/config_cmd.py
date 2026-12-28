@@ -1,6 +1,7 @@
 """The 'config' command: show the effective configuration (password masked)."""
 
-from ..commands import Command, UsageError, emit
+from ..commands import Command, emit
+from .errors import UsageError
 from ..display import kv_table
 
 

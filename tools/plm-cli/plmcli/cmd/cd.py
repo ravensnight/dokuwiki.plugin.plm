@@ -1,7 +1,8 @@
 """The 'cd' command (absolute or relative paths, 'cd -' back-stack,
 'cd bom' / 'cd part' workspace shortcuts)."""
 
-from ..commands import Command, UsageError
+from ..commands import Command
+from .errors import UsageError
 from ..location import (
     Location,
     ModelError,

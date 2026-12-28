@@ -1,6 +1,7 @@
 """The 'help' command: all commands, or details for one."""
 
-from ..commands import Command, UsageError, emit
+from ..commands import Command, emit
+from .errors import UsageError
 from ..display import render_table
 
 # NOTE: REGISTRY, find_command and match_command are defined in commands.py

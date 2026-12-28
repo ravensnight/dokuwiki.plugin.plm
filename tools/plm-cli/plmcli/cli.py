@@ -20,15 +20,14 @@ import sys
 
 from . import __version__
 from .api import ApiError
-from .commands import (
+# Order matters (circular import): `..commands` first — it pulls in the cmd
+# package (and with it `.cmd.errors`); importing `.cmd.errors` before
+# `.commands` would start the cmd package while commands.py has not run yet.
+from .commands import REGISTRY, Session, dispatch, find_command, match_command
+from .cmd.errors import (
     CommandError,
     NotFoundError,
-    REGISTRY,
-    Session,
     UsageError,
-    dispatch,
-    find_command,
-    match_command,
     raise_from_api,
 )
 from .config import Config, ConfigError, load as load_config

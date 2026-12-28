@@ -11,8 +11,6 @@ data. `list **` (recursive, the only supported wildcard) and
 from ..commands import (
     COMPLIANCE_STATUSES,
     Command,
-    NotFoundError,
-    UsageError,
     _cat_name,
     _compliance_table,
     _root_label,
@@ -21,6 +19,7 @@ from ..commands import (
     emit,
 )
 from ..display import compliance_badge, kv_table, qty_text, render_table
+from .errors import NotFoundError, UsageError
 from ..location import (
     ROOT_ENTRIES,
     UNCAT,

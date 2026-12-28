@@ -8,7 +8,9 @@ so the help output is unchanged).
 Import rule: a module in this package may import shared names from
 `..commands`, but only those defined *above* the `from .cmd import ...`
 line in `commands.py` (the cmd package is imported while that module is
-still initializing).
+still initializing). The error types (the CommandError hierarchy) live in
+the self-contained `.errors` module and are imported from there, not from
+`..commands`.
 """
 
 from .list import COMMANDS as _LIST

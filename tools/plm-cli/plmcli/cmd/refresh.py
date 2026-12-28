@@ -1,6 +1,7 @@
 """The 'refresh' command: clear the session caches."""
 
-from ..commands import Command, UsageError, emit
+from ..commands import Command, emit
+from .errors import UsageError
 
 
 def cmd_refresh(sess, args, flags):

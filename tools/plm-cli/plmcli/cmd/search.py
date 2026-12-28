@@ -1,6 +1,7 @@
 """The 'search' command: client-side substring search over parts and products."""
 
-from ..commands import Command, UsageError, emit
+from ..commands import Command, emit
+from .errors import UsageError
 from ..display import render_table
 from ..location import UNCAT, sanitize_segment
 

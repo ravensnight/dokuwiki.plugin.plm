@@ -1,6 +1,7 @@
 """The 'tree' command: recursive BOM tree below the current node."""
 
-from ..commands import Command, UsageError, emit
+from ..commands import Command, emit
+from .errors import UsageError
 from ..display import qty_text
 from ..location import composite_segment
 

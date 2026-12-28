@@ -1,6 +1,7 @@
 """The 'pwd' command: print the full current path."""
 
-from ..commands import Command, UsageError, emit
+from ..commands import Command, emit
+from .errors import UsageError
 
 
 def cmd_pwd(sess, args, flags):

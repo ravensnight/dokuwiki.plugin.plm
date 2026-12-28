@@ -1,6 +1,7 @@
 """The 'exit'/'quit' command: leave the interactive shell."""
 
-from ..commands import Command, ExitRequested
+from ..commands import Command
+from .errors import ExitRequested
 
 
 def cmd_exit(sess, args, flags):

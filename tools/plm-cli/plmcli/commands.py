@@ -1,7 +1,8 @@
 """Command registry, session infrastructure and dispatch.
 
-The handlers live in the `plmcli.cmd` package (one file per command).
-This module is the switch around them: the error classes, the
+The handlers live in the `plmcli.cmd` package (one file per command), the
+error types (the CommandError hierarchy + `raise_from_api`) live in
+`plmcli.cmd.errors`. This module is the switch around them: the
 `Command`/`Session` data structures, flag parsing, output emission, the
 confirm helpers for state-changing requests, the render helpers shared
 by several handlers, and the `dispatch` shared by the REPL and the
@@ -10,10 +11,16 @@ source of truth for the help output, the tab completer, the context
 validation and the dispatch — a command without a registry entry does
 not exist.
 
-Import rule: every name the `cmd/` modules import from here must be
-defined *above* the `from .cmd import ...` block at the bottom of this
-file (the cmd modules are imported while this module is still
-initializing).
+Import rules:
+- Every name the `cmd/` modules import from here must be defined *above*
+  the `from .cmd import ...` block at the bottom of this file (the cmd
+  modules are imported while this module is still initializing).
+- The error types are NOT imported from here by the `cmd/` modules —
+  they come from `.cmd.errors` (self-contained, see that module's
+  docstring). The `from .cmd.errors import ...` line below must stay
+  *after* `from .cmd import COMMANDS`: importing the errors submodule
+  first would trigger the `cmd` package __init__, which imports the
+  command modules, which need the names defined above.
 """
 
 import json
@@ -23,61 +30,6 @@ from dataclasses import dataclass
 from .api import ApiError
 from .display import compliance_badge, render_table
 from .location import ModelError, NotFound
-
-
-# -- errors ---------------------------------------------------------------
-
-
-class CommandError(Exception):
-    """Base error with an exit code."""
-
-    code = 1
-
-    def __init__(self, message, hint=None):
-        super().__init__(message)
-        self.message = message
-        self.hint = hint
-
-
-class UsageError(CommandError):
-    code = 1
-
-
-class AuthError(CommandError):
-    code = 2
-
-    def __init__(self, message="authentication failed (HTTP 401)", hint=None):
-        super().__init__(
-            message, hint or "check --user/--password, $PLM_CLI_USER/$PLM_CLI_PASSWORD"
-        )
-
-
-class NotFoundError(CommandError):
-    code = 3
-
-
-class ApiFailure(CommandError):
-    code = 4
-
-
-class ExitRequested(CommandError):
-    """Raised by 'exit'/'quit'; the shell treats it as a clean end."""
-
-    code = 0
-
-
-def raise_from_api(exc):
-    """Map an api.ApiError to the matching CommandError."""
-    if exc.status == 401:
-        raise AuthError()
-    if exc.status == 403:
-        raise ApiFailure(
-            exc.message,
-            hint="this operation requires the 'plm_author' group (read-only user?)",
-        )
-    if exc.status == 404:
-        raise NotFoundError(exc.message)
-    raise ApiFailure(exc.message)
 
 
 # -- command / session data structures -------------------------------------
@@ -301,6 +253,14 @@ COMPLIANCE_STATUSES = ("unknown", "auto_conform", "reviewed_conform", "non_confo
 
 
 from .cmd import COMMANDS  # noqa: E402
+
+# Import rule (see module docstring): the error types come from the cmd
+# package and this line must stay *after* `from .cmd import COMMANDS`.
+from .cmd.errors import (  # noqa: E402
+    NotFoundError,
+    UsageError,
+    raise_from_api,
+)
 
 REGISTRY = list(COMMANDS)
 

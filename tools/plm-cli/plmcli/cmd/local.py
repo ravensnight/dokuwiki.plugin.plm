@@ -1,6 +1,7 @@
 """The 'install' / 'uninstall' pair: manage the local 'plm' entry script."""
 
-from ..commands import Command, UsageError, emit
+from ..commands import Command, emit
+from .errors import UsageError
 from ..install import InstallError
 from ..install import install as install_tool
 from ..install import remove as remove_tool
