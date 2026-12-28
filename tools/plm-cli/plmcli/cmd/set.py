@@ -1,0 +1,371 @@
+"""The 'set' command: change one attribute of the current part, revision or
+document (round 3 write commands, plan 2026-12-26 §set).
+
+The subcommands depend on the current object (sess.location.kind):
+
+  part     /parts/<cat>/<ipn>         set desc <text> | ipn=<new> | category=<name|id>
+  revision /parts/<cat>/<ipn>/<tag>   set rohs|reach status=<s> [comment=<c>] | tag=<t> | status=<name|id>
+  document …/docs/<cat>/<doc>         set category=<name|id> | fileName=<name>
+
+PUT semantics (verified against the plugin): the part PUT is NOT partial -
+the live part is GET-ted first and the full payload is sent; the revision
+and document PUTs are partial (only the changed keys). tag=/ipn=/category=
+(part) rewrite the session location to the new (sanitized) path; every
+successful write clears the session caches (AGENTS.md §6).
+"""
+
+from ..api import ApiError
+from ..location import UNCAT, Location, ModelError, NotFound, sanitize_segment
+from ..session import COMPLIANCE_STATUSES, _put_with_confirm, emit
+from .command import Command
+from .errors import UsageError
+
+# The valid subcommands per context (named in the usage errors).
+_PART_SUBS = ("desc", "ipn", "category")
+_REV_SUBS = ("rohs", "reach", "tag", "status")
+_DOC_SUBS = ("category", "fileName")
+
+
+# -- parsing helpers ----------------------------------------------------------
+
+
+def _subcommand(args, allowed, what):
+    """The subcommand token (first positional) or a context-specific usage
+    error naming the valid subcommands of this object type."""
+    if not args:
+        raise UsageError(
+            "usage: set <subcommand> [KEY=VALUE ...]",
+            "%s: %s" % (what, ", ".join(allowed)),
+        )
+    sub = args[0]
+    if sub not in allowed:
+        raise UsageError(
+            "unknown subcommand '%s' for %s" % (sub, what),
+            "valid: %s" % ", ".join(allowed),
+        )
+    return sub, args[1:]
+
+
+def _single_value(sub, rest):
+    """Exactly one `<sub>=<value>` token (the setter syntax of set)."""
+    if len(rest) != 1 or not rest[0].startswith(sub + "="):
+        raise UsageError(
+            "usage: set %s <value>" % sub,
+            "e.g. set %s=<value>" % sub,
+        )
+    return rest[0].split("=", 1)[1]
+
+
+def _kv(tokens, allowed, sub):
+    """Parse KEY=VALUE tokens (the set rohs/reach syntax)."""
+    out = {}
+    for tok in tokens:
+        if "=" not in tok:
+            raise UsageError(
+                "expected KEY=VALUE, got '%s'" % tok,
+                "set %s takes: %s"
+                % (sub, ", ".join("%s=<value>" % k for k in allowed)),
+            )
+        key, value = tok.split("=", 1)
+        if key not in allowed:
+            raise UsageError(
+                "unknown key '%s' for 'set %s'" % (key, sub),
+                "valid keys: %s" % ", ".join(allowed),
+            )
+        if key in out:
+            raise UsageError("duplicate key '%s'" % key)
+        out[key] = value
+    return out
+
+
+def _find_status(model, ref):
+    """Resolve a revision status: name (casefolded) or numeric ID."""
+    statuses = model.statuses()
+    hits = [
+        s for s in statuses if str(s.get("name") or "").casefold() == ref.casefold()
+    ]
+    if len(hits) == 1:
+        return hits[0]
+    if len(hits) > 1:
+        raise NotFound(
+            "revision status '%s' is ambiguous (candidates: %s)"
+            % (
+                ref,
+                ", ".join(
+                    "%s (id %s)" % (s.get("name"), s.get("id")) for s in hits
+                ),
+            )
+        )
+    if ref.isdigit():
+        for s in statuses:
+            if str(s.get("id")) == ref:
+                return s
+    raise NotFound(
+        "no revision status '%s' (known: %s)"
+        % (ref, ", ".join(str(s.get("name")) for s in statuses) or "-")
+    )
+
+
+def _rewrite_location(sess, new_path):
+    """Point the session at the new path (validated via Location.parse +
+    model.resolve first; the old location is kept when the new one cannot be
+    derived or resolved). Returns the new path or None. No back-stack push
+    (it is not a cd; single-shot has no stack)."""
+    try:
+        loc = Location.parse(new_path)
+        ctx = sess.model.resolve(loc)
+    except (ModelError, ApiError):
+        return None
+    sess.location = loc
+    sess.resolved = ctx
+    return loc.path
+
+
+def _announce_move(text, pal, new):
+    if new:
+        return text + "\n" + "location now: %s" % new
+    return text + "\n" + pal.orange(
+        "location unchanged (the new path could not be derived)"
+    )
+
+
+# -- the three context handlers ------------------------------------------------
+
+
+def _set_part(sess, args):
+    model, pal = sess.model, sess.pal
+    sub, rest = _subcommand(args, _PART_SUBS, "a part")
+    part = sess.resolved["part"]
+    part_id = part.get("id")
+
+    if sub == "desc":
+        text = " ".join(rest).strip()
+        if not text:
+            raise UsageError("set desc needs text", "e.g. set desc 10k resistor 1%")
+        changes = {"description": text}
+    else:
+        value = _single_value(sub, rest)
+        if not value.strip():
+            raise UsageError("set %s needs a value" % sub)
+        if sub == "ipn":
+            changes = {"ipn": value}
+        else:  # category
+            if value == UNCAT or not value.strip():
+                raise UsageError(
+                    "the category cannot be cleared via the API",
+                    "set it to an existing category instead "
+                    "(empty values are rejected)",
+                )
+            cat = model.find_category(value)  # NotFound -> exit 3
+            changes = {"categoryId": cat["id"]}
+
+    # The part PUT is NOT partial (PlmMgrParts::update always writes ipn,
+    # description and categoryId): GET the live part and send the full
+    # payload with the changed field.
+    live = model.client.get("content/parts/%s" % part_id)
+    payload = {
+        "id": part_id,
+        "ipn": live.get("ipn"),
+        "description": live.get("description") or "",
+        "categoryId": live.get("categoryId"),
+    }
+    payload.update(changes)
+    result = _put_with_confirm(sess, "content/parts/%s" % part_id, payload)
+    model.client.clear_caches()
+
+    text = (
+        pal.green("updated ")
+        + pal.blue(str(payload["ipn"]))
+        + ": "
+        + ", ".join("%s=%s" % (k, v) for k, v in changes.items())
+    )
+    if "ipn" in changes or "categoryId" in changes:
+        new = None
+        cat = model.category_by_id(payload["categoryId"])
+        cat_name = (cat or {}).get("name")
+        if cat_name:
+            try:
+                new = _rewrite_location(
+                    sess,
+                    "/parts/%s/%s"
+                    % (
+                        sanitize_segment(cat_name),
+                        sanitize_segment(str(payload["ipn"])),
+                    ),
+                )
+            except ModelError:
+                new = None
+        text = _announce_move(text, pal, new)
+    emit(sess, text, json_data=result)
+
+
+def _set_revision(sess, args):
+    model, pal = sess.model, sess.pal
+    sub, rest = _subcommand(args, _REV_SUBS, "a revision")
+    rev = sess.resolved["revision"]
+    payload = {}
+    new_tag = None
+
+    if sub in ("rohs", "reach"):
+        kv = _kv(rest, ("status", "comment"), sub)
+        if not kv:
+            raise UsageError(
+                "'set %s' needs at least one of status=, comment=" % sub,
+                "e.g. set %s status=reviewed_conform comment=checked" % sub,
+            )
+        status = kv.get("status")
+        if status is not None:
+            if status not in COMPLIANCE_STATUSES:
+                raise UsageError(
+                    "invalid status '%s'" % status,
+                    "valid: %s" % ", ".join(COMPLIANCE_STATUSES),
+                )
+            payload[sub + "Status"] = status
+        if "comment" in kv:
+            payload[sub + "Comment"] = kv["comment"]
+        # reviewed_conform/non_conform require a comment - the server
+        # enforces that (exit 4 with its message), no client pre-check.
+    elif sub == "tag":
+        value = _single_value(sub, rest)
+        if not value.strip():
+            raise UsageError("the revision tag must not be empty")
+        if "/" in value:
+            raise UsageError(
+                "the revision tag must not contain '/'",
+                "path-addressing convention (the server rejects it too)",
+            )
+        payload = {"revisionTag": value}
+        new_tag = value
+    else:  # status
+        value = _single_value(sub, rest)
+        if not value.strip():
+            raise UsageError("set status needs a name or id")
+        status = _find_status(model, value)  # NotFound -> exit 3
+        payload = {"statusId": status["id"]}
+
+    # The revision PUT is partial: only the changed keys are sent.
+    result = _put_with_confirm(
+        sess, "content/versions/%s" % rev.get("id"), payload
+    )
+    model.client.clear_caches()
+
+    text = (
+        pal.green("updated ")
+        + pal.blue("%s/%s" % (rev.get("part_ipn"), rev.get("revisionTag")))
+        + ": "
+        + ", ".join("%s=%s" % (k, v) for k, v in payload.items())
+    )
+    if new_tag is not None:
+        new = None
+        try:
+            new = _rewrite_location(
+                sess,
+                "/%s/%s/%s"
+                % (
+                    sess.location.category,
+                    sess.location.part_ipn,
+                    sanitize_segment(new_tag),
+                ),
+            )
+        except ModelError:
+            new = None
+        text = _announce_move(text, pal, new)
+    emit(sess, text, json_data=result)
+
+
+def _set_document(sess, args):
+    model, pal = sess.model, sess.pal
+    sub, rest = _subcommand(args, _DOC_SUBS, "a document")
+    rev = sess.resolved["revision"]
+    doc = sess.resolved["document"]
+    value = _single_value(sub, rest)
+
+    if sub == "category":
+        if value == UNCAT or not value.strip():
+            raise UsageError(
+                "the category cannot be cleared via the API",
+                "set it to an existing category instead "
+                "(empty values are rejected)",
+            )
+        cat = model.find_doc_category(value)  # NotFound -> exit 3
+        payload = {"categoryId": cat["id"]}
+    else:  # fileName
+        if not value.strip():
+            raise UsageError("fileName must not be empty")
+        payload = {"fileName": value}
+
+    # The document PUT is partial: only the changed keys are sent.
+    result = _put_with_confirm(
+        sess,
+        "documents/%s/%s" % (rev.get("id"), doc.get("id")),
+        payload,
+    )
+    model.client.clear_caches()
+    emit(
+        sess,
+        pal.green("updated ")
+        + pal.blue(str(doc.get("fileName")))
+        + ": "
+        + ", ".join("%s=%s" % (k, v) for k, v in payload.items()),
+        json_data=result,
+    )
+
+
+# -- dispatch -------------------------------------------------------------------
+
+
+def cmd_set(sess, args, flags):
+    kind = sess.location.kind
+    if kind == "part":
+        _set_part(sess, args)
+    elif kind == "revision":
+        _set_revision(sess, args)
+    elif kind == "document":
+        _set_document(sess, args)
+    else:
+        raise UsageError(
+            "'set' does not apply to %s locations" % kind,
+            "cd into a part (/parts/<cat>/<ipn>), a revision (…/<tag>) or "
+            "a document (…/docs/<cat>/<doc>) first - part: "
+            "desc/ipn/category · revision: rohs/reach/tag/status · "
+            "document: category/fileName",
+        )
+
+
+COMMANDS = [
+    Command(
+        name="set",
+        handler=cmd_set,
+        description="change an attribute of the current part, revision or document",
+        usage="set <subcommand> [KEY=VALUE ...]",
+        path_first=True,
+        write=True,
+        context="any",
+        example=(
+            "set desc 10k resistor 1%  ·  set ipn=NEW-IPN  ·  set tag=Rev. B"
+            "  ·  set rohs status=reviewed_conform comment=checked"
+        ),
+        detail=(
+            "Changes one attribute of the current object; the subcommands "
+            "depend on what you are standing on:\n"
+            "  part     (parts/<cat>/<ipn>):        set desc <text> · "
+            "set ipn=<new> · set category=<name|id>\n"
+            "  revision (parts/<cat>/<ipn>/<tag>):  set rohs status=<s> "
+            "[comment=<c>] · set reach status=<s> [comment=<c>]\n"
+            "                                       set tag=<tag> · "
+            "set status=<name|id>\n"
+            "  document (…/docs/<cat>/<doc>):       set category=<name|id> "
+            "· set fileName=<name>\n"
+            "\n"
+            "Compliance statuses: unknown, auto_conform, reviewed_conform, "
+            "non_conform - the last two require a comment (the server "
+            "rejects them without, exit 4 with its message).\n"
+            "A revision tag must be non-empty and must not contain '/' (the "
+            "server rejects it too). Categories cannot be cleared via the "
+            "API - empty category values are rejected.\n"
+            "set tag=, set ipn= and set category= (on a part) move you to "
+            "the new path ('location now: …'); the caches are cleared after "
+            "every write."
+        ),
+    ),
+]
