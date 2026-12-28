@@ -8,13 +8,14 @@ restricted write operations.
 - **Python ≥ 3.9, standard library only** — no pip, no venv, no third-party
   packages.
 - Two modes:
-  - `plm` — interactive shell with a persistent location (`cd`, `ls`, …)
+  - `plm` — interactive shell with a persistent location (`cd`, `list`, …)
   - `plm <command> [path] [flags]` — single-shot (same command logic, no
     state) for testing and scripting
-- Read-only operations plus: document import into a revision, RoHS/REACH
-  compliance status changes, and `install`/`remove` of the tool itself.
-  Everything else (creating parts, BOM editing, …) is intentionally not part
-  of this round.
+- Read-only navigation plus a small set of confirmed write operations:
+  attribute edits (`set`), document uploads (`upload`), BOM structure edits
+  (`assign`/`remove`), and `install`/`uninstall` of the tool itself.
+  Everything else (creating parts, MPN/SPN rows, …) is intentionally not part
+  of the write surface yet.
 
 ## Running it
 
@@ -88,65 +89,89 @@ relative paths (and `..`) resolve against the current location in the
 interactive shell.
 
 ```
-/                                  # root: folders + entry points
-/parts                             # all parts (IPN, description, revision tags)
-/parts/IPN-A1                      # one part (details + its revisions)
-/parts/IPN-A1/7                    # one part revision (attributes, compliance,
-                                   #   MPN/SPN, documents, logo)
-/products                          # all products
-/products/EXAMPLE-PRODUCT          # one product (its variants)
-/products/EXAMPLE-PRODUCT/V1       # one variant
-/products/EXAMPLE-PRODUCT/bom      # the BOM of the product's single variant
-                                   #   (error with the variant list when there
-                                   #   is more than one variant)
-/products/EXAMPLE-PRODUCT/V1/bom   # the BOM of one variant (root node)
-/products/EXAMPLE-PRODUCT/V1/bom/IPN-B2/12
-                                   # a BOM node (one level of children,
-                                   #   quantity, compliance aggregate)
-/categories, /companies, ...       # master data folders
+/                                       # root: the four workspaces
+/parts                                  # part categories
+/parts/<category>                       # the category's parts
+/parts/<category>/<ipn>                 # one part (its revisions + mparts/)
+/parts/<category>/<ipn>/mparts/<mpn>    # one manufacturer part row (+ /sparts)
+/parts/<category>/<ipn>/<tag>           # one revision (attributes, compliance,
+                                        #   documents, logo; `bom/` link,
+                                        #   `docs/`, `used-in` subfolders)
+/bom                                    # discovery: every revision with a BOM
+/bom/<seg>[/<seg>...]                   # a standalone part BOM, drilled down
+                                        #   (always unfiltered)
+/products                               # all products
+/products/<name>/<variant>              # a variant (root-revision entry)
+/products/<name>/<variant>/<seg>...     # the variant-filtered BOM tree
+/masterdata/<sub>                       # part-cats, firms, doc-cats, stats
 ```
 
-Revisions are addressed by their **numeric revision ID** (the `ID` column
-of the part-detail and BOM tables) — revision tags usually contain `/`
-and spaces and are not valid path segments. A tag that contains neither
-is accepted as a fallback.
+`<seg>` is the one composite BOM-node segment `<IPN> - <tag>`, sanitized
+(`/` and whitespace become `-`). Revisions are addressed by their **tag**
+(e.g. `Rev.-A`); the numeric revision ID is a fallback. Documents are
+addressed by file name (numeric doc ID fallback), MPN rows by MPN number.
 
 `cd` only changes the location when the target exists; a dead path is an
-error. `cd -` / `back` returns to the previous location (stack, like bash).
-The prompt abbreviates long paths to the last three segments; `pwd` always
-shows the full path.
+error listing candidates. `cd bom` jumps from a revision (or variant) into
+its BOM; `cd part` jumps from a BOM node back to its part. `cd -` / `back`
+returns to the previous location (stack, like bash). The prompt abbreviates
+long paths to the last three segments; `pwd` always shows the full canonical
+path.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `ls` | list the contents of the current location (table) |
-| `cd <path>` / `cd -` | change location (REPL only) |
-| `back` | return to the previously visited location (REPL only) |
-| `pwd` | print the full current path |
-| `get [field ...]` | full JSON of the current location, or selected fields |
+| `list` (`ls`, `dir`) | list the current location (table); `list **` recurses, `list assignable` shows the BOM-assignable revisions |
+| `cd <path>` / `cd -` / `cd bom` / `cd part` | change location (`-` and bare `back` return) |
+| `back` | return to the previously visited location |
+| `pwd` | print the full canonical path |
+| `get [field ...]` | the current location's object (human-readable per field, full JSON with `--json`) |
 | `tree [--depth N]` | recursive BOM tree (BOM context) |
 | `search <text>` | substring search over part IPNs/descriptions + product names |
-| `compliance` | RoHS/REACH status + comments of the current revision |
-| `compliance set <rohs\|reach> [<status>] [--comment TEXT]` | change status/comment (write) |
-| `doc import <src>... [--category NAME\|ID]` | import local files or http(s) URLs as documents of the current revision (write) |
+| `set <subcommand> [KEY=VALUE ...]` | change one attribute of the current part/revision/document (write) |
+| `upload [category=<name\|id>] <src>...` | import local files or http(s) URLs as documents of the current revision (write) |
+| `assign <node> [--qty N] [--des D1,D2,...] [--variants NAME,...]` | upsert a BOM child of the current revision (write) |
+| `remove <node>` | remove a BOM child from the current revision (write) |
 | `refresh` | clear the session caches (REPL only) |
 | `config` | show the effective configuration (password masked) |
 | `install [--target DIR]` | install the `plm` entry script (local only, no auth) |
-| `remove [--target DIR]` | remove the installed `plm` entry script (local only, no auth) |
+| `uninstall [--target DIR]` | remove the installed `plm` entry script (local only, no auth) |
 | `help [command]` / `?` | help for all commands, or details for one |
 | `exit` / `quit` | leave the interactive shell (REPL only) |
 
-Compliance status values: `unknown`, `auto_conform`, `reviewed_conform`,
-`non_conform` (checked client-side). `reviewed_conform` and `non_conform`
-require a comment — the existing one is kept when `--comment` is not given.
-`doc import` resolves `--category` by name client-side (unknown name is an
-error with the list of available categories); a numeric value is used as the
-category id directly; without the flag the server default applies.
+### Write commands
 
-In the interactive shell, write commands (`compliance set`, `doc import`)
-are confirmed before the request is sent (`Proceed? [y/N]`); single-shot
-mode runs them directly.
+`set` adapts its subcommands to what you are standing on:
+
+| Context | Subcommands |
+|---|---|
+| part (`/parts/<cat>/<ipn>`) | `set desc <text>` · `set ipn=<new>` · `set category=<name\|id>` |
+| revision (`…/<tag>`) | `set rohs status=<s> [comment=<c>]` · `set reach status=<s> [comment=<c>]` · `set tag=<tag>` · `set status=<name\|id>` |
+| document (`…/docs/<cat>/<doc>`) | `set category=<name\|id>` · `set fileName=<name>` |
+
+Compliance status values: `unknown`, `auto_conform`, `reviewed_conform`,
+`non_conform`. The last two require a comment — the server rejects them
+without one (exit 4 with its message). Categories cannot be cleared via the
+API; empty category values are rejected client-side (exit 1).
+
+`upload` takes local files and http(s) URLs, one request per file; the
+optional `category=` key takes a document-category name or id, without it
+the server default applies.
+
+`assign <node>` / `remove <node>` take a BOM child identified by the
+composite segment `<IPN> - <Tag>` or its numeric revision id. `assign`
+resolves `<node>` against `list assignable` (ancestors and the node itself
+are excluded server-side — cycle guard, exit 3 on a miss); `--qty` defaults
+to 1, `--des` replaces the designator list and `--variants` replaces the
+variant assignments (omit both to keep the current ones).
+
+`set tag=`, `set ipn=` and `set category=` (on a part) move you to the new
+path (`location now: …`); the caches are cleared after every write.
+
+In the interactive shell, write commands (`set`, `upload`, `assign`,
+`remove`) are confirmed before the request is sent (`Proceed? [y/N]`);
+single-shot mode runs them directly.
 
 Run `plm help <command>` for usage, flags, details and an example of one
 command — it is generated from the command registry, so it never drifts from
@@ -165,9 +190,9 @@ the implementation.
 ## Session details
 
 - List data (all parts, products, variants, …) is fetched once per session
-  and cached; `refresh` (REPL) or starting a new single-shot invocation
-  clears it.
+  and cached; `refresh` (REPL), a successful write command, or starting a
+  new single-shot invocation clears it.
 - History of the interactive shell is stored under
   `$XDG_CACHE_HOME/plm-cli/history` (or `~/.cache/plm-cli/history`).
 - With `--json`, every command's output is the raw JSON payload (machine
-  readable), e.g. `python3 plm get --json /parts/IPN-A1/A | jq .`.
+  readable), e.g. `python3 plm get --json /parts/ELP/R10k-0805/Rev.-A | jq .`.
