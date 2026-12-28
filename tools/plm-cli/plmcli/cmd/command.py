@@ -23,7 +23,9 @@ class Command:
     detail: str = ""
     example: str = ""
     context: str = "any"  # any | revision | bom
-    flags: tuple = ()  # ((long, has_value, default), ...)
+    # ((name, has_value, default), ...) - the flag name carries NO leading
+    # dashes ("qty" for --qty; parse_flags strips "--" before the lookup)
+    flags: tuple = ()
     path_first: bool = False  # single-shot: first positional arg is the path
     write: bool = False  # state-changing -> confirm in the REPL
     local: bool = False  # no API/config needed

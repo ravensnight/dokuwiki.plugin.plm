@@ -81,7 +81,11 @@ from the REGISTRY without naming the class.
 - `Command` fields (see `cmd/command.py`): `name`, `handler`,
   `description` (help table), `aliases`, `usage`, `detail` (long help),
   `example`, `context` (`any` | `revision` | `bom` — enforced by
-  `check_context`), `flags` (`((long, has_value, default), …)`),
+  `check_context`),
+  `flags` (`((name, has_value, default), …)` — the name carries **no
+  leading dashes**: `("qty", True, None)` is `--qty`; `parse_flags`
+  strips `--` from the token before the lookup, so a `"--qty"` spec
+  silently becomes an "unknown flag" — found by the live round-3 test),
   `path_first` (single-shot: the first positional is the location path),
   `write` (state-changing → confirm in the REPL), `local` (no
   config/auth), `repl_only`.

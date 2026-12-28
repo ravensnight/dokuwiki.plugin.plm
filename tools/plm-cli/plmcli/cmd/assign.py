@@ -117,7 +117,10 @@ def _parent_payload(sess):
 
 def _parse_qty(flags):
     raw = flags.get("qty")
-    if raw is None or str(raw).strip() == "":
+    if raw is None:
+        # frozen design (plan 2026-12-26 §assign): quantity defaults to 1
+        return 1
+    if str(raw).strip() == "":
         raise UsageError("--qty needs a positive integer", "e.g. --qty 3")
     try:
         qty = int(str(raw).strip())
@@ -263,6 +266,9 @@ COMMANDS = [
         handler=cmd_assign,
         description="assign a revision to the current revision's BOM (upsert)",
         usage="assign <node> [--qty N] [--des D1,D2,...] [--variants NAME[,NAME...]]",
+        # flag names carry NO leading dashes (parse_flags strips "--" from
+        # the token before the specs lookup; see cmd/local.py, cmd/tree.py)
+        flags=(("qty", True, None), ("des", True, None), ("variants", True, None)),
         path_first=True,
         write=True,
         context="revision",
