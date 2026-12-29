@@ -68,7 +68,9 @@ def _current_json(sess):
     if kind == "mparts":
         return model.part_manufacturers(resolved["part"].get("id"))
     if kind == "mpn":
-        return model.mpn_suppliers(resolved["mpn"].get("id"))
+        # the current object is the MPN row itself; its supplier rows are
+        # the collection below it (…/sparts)
+        return resolved["mpn"]
     if kind == "sparts":
         return model.mpn_suppliers(resolved["mpn"].get("id"))
     if kind == "docs":
@@ -118,6 +120,7 @@ def _human(sess, data):
                 "rohsStatus",
                 "reachStatus",
                 "manufacturer",
+                "manufacturerName",
                 "mpn",
                 "spn",
                 "url",

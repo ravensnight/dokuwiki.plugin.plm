@@ -1,6 +1,8 @@
-"""The 'set' command: change one attribute of the current part, revision,
-document or master-data enum entry (round 3 write commands, plan
-2026-12-26 §set; round 4 Step 4, plan 2026-12-28 §6.2: master-data enums).
+"""The 'set' command: change one attribute of the current object — part,
+revision, document, product, variant, BOM node, MPN row or master-data
+enum entry (round 3 write commands, plan 2026-12-26 §set; round 4
+Step 4, plan 2026-12-28 §6.2: master-data enums; plan A2
+2026-12-29 §commit-3: MPN rows).
 
 The subcommands depend on the current object (sess.location.kind):
 
@@ -13,6 +15,9 @@ The subcommands depend on the current object (sess.location.kind):
                                       (the attributes of the BOM link to
                                       the node you stand on; the parent is
                                       the node above it in the path)
+  mpn      /parts/<cat>/<ipn>/mparts/<mpn>  set desc <text> | url=<url> | mpn=<new> | company=<name|id>
+                                      (the manufacturer part row itself;
+                                      its supplier rows live below at /sparts)
   masterdata-sub /masterdata/<sub>    set <kind> <name> desc <text>|active=0|1|sortorder=<n>
                                       (kind: category, status, company-type,
                                       doc-category — the folder only anchors
@@ -21,13 +26,15 @@ The subcommands depend on the current object (sess.location.kind):
 
 PUT semantics (verified against the plugin): the part and product PUTs
 are NOT partial - the live object is GET-ted first and the full payload
-is sent; the revision, document, variant and enum PUTs are partial (only
-the changed keys — the enum services guard every field with isset(), the
-category service reads `name` unguarded, so the live name rides along
-unchanged to keep the payload notice-free). tag=/ipn=/category= (part),
-name= (product/variant) rewrite the session location to the new
-(sanitized) path; every successful write clears the session caches
-(AGENTS.md §6).
+is sent; the revision, document, variant, MPN and enum PUTs are partial
+(only the changed keys — the enum services guard every field with
+isset(), the category service reads `name` unguarded, so the live name
+rides along unchanged to keep the payload notice-free; the MPN PUT
+always carries the (possibly unchanged) mpn number because the server
+reads it unguarded and requires a non-empty value). tag=/ipn=/category=
+(part), name= (product/variant) and mpn= (MPN row) rewrite the session
+location to the new (sanitized) path; every successful write clears the
+session caches (AGENTS.md §6).
 """
 
 from ..api import ApiError
@@ -49,6 +56,7 @@ _DOC_SUBS = ("category", "fileName")
 _PROD_SUBS = ("desc", "name")
 _VAR_SUBS = ("desc", "name")
 _BOM_SUBS = ("qty", "designators", "variants")
+_MPN_SUBS = ("desc", "url", "mpn", "company")
 
 # Round 4 Step 4 (plan 2026-12-28 §6.2): master-data enum kinds. The kind
 # token picks the enum table; `name=`/`composite=`/`rohsRequired=`/
@@ -577,6 +585,115 @@ def _set_bom(sess, args):
     emit(sess, text, json_data=result)
 
 
+def _set_mpn(sess, args):
+    model, pal = sess.model, sess.pal
+    sub, rest = _subcommand(_normalize(args, _MPN_SUBS), _MPN_SUBS, "an MPN row")
+    mpn = sess.resolved["mpn"]
+    mpn_id = mpn.get("id")
+    live_mpn = str(mpn.get("mpn") or "")
+
+    if sub == "desc":
+        text = " ".join(rest).strip()
+        if not text:
+            raise UsageError(
+                "set desc needs text",
+                "e.g. set desc order code, suffix per package size",
+            )
+        payload = {"description": text}
+        changes = ["desc=%s" % text]
+    elif sub == "url":
+        url = _single_value(sub, rest).strip()
+        if url and not url.lower().startswith(("http://", "https://")):
+            raise UsageError(
+                "URL must use the http or https scheme",
+                "e.g. set url=https://example.com/part/123 — "
+                "set url= (empty) clears the URL",
+            )
+        # The server normalizes a blank URL to null (clears the column)
+        # and validates a non-blank one (invalid -> server error, exit 4).
+        payload = {"url": url}
+        changes = ["url=%s" % (url or "(cleared)")]
+    elif sub == "mpn":
+        value = _single_value(sub, rest).strip()
+        if not value:
+            raise UsageError(
+                "set mpn needs a value",
+                "the MPN number cannot be cleared (it identifies the row)",
+            )
+        payload = {"mpn": value}
+        changes = ["mpn=%s" % value]
+    else:  # company
+        value = _single_value(sub, rest).strip()
+        if not value:
+            raise UsageError("set company needs a value")
+        company = _find_company(model, value)  # NotFound -> exit 3
+        payload = {"manufacturerId": company["id"]}
+        changes = ["company=%s" % company.get("name")]
+
+    # The MPN PUT requires id + mpn (the server reads mpn unguarded and
+    # rejects empty values; the id rides in from the URL path); the other
+    # keys are isset()-guarded, so only the changed key rides along with
+    # the live MPN number.
+    payload.setdefault("mpn", live_mpn)
+    result = _put_with_confirm(
+        sess, "content/partmanu/%s" % mpn_id, payload
+    )
+    model.client.clear_caches()
+    _refresh_resolved(sess)
+
+    text = (
+        pal.green("updated MPN ")
+        + pal.blue(live_mpn)
+        + ": "
+        + ", ".join(changes)
+    )
+    if sub == "mpn":
+        loc = sess.location
+        new = _rewrite_location(
+            sess,
+            "/parts/%s/%s/mparts/%s"
+            % (
+                loc.category,
+                loc.part_ipn,
+                sanitize_segment(str(payload["mpn"])),
+            ),
+        )
+        text = _announce_move(text, pal, new)
+    emit(sess, text, json_data=result)
+
+
+def _find_company(model, ref):
+    """Resolve a company (manufacturer/supplier): name (casefolded) or
+    numeric ID. (Local copy - set.py must not import from create.py,
+    which imports set.py.)"""
+    companies = model.companies()
+    hits = [
+        c
+        for c in companies
+        if str(c.get("name") or "").casefold() == ref.casefold()
+    ]
+    if len(hits) == 1:
+        return hits[0]
+    if len(hits) > 1:
+        raise NotFound(
+            "company '%s' is ambiguous (candidates: %s)"
+            % (
+                ref,
+                ", ".join(
+                    "%s (id %s)" % (c.get("name"), c.get("id")) for c in hits
+                ),
+            )
+        )
+    if ref.isdigit():
+        for c in companies:
+            if str(c.get("id")) == ref:
+                return c
+    raise NotFound(
+        "no company named '%s' (known: %s)"
+        % (ref, ", ".join(str(c.get("name")) for c in companies) or "-")
+    )
+
+
 def _find_company_type(model, ref):
     """Resolve a company type: name (casefolded) or numeric ID. (Local
     copy - set.py must not import from create.py, which imports set.py.)"""
@@ -744,6 +861,8 @@ def cmd_set(sess, args, flags):
         _set_variant(sess, args)
     elif kind == "bom":
         _set_bom(sess, args)
+    elif kind == "mpn":
+        _set_mpn(sess, args)
     elif kind == "rev-bom":
         raise UsageError(
             "'set' does not apply to the revision's BOM hard link",
@@ -758,10 +877,12 @@ def cmd_set(sess, args, flags):
             "cd into a part (/parts/<cat>/<ipn>), a revision "
             "(…/revs/<tag>), a document (below a revision's docs/), a "
             "product or variant (/products/…), a BOM node (/bom/<root>/"
-            "<child>) or a master-data folder (/masterdata/<sub>) first - "
+            "<child>), an MPN row (/parts/<cat>/<ipn>/mparts/<mpn>) or a "
+            "master-data folder (/masterdata/<sub>) first - "
             "part: desc/ipn/category · "
             "revision: rohs/reach/tag/status · document: category/fileName · "
             "product/variant: desc/name · bom: qty/designators/variants · "
+            "mpn: desc/url/mpn/company · "
             "masterdata: <kind> <name> desc/active/sortorder",
         )
 
@@ -771,7 +892,7 @@ COMMANDS = [
         name="set",
         handler=cmd_set,
         description="change an attribute of the current part, revision, "
-        "document, product, variant, BOM node or master-data entry",
+        "document, product, variant, BOM node, MPN row or master-data entry",
         usage="set <subcommand> [KEY=VALUE ...]",
         path_first=True,
         write=True,
@@ -780,7 +901,7 @@ COMMANDS = [
             "set desc 10k resistor 1%  ·  set ipn=NEW-IPN  ·  set tag=Rev. B"
             "  ·  set rohs status=reviewed_conform comment=checked  ·  "
             "set name=Monitor-27  ·  set qty=3  ·  set variants=Euro,US"
-            "  ·  set category ELP active=0"
+            "  ·  set mpn=NEW-MPN  ·  set category ELP active=0"
         ),
         detail=(
             "Changes one attribute of the current object; the subcommands "
@@ -799,6 +920,8 @@ COMMANDS = [
             "set name=<new>\n"
             "  bom      (/bom/<root>/<child>):      set qty=<n> · "
             "set designators=<D1,D2,...> · set variants=<NAME,...>\n"
+            "  mpn      (…/mparts/<mpn>):           set desc <text> · "
+            "set url=<url> · set mpn=<new> · set company=<name|id>\n"
             "  masterdata (/masterdata/<sub>):      set <kind> <name> "
             "desc <text> · active=0|1 · sortorder=<n>\n"
             "                                       (kind: category, "
@@ -822,9 +945,16 @@ COMMANDS = [
             "link to the parent above it in the path. The variantIDs key is "
             "always sent (null = keep the current assignments, never an "
             "empty list).\n"
-            "set tag=, set ipn=, set category= (on a part) and set name= "
-            "(product/variant) move you to the new path ('location now: "
-            "…'); the caches are cleared after every write."
+            "MPN rows: the PUT always carries the (possibly unchanged) MPN "
+            "number — the server requires it. set url= with an empty value "
+            "clears the URL; a non-empty URL must use http(s). MPN numbers "
+            "are globally unique and a part may only carry one row per "
+            "manufacturer — both are server-side checks (a duplicate is "
+            "rejected, exit 4 with the server message).\n"
+            "set tag=, set ipn=, set category= (on a part), set name= "
+            "(product/variant) and set mpn= (MPN row) move you to the new "
+            "path ('location now: …'); the caches are cleared after every "
+            "write."
         ),
     ),
 ]

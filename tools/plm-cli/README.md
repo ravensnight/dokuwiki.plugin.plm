@@ -130,7 +130,7 @@ path.
 | `search <text>` | substring search over part IPNs/descriptions + product names |
 | `create [path] <kind> …` | create an object (part, revision, product, variant, company, mpn, spn, category, status, company-type, doc-category) (write) |
 | `delete [path] <kind> [<segment>] [--yes]` | delete an object of the same kinds as `create` (write) |
-| `set <subcommand> [KEY=VALUE ...]` | change one attribute of the current part/revision/document/product/variant/BOM node/master-data entry (write) |
+| `set <subcommand> [KEY=VALUE ...]` | change one attribute of the current part/revision/document/product/variant/BOM node/MPN row/master-data entry (write) |
 | `upload [category=<name\|id>] <src>...` | import local files or http(s) URLs as documents of the current revision (write) |
 | `assign <node> [--qty N] [--des D1,D2,...] [--variants NAME,...]` | upsert a BOM child of the current revision (write) |
 | `remove <node>` | remove a BOM child from the current revision (write) |
@@ -186,6 +186,7 @@ without `--yes` exits 1 with a hint).
 | product (`/products/<name>`) | `set desc <text>` · `set name=<new>` |
 | variant (`/products/<prod>/<var>`) | `set desc <text>` · `set name=<new>` |
 | BOM node (`/bom/<root>/<child>`) | `set qty=<n>` · `set designators=<D1,D2,...>` · `set variants=<NAME,...>` |
+| MPN row (`…/mparts/<mpn>`) | `set desc <text>` · `set url=<url>` · `set mpn=<new>` · `set company=<name\|id>` |
 | masterdata (`/masterdata/<sub>`) | `set <kind> <name> desc <text>` · `active=0\|1` · `sortorder=<n>` (kind: `category`, `status`, `company-type`, `doc-category`) |
 
 The masterdata form names the kind and the entry explicitly (`set category
@@ -218,8 +219,18 @@ node's variant assignments, at least one name). The attributes are edited
 on the link to the parent above it in the path (a node with several
 parents shows the same values per link).
 
-`set tag=`, `set ipn=`, `set category=` (on a part) and `set name=`
-(product/variant) move you to the new
+Standing *on* an MPN row (`/parts/<cat>/<ipn>/mparts/<mpn>`) you can
+change the row itself with `set`: `set desc <text>`, `set url=<url>` (a
+non-empty URL must use http(s); `set url=` with an empty value clears the
+URL), `set mpn=<new>` and `set company=<name|id>` (the manufacturer). The
+MPN number is sent with every update (the server requires it); MPN numbers
+are globally unique and a part may only carry one row per manufacturer —
+a duplicate is rejected by the server (exit 4 with its message). The
+supplier rows of the MPN are a collection below it (`…/sparts`), not an
+attribute of the row.
+
+`set tag=`, `set ipn=`, `set category=` (on a part), `set name=`
+(product/variant) and `set mpn=` (MPN row) move you to the new
 path (`location now: …`); the caches are cleared after every write.
 
 In the interactive shell, write commands (`create`, `delete`, `set`,

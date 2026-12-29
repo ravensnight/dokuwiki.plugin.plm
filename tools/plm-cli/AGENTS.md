@@ -133,6 +133,15 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
     `PUT content/variants/<id>` **are partial** — send only the changed
     keys (the variant service guards every key with `isset()`; `name`
     must not be empty when present).
+  - `PUT content/partmanu/<id>` **is partial** (`description`/`url`/
+    `manufacturerId` are isset()-guarded) **but always requires `mpn`** —
+    the server reads it unguarded and rejects empty values; the client
+    therefore always sends the (possibly unchanged) live MPN number.
+    `url` blank → the server clears the column (`normalizeUrl`);
+    non-blank must be a valid http(s) URL. MPN uniqueness is global
+    (`assertMpnFree`, own row excluded) and a part may only carry one row
+    per manufacturer (`hasManufacturer` check) — both server-side,
+    duplicate → exit 4.
 - **BOM structure** `PUT content/bom/<childRevId>`: `quantity > 0` =
   upsert (assign), `quantity = 0` = remove (never null). `variantIDs`
   has **replace semantics** and the server reads it via direct subscript:
@@ -150,8 +159,18 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   None`) `set` is a UsageError — the current object there is the
   revision itself. The `variantIDs` key is always present (`null` =
   keep) so a qty/designators PUT cannot touch the assignments.
+- **`set` on an MPN row** (`/parts/<cat>/<ipn>/mparts/<mpn>`): edits the
+  manufacturer part row itself (`desc`/`url`/`mpn`/`company`); the
+  supplier rows are the collection below (`…/sparts`), not an attribute.
+  The PUT always carries the (possibly unchanged) `mpn` number (server
+  requires it); `set url=` (empty) clears the URL, a non-blank URL must
+  use http(s) (client-side prefix check, exit 1; full validation server-
+  side, exit 4). `company=` resolves via a local `_find_company` copy
+  (set.py must not import create.py — create.py imports set.py). The
+  current object of the `mpn` kind is the row itself (`get` returns
+  `resolved["mpn"]`, not the supplier list).
 - **Location rewrite:** `set tag=` / `set ipn=` / `set category=` (part) /
-  `set name=` (product/variant)
+  `set name=` (product/variant) / `set mpn=` (MPN row)
   rewrite `sess.location`/`sess.resolved` to the new (sanitized) path —
   validate first via `Location.parse` + `model.resolve` — and announce
   `location now: …`. **No back-stack push** (it is not a `cd`; single-shot
