@@ -209,6 +209,20 @@ def _put_with_confirm(sess, path, payload):
         raise_from_api(exc)
 
 
+def _post_json_with_confirm(sess, path, payload):
+    """JSON POST with the same confirm gate as _put_with_confirm (the
+    create route shape: POST content/<view> with a JSON body)."""
+    if sess.confirm is not None:
+        print("POST %s  %s" % (path, json.dumps(payload)))
+        answer = input("Proceed? [y/N] ").strip().lower()
+        if answer not in ("y", "yes"):
+            raise UsageError("aborted")
+    try:
+        return sess.model.client.post_json(path, payload)
+    except ApiError as exc:
+        raise_from_api(exc)
+
+
 def _post_with_confirm(sess, path, file_path, fields, display_name):
     if sess.confirm is not None:
         try:

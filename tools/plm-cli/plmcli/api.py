@@ -113,6 +113,19 @@ class PlmClient:
         except (ValueError, UnicodeDecodeError):
             return body.decode("utf-8", "replace")
 
+    def post_json(self, path, payload):
+        """POST a JSON body (the create route shape: POST content/<view>)."""
+        data = json.dumps(payload).encode("utf-8")
+        status, body = self._request(
+            "POST", path, data=data, headers={"Content-Type": "application/json"}
+        )
+        if not body:
+            return None
+        try:
+            return json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return body.decode("utf-8", "replace")
+
     def post_multipart(self, path, file_path, fields=None, filename=None):
         """POST a file upload: field `file` + optional extra text fields.
 
