@@ -130,7 +130,7 @@ path.
 | `search <text>` | substring search over part IPNs/descriptions + product names |
 | `create [path] <kind> …` | create an object (part, revision, product, variant, company, mpn, spn, category, status, company-type, doc-category) (write) |
 | `delete [path] <kind> [<segment>] [--yes]` | delete an object of the same kinds as `create` (write) |
-| `set <subcommand> [KEY=VALUE ...]` | change one attribute of the current part/revision/document/master-data entry (write) |
+| `set <subcommand> [KEY=VALUE ...]` | change one attribute of the current part/revision/document/product/variant/master-data entry (write) |
 | `upload [category=<name\|id>] <src>...` | import local files or http(s) URLs as documents of the current revision (write) |
 | `assign <node> [--qty N] [--des D1,D2,...] [--variants NAME,...]` | upsert a BOM child of the current revision (write) |
 | `remove <node>` | remove a BOM child from the current revision (write) |
@@ -183,6 +183,8 @@ without `--yes` exits 1 with a hint).
 | part (`/parts/<cat>/<ipn>`) | `set desc <text>` · `set ipn=<new>` · `set category=<name\|id>` |
 | revision (`…/<tag>`) | `set rohs status=<s> [comment=<c>]` · `set reach status=<s> [comment=<c>]` · `set tag=<tag>` · `set status=<name\|id>` |
 | document (`…/docs/<cat>/<doc>`) | `set category=<name\|id>` · `set fileName=<name>` |
+| product (`/products/<name>`) | `set desc <text>` · `set name=<new>` |
+| variant (`/products/<prod>/<var>`) | `set desc <text>` · `set name=<new>` |
 | masterdata (`/masterdata/<sub>`) | `set <kind> <name> desc <text>` · `active=0\|1` · `sortorder=<n>` (kind: `category`, `status`, `company-type`, `doc-category`) |
 
 The masterdata form names the kind and the entry explicitly (`set category
@@ -207,7 +209,8 @@ are excluded server-side — cycle guard, exit 3 on a miss); `--qty` defaults
 to 1, `--des` replaces the designator list and `--variants` replaces the
 variant assignments (omit both to keep the current ones).
 
-`set tag=`, `set ipn=` and `set category=` (on a part) move you to the new
+`set tag=`, `set ipn=`, `set category=` (on a part) and `set name=`
+(product/variant) move you to the new
 path (`location now: …`); the caches are cleared after every write.
 
 In the interactive shell, write commands (`create`, `delete`, `set`,

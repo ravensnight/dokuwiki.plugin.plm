@@ -7,20 +7,23 @@ The subcommands depend on the current object (sess.location.kind):
   part     /parts/<cat>/<ipn>              set desc <text> | ipn=<new> | category=<name|id>
   revision /parts/<cat>/<ipn>/revs/<tag>   set rohs|reach status=<s> [comment=<c>] | tag=<t> | status=<name|id>
   document …/revs/<tag>/docs/<cat>/<doc>   set category=<name|id> | fileName=<name>
+  product  /products/<name>                set desc <text> | name=<new>
+  variant  /products/<prod>/<variant>      set desc <text> | name=<new>
   masterdata-sub /masterdata/<sub>    set <kind> <name> desc <text>|active=0|1|sortorder=<n>
                                       (kind: category, status, company-type,
                                       doc-category — the folder only anchors
                                       the location, the kind token picks the
                                       enum table)
 
-PUT semantics (verified against the plugin): the part PUT is NOT partial -
-the live part is GET-ted first and the full payload is sent; the revision,
-document and enum PUTs are partial (only the changed keys — the enum
-services guard every field with isset(), the category service reads
-`name` unguarded, so the live name rides along unchanged to keep the
-payload notice-free). tag=/ipn=/category= (part) rewrite the session
-location to the new (sanitized) path; every successful write clears the
-session caches (AGENTS.md §6).
+PUT semantics (verified against the plugin): the part and product PUTs
+are NOT partial - the live object is GET-ted first and the full payload
+is sent; the revision, document, variant and enum PUTs are partial (only
+the changed keys — the enum services guard every field with isset(), the
+category service reads `name` unguarded, so the live name rides along
+unchanged to keep the payload notice-free). tag=/ipn=/category= (part),
+name= (product/variant) rewrite the session location to the new
+(sanitized) path; every successful write clears the session caches
+(AGENTS.md §6).
 """
 
 from ..api import ApiError
@@ -38,6 +41,8 @@ from .errors import UsageError
 _PART_SUBS = ("desc", "ipn", "category")
 _REV_SUBS = ("rohs", "reach", "tag", "status")
 _DOC_SUBS = ("category", "fileName")
+_PROD_SUBS = ("desc", "name")
+_VAR_SUBS = ("desc", "name")
 
 # Round 4 Step 4 (plan 2026-12-28 §6.2): master-data enum kinds. The kind
 # token picks the enum table; `name=`/`composite=`/`rohsRequired=`/
@@ -357,6 +362,109 @@ def _set_document(sess, args):
     )
 
 
+def _set_product(sess, args):
+    model, pal = sess.model, sess.pal
+    sub, rest = _subcommand(_normalize(args, _PROD_SUBS), _PROD_SUBS, "a product")
+    product = sess.resolved["product"]
+    product_id = product.get("id")
+
+    if sub == "desc":
+        text = " ".join(rest).strip()
+        if not text:
+            raise UsageError(
+                "set desc needs text",
+                "e.g. set desc a bench power supply",
+            )
+        changes = {"description": text}
+    else:  # name
+        value = _single_value(sub, rest)
+        if not value.strip():
+            raise UsageError("set name needs a value")
+        changes = {"name": value}
+
+    # The product PUT is NOT partial (PlmMgrProducts::update always writes
+    # name + description): GET the live product and send the full payload
+    # with the changed field (same pattern as the part PUT).
+    live = model.client.get("content/products/%s" % product_id)
+    payload = {
+        "id": product_id,
+        "name": live.get("name"),
+        "description": live.get("description") or "",
+    }
+    payload.update(changes)
+    result = _put_with_confirm(
+        sess, "content/products/%s" % product_id, payload
+    )
+    model.client.clear_caches()
+    _refresh_resolved(sess)
+
+    text = (
+        pal.green("updated ")
+        + pal.blue(str(payload["name"]))
+        + ": "
+        + ", ".join("%s=%s" % (k, v) for k, v in changes.items())
+    )
+    if "name" in changes:
+        try:
+            new = _rewrite_location(
+                sess, "/products/%s" % sanitize_segment(str(payload["name"]))
+            )
+        except ModelError:
+            new = None
+        text = _announce_move(text, pal, new)
+    emit(sess, text, json_data=result)
+
+
+def _set_variant(sess, args):
+    model, pal = sess.model, sess.pal
+    sub, rest = _subcommand(_normalize(args, _VAR_SUBS), _VAR_SUBS, "a variant")
+    variant = sess.resolved["variant"]
+    variant_id = variant.get("id")
+
+    if sub == "desc":
+        text = " ".join(rest).strip()
+        if not text:
+            raise UsageError(
+                "set desc needs text",
+                "e.g. set desc the Euro mains variant",
+            )
+        payload = {"description": text}
+    else:  # name
+        value = _single_value(sub, rest)
+        if not value.strip():
+            raise UsageError("set name needs a value")
+        payload = {"name": value}
+
+    # The variant PUT is partial (PlmMgrVariants::update guards every key
+    # with isset()): only the changed keys are sent.
+    result = _put_with_confirm(
+        sess, "content/variants/%s" % variant_id, payload
+    )
+    model.client.clear_caches()
+    _refresh_resolved(sess)
+
+    text = (
+        pal.green("updated ")
+        + pal.blue(str(payload.get("name") or variant.get("name")))
+        + ": "
+        + ", ".join("%s=%s" % (k, v) for k, v in payload.items())
+    )
+    if "name" in payload:
+        try:
+            new = _rewrite_location(
+                sess,
+                "/products/%s/%s"
+                % (
+                    sess.location.product_name,
+                    sanitize_segment(str(payload["name"])),
+                ),
+            )
+        except ModelError:
+            new = None
+        text = _announce_move(text, pal, new)
+    emit(sess, text, json_data=result)
+
+
 def _find_company_type(model, ref):
     """Resolve a company type: name (casefolded) or numeric ID. (Local
     copy - set.py must not import from create.py, which imports set.py.)"""
@@ -518,16 +626,22 @@ def cmd_set(sess, args, flags):
         _set_revision(sess, args)
     elif kind == "document":
         _set_document(sess, args)
+    elif kind == "product":
+        _set_product(sess, args)
+    elif kind == "variant":
+        _set_variant(sess, args)
     elif kind == "masterdata-sub":
         _set_masterdata_enum(sess, args)
     else:
         raise UsageError(
             "'set' does not apply to %s locations" % kind,
             "cd into a part (/parts/<cat>/<ipn>), a revision "
-            "(…/revs/<tag>), a document (below a revision's docs/) or a "
+            "(…/revs/<tag>), a document (below a revision's docs/), a "
+            "product or variant (/products/…) or a "
             "master-data folder (/masterdata/<sub>) first - part: desc/ipn/category · "
-            "revision: rohs/reach/tag/status · document: category/fileName "
-            "· masterdata: <kind> <name> desc/active/sortorder",
+            "revision: rohs/reach/tag/status · document: category/fileName · "
+            "product/variant: desc/name · "
+            "masterdata: <kind> <name> desc/active/sortorder",
         )
 
 
@@ -536,7 +650,7 @@ COMMANDS = [
         name="set",
         handler=cmd_set,
         description="change an attribute of the current part, revision, "
-        "document or master-data entry",
+        "document, product, variant or master-data entry",
         usage="set <subcommand> [KEY=VALUE ...]",
         path_first=True,
         write=True,
@@ -544,7 +658,7 @@ COMMANDS = [
         example=(
             "set desc 10k resistor 1%  ·  set ipn=NEW-IPN  ·  set tag=Rev. B"
             "  ·  set rohs status=reviewed_conform comment=checked  ·  "
-            "set category ELP active=0"
+            "set name=Monitor-27  ·  set category ELP active=0"
         ),
         detail=(
             "Changes one attribute of the current object; the subcommands "
@@ -557,6 +671,10 @@ COMMANDS = [
             "set status=<name|id>\n"
             "  document (…/docs/<cat>/<doc>):       set category=<name|id> "
             "· set fileName=<name>\n"
+            "  product  (/products/<name>):         set desc <text> · "
+            "set name=<new>\n"
+            "  variant  (/products/<prod>/<var>):   set desc <text> · "
+            "set name=<new>\n"
             "  masterdata (/masterdata/<sub>):      set <kind> <name> "
             "desc <text> · active=0|1 · sortorder=<n>\n"
             "                                       (kind: category, "
@@ -572,9 +690,9 @@ COMMANDS = [
             "Master-data enums: name=/composite=/rohsRequired=/reachRequired= "
             "are not settable in this round; the PUT is partial (only the "
             "changed keys).\n"
-            "set tag=, set ipn= and set category= (on a part) move you to "
-            "the new path ('location now: …'); the caches are cleared after "
-            "every write."
+            "set tag=, set ipn=, set category= (on a part) and set name= "
+            "(product/variant) move you to the new path ('location now: "
+            "…'); the caches are cleared after every write."
         ),
     ),
 ]

@@ -126,15 +126,21 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   - `PUT content/parts/<id>` is **not partial** — it always writes
     `ipn`, `description`, `categoryId`. GET the part first, send the
     full payload with the changed field.
-  - `PUT content/versions/<id>` and `PUT documents/<revId>/<docId>`
-    **are partial** — send only the changed keys.
+  - `PUT content/products/<id>` is **not partial** — it always writes
+    `name` (required, empty rejected) + `description`. GET the product
+    first, send the full payload with the changed field.
+  - `PUT content/versions/<id>`, `PUT documents/<revId>/<docId>` and
+    `PUT content/variants/<id>` **are partial** — send only the changed
+    keys (the variant service guards every key with `isset()`; `name`
+    must not be empty when present).
 - **BOM structure** `PUT content/bom/<childRevId>`: `quantity > 0` =
   upsert (assign), `quantity = 0` = remove (never null). `variantIDs`
   has **replace semantics** and the server reads it via direct subscript:
   the key is always present — explicit `null` when there is nothing to
   assign, **never `[]`** (an empty list is not null and would delete all
   `plm_part_item_variant` rows of the node).
-- **Location rewrite:** `set tag=` / `set ipn=` / `set category=` (part)
+- **Location rewrite:** `set tag=` / `set ipn=` / `set category=` (part) /
+  `set name=` (product/variant)
   rewrite `sess.location`/`sess.resolved` to the new (sanitized) path —
   validate first via `Location.parse` + `model.resolve` — and announce
   `location now: …`. **No back-stack push** (it is not a `cd`; single-shot
