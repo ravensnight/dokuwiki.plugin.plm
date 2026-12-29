@@ -139,6 +139,17 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   the key is always present — explicit `null` when there is nothing to
   assign, **never `[]`** (an empty list is not null and would delete all
   `plm_part_item_variant` rows of the node).
+- **`set` on a BOM node** (`/bom/<root>/<child>`): edits the link
+  attributes (qty/designators/variants). The parent is resolved by
+  walking `loc.bom_path[1:-1]` from `bom_root_node` via
+  `find_bom_node` — a node with several parents is edited on the link to
+  the PATH parent. `set qty=0` is rejected client-side (that is
+  `remove`), `set designators=` with an empty value clears the column
+  (the key is always sent), `set variants=` needs >= 1 name and
+  reuses `assign._resolve_variant`. At the BOM root (`bom_node is
+  None`) `set` is a UsageError — the current object there is the
+  revision itself. The `variantIDs` key is always present (`null` =
+  keep) so a qty/designators PUT cannot touch the assignments.
 - **Location rewrite:** `set tag=` / `set ipn=` / `set category=` (part) /
   `set name=` (product/variant)
   rewrite `sess.location`/`sess.resolved` to the new (sanitized) path —

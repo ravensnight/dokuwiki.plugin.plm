@@ -9,6 +9,10 @@ The subcommands depend on the current object (sess.location.kind):
   document …/revs/<tag>/docs/<cat>/<doc>   set category=<name|id> | fileName=<name>
   product  /products/<name>                set desc <text> | name=<new>
   variant  /products/<prod>/<variant>      set desc <text> | name=<new>
+  bom      /bom/<root>/<child>[/...]       set qty=<n> | designators=<D1,D2> | variants=<NAME,...>
+                                      (the attributes of the BOM link to
+                                      the node you stand on; the parent is
+                                      the node above it in the path)
   masterdata-sub /masterdata/<sub>    set <kind> <name> desc <text>|active=0|1|sortorder=<n>
                                       (kind: category, status, company-type,
                                       doc-category — the folder only anchors
@@ -34,6 +38,7 @@ from ..session import (
     _refresh_resolved,
     emit,
 )
+from .assign import _node_label, _resolve_variant
 from .command import Command
 from .errors import UsageError
 
@@ -43,6 +48,7 @@ _REV_SUBS = ("rohs", "reach", "tag", "status")
 _DOC_SUBS = ("category", "fileName")
 _PROD_SUBS = ("desc", "name")
 _VAR_SUBS = ("desc", "name")
+_BOM_SUBS = ("qty", "designators", "variants")
 
 # Round 4 Step 4 (plan 2026-12-28 §6.2): master-data enum kinds. The kind
 # token picks the enum table; `name=`/`composite=`/`rohsRequired=`/
@@ -465,6 +471,112 @@ def _set_variant(sess, args):
     emit(sess, text, json_data=result)
 
 
+def _bom_parent_and_node(sess):
+    """The (parent, node) pair of the current BOM location: the path link
+    whose parent is the node above it in the path. UsageError at the BOM
+    root — there the current object IS the revision (its attributes are
+    set on the revision path), the BOM link attributes live one level
+    down. A node with several parents is edited on the link to the PATH
+    parent (/bom/<root>/<A>/<B> → the A→B link)."""
+    loc, model, ctx = sess.location, sess.model, sess.resolved
+    node = ctx.get("bom_node")
+    if node is None:
+        raise UsageError(
+            "the BOM root node has no BOM link attributes to set",
+            "cd below the root (…/<root>/<child>) to set quantity, "
+            "designators or variants of that link — at the root the "
+            "current object is the revision itself",
+        )
+    parent = ctx.get("bom_root_node")
+    parent_id = ctx["root_revision_id"]
+    for seg in loc.bom_path[1:-1]:
+        parent = model.find_bom_node(parent_id, ctx["variant_id"], seg)
+        parent_id = parent.get("id")
+    if parent is None or node.get("id") is None:
+        raise UsageError(
+            "the BOM node has no revision id",
+            "the node payload is incomplete — try 'refresh'",
+        )
+    return parent, node
+
+
+def _set_bom(sess, args):
+    model, pal = sess.model, sess.pal
+    sub, rest = _subcommand(_normalize(args, _BOM_SUBS), _BOM_SUBS, "a BOM node")
+    parent, node = _bom_parent_and_node(sess)
+    parent_id = parent.get("id")
+    child_id = node.get("id")
+
+    if sub == "qty":
+        value = _single_value(sub, rest)
+        if not value.strip().isdigit():
+            raise UsageError(
+                "qty must be an integer", "got '%s'" % value
+            )
+        qty = int(value)
+        if qty < 1:
+            raise UsageError(
+                "qty must be a positive integer (got %s)" % qty,
+                "qty=0 would DELETE the BOM row — use 'remove <node>' "
+                "instead",
+            )
+        # The server preserves the designators when the key is absent and
+        # skips the variant processing when variantIDs is null (the key
+        # itself must always be present — direct subscript; null, never
+        # [], an empty list would delete all variant assignments).
+        payload = {
+            "parentId": parent_id,
+            "quantity": qty,
+            "variantIDs": None,
+        }
+        changes = {"quantity": qty}
+    elif sub == "designators":
+        value = _single_value(sub, rest)
+        # Server semantics: an empty string explicitly clears the column;
+        # an absent key would preserve it — so the key is always sent.
+        payload = {
+            "parentId": parent_id,
+            "designators": value,
+            "variantIDs": None,
+        }
+        changes = {"designators": value if value else "(cleared)"}
+    else:  # variants
+        value = _single_value(sub, rest)
+        names = [n.strip() for n in value.split(",") if n.strip()]
+        if not names:
+            raise UsageError(
+                "set variants needs at least one variant name",
+                "e.g. set variants=Euro,US — clearing all variant "
+                "assignments is not a set operation",
+            )
+        # Name resolution as in 'assign --variants' (casefolded, global;
+        # ambiguity/miss -> exit 3 with candidates). Replace semantics on
+        # the server: all current assignments of the node are removed and
+        # the resolved ids are assigned.
+        payload = {
+            "parentId": parent_id,
+            "variantIDs": [_resolve_variant(model, n) for n in names],
+        }
+        changes = {"variantIDs": payload["variantIDs"]}
+
+    result = _put_with_confirm(sess, "content/bom/%s" % child_id, payload)
+    model.client.clear_caches()
+    _refresh_resolved(sess)
+
+    text = (
+        pal.green("updated ")
+        + pal.blue(_node_label(node))
+        + ": "
+        + ", ".join(
+            "%s=%s" % (k, ",".join(str(v) for v in val) if isinstance(val, list) else val)
+            for k, val in changes.items()
+        )
+        + pal.dim("  (link %s -> %s)"
+                 % (_node_label(parent), _node_label(node)))
+    )
+    emit(sess, text, json_data=result)
+
+
 def _find_company_type(model, ref):
     """Resolve a company type: name (casefolded) or numeric ID. (Local
     copy - set.py must not import from create.py, which imports set.py.)"""
@@ -630,6 +742,14 @@ def cmd_set(sess, args, flags):
         _set_product(sess, args)
     elif kind == "variant":
         _set_variant(sess, args)
+    elif kind == "bom":
+        _set_bom(sess, args)
+    elif kind == "rev-bom":
+        raise UsageError(
+            "'set' does not apply to the revision's BOM hard link",
+            "cd into the canonical BOM path (/bom/<root>/<child>) and set "
+            "qty/designators/variants there",
+        )
     elif kind == "masterdata-sub":
         _set_masterdata_enum(sess, args)
     else:
@@ -637,10 +757,11 @@ def cmd_set(sess, args, flags):
             "'set' does not apply to %s locations" % kind,
             "cd into a part (/parts/<cat>/<ipn>), a revision "
             "(…/revs/<tag>), a document (below a revision's docs/), a "
-            "product or variant (/products/…) or a "
-            "master-data folder (/masterdata/<sub>) first - part: desc/ipn/category · "
+            "product or variant (/products/…), a BOM node (/bom/<root>/"
+            "<child>) or a master-data folder (/masterdata/<sub>) first - "
+            "part: desc/ipn/category · "
             "revision: rohs/reach/tag/status · document: category/fileName · "
-            "product/variant: desc/name · "
+            "product/variant: desc/name · bom: qty/designators/variants · "
             "masterdata: <kind> <name> desc/active/sortorder",
         )
 
@@ -650,7 +771,7 @@ COMMANDS = [
         name="set",
         handler=cmd_set,
         description="change an attribute of the current part, revision, "
-        "document, product, variant or master-data entry",
+        "document, product, variant, BOM node or master-data entry",
         usage="set <subcommand> [KEY=VALUE ...]",
         path_first=True,
         write=True,
@@ -658,7 +779,8 @@ COMMANDS = [
         example=(
             "set desc 10k resistor 1%  ·  set ipn=NEW-IPN  ·  set tag=Rev. B"
             "  ·  set rohs status=reviewed_conform comment=checked  ·  "
-            "set name=Monitor-27  ·  set category ELP active=0"
+            "set name=Monitor-27  ·  set qty=3  ·  set variants=Euro,US"
+            "  ·  set category ELP active=0"
         ),
         detail=(
             "Changes one attribute of the current object; the subcommands "
@@ -675,6 +797,8 @@ COMMANDS = [
             "set name=<new>\n"
             "  variant  (/products/<prod>/<var>):   set desc <text> · "
             "set name=<new>\n"
+            "  bom      (/bom/<root>/<child>):      set qty=<n> · "
+            "set designators=<D1,D2,...> · set variants=<NAME,...>\n"
             "  masterdata (/masterdata/<sub>):      set <kind> <name> "
             "desc <text> · active=0|1 · sortorder=<n>\n"
             "                                       (kind: category, "
@@ -690,6 +814,14 @@ COMMANDS = [
             "Master-data enums: name=/composite=/rohsRequired=/reachRequired= "
             "are not settable in this round; the PUT is partial (only the "
             "changed keys).\n"
+            "BOM nodes: set qty= must be >= 1 — qty=0 would DELETE the BOM "
+            "row (use 'remove <node>' for that). set designators= with an "
+            "empty value clears the column. set variants= replaces the node's "
+            "variant assignments (at least one name; clearing all is not a "
+            "set operation). A node with several parents is edited on the "
+            "link to the parent above it in the path. The variantIDs key is "
+            "always sent (null = keep the current assignments, never an "
+            "empty list).\n"
             "set tag=, set ipn=, set category= (on a part) and set name= "
             "(product/variant) move you to the new path ('location now: "
             "…'); the caches are cleared after every write."

@@ -130,7 +130,7 @@ path.
 | `search <text>` | substring search over part IPNs/descriptions + product names |
 | `create [path] <kind> …` | create an object (part, revision, product, variant, company, mpn, spn, category, status, company-type, doc-category) (write) |
 | `delete [path] <kind> [<segment>] [--yes]` | delete an object of the same kinds as `create` (write) |
-| `set <subcommand> [KEY=VALUE ...]` | change one attribute of the current part/revision/document/product/variant/master-data entry (write) |
+| `set <subcommand> [KEY=VALUE ...]` | change one attribute of the current part/revision/document/product/variant/BOM node/master-data entry (write) |
 | `upload [category=<name\|id>] <src>...` | import local files or http(s) URLs as documents of the current revision (write) |
 | `assign <node> [--qty N] [--des D1,D2,...] [--variants NAME,...]` | upsert a BOM child of the current revision (write) |
 | `remove <node>` | remove a BOM child from the current revision (write) |
@@ -185,6 +185,7 @@ without `--yes` exits 1 with a hint).
 | document (`…/docs/<cat>/<doc>`) | `set category=<name\|id>` · `set fileName=<name>` |
 | product (`/products/<name>`) | `set desc <text>` · `set name=<new>` |
 | variant (`/products/<prod>/<var>`) | `set desc <text>` · `set name=<new>` |
+| BOM node (`/bom/<root>/<child>`) | `set qty=<n>` · `set designators=<D1,D2,...>` · `set variants=<NAME,...>` |
 | masterdata (`/masterdata/<sub>`) | `set <kind> <name> desc <text>` · `active=0\|1` · `sortorder=<n>` (kind: `category`, `status`, `company-type`, `doc-category`) |
 
 The masterdata form names the kind and the entry explicitly (`set category
@@ -208,6 +209,14 @@ resolves `<node>` against `list assignable` (ancestors and the node itself
 are excluded server-side — cycle guard, exit 3 on a miss); `--qty` defaults
 to 1, `--des` replaces the designator list and `--variants` replaces the
 variant assignments (omit both to keep the current ones).
+
+Standing *on* a BOM node (`/bom/<root>/<child>`) you can change its link
+attributes with `set` instead: `set qty=<n>` (must be >= 1 — `qty=0` would
+delete the row, use `remove` for that), `set designators=<D1,D2,...>` (an
+empty value clears the column) and `set variants=<NAME,...>` (replaces the
+node's variant assignments, at least one name). The attributes are edited
+on the link to the parent above it in the path (a node with several
+parents shows the same values per link).
 
 `set tag=`, `set ipn=`, `set category=` (on a part) and `set name=`
 (product/variant) move you to the new
