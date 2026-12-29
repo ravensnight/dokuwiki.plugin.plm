@@ -187,12 +187,16 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
 
 `Location.parse(path)` classifies the path into a `kind` (the single
 source of truth for context checks): `root`, `parts`, `category`, `part`,
-`mparts`, `mpn`, `sparts`, `revision`, `rev-bom`, `docs`, `docs-cat`,
-`document`, `used-in`, `bom-root`, `bom`, `products`, `product`,
-`variant`, `masterdata`, `masterdata-sub`.
+`mparts`, `mpn`, `sparts`, `revs`, `revision`, `rev-bom`, `docs`,
+`docs-cat`, `document`, `used-in`, `bom-root`, `bom`, `products`,
+`product`, `variant`, `masterdata`, `masterdata-sub`.
 
+- Revisions live under the part's `revs/` folder:
+  `/parts/<cat>/<ipn>/revs/<tag>` (since 2026-12-29; the part is a pure
+  container like `/products`, the revision context is unambiguous).
 - `in_revision` = `kind ∈ {revision, rev-bom, docs, docs-cat, document,
-  used-in, bom}` (a revision is the current object somewhere below).
+  used-in, bom}` (a revision is the current object somewhere below;
+  `revs` is the folder, not the revision — it resolves `part` only).
 - `in_bom` = `kind ∈ {bom, rev-bom}`.
 - Path segments are sanitized (`sanitize_segment`); composite BOM-node
   segments are `<ipn> - <tag>` (`composite_segment`).

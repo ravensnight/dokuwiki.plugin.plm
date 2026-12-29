@@ -4,9 +4,9 @@ document or master-data enum entry (round 3 write commands, plan
 
 The subcommands depend on the current object (sess.location.kind):
 
-  part     /parts/<cat>/<ipn>         set desc <text> | ipn=<new> | category=<name|id>
-  revision /parts/<cat>/<ipn>/<tag>   set rohs|reach status=<s> [comment=<c>] | tag=<t> | status=<name|id>
-  document …/docs/<cat>/<doc>         set category=<name|id> | fileName=<name>
+  part     /parts/<cat>/<ipn>              set desc <text> | ipn=<new> | category=<name|id>
+  revision /parts/<cat>/<ipn>/revs/<tag>   set rohs|reach status=<s> [comment=<c>] | tag=<t> | status=<name|id>
+  document …/revs/<tag>/docs/<cat>/<doc>   set category=<name|id> | fileName=<name>
   masterdata-sub /masterdata/<sub>    set <kind> <name> desc <text>|active=0|1|sortorder=<n>
                                       (kind: category, status, company-type,
                                       doc-category — the folder only anchors
@@ -305,7 +305,7 @@ def _set_revision(sess, args):
         try:
             new = _rewrite_location(
                 sess,
-                "/parts/%s/%s/%s"
+                "/parts/%s/%s/revs/%s"
                 % (
                     sess.location.category,
                     sess.location.part_ipn,
@@ -523,9 +523,9 @@ def cmd_set(sess, args, flags):
     else:
         raise UsageError(
             "'set' does not apply to %s locations" % kind,
-            "cd into a part (/parts/<cat>/<ipn>), a revision (…/<tag>), "
-            "a document (…/docs/<cat>/<doc>) or a master-data folder "
-            "(/masterdata/<sub>) first - part: desc/ipn/category · "
+            "cd into a part (/parts/<cat>/<ipn>), a revision "
+            "(…/revs/<tag>), a document (below a revision's docs/) or a "
+            "master-data folder (/masterdata/<sub>) first - part: desc/ipn/category · "
             "revision: rohs/reach/tag/status · document: category/fileName "
             "· masterdata: <kind> <name> desc/active/sortorder",
         )
@@ -551,7 +551,7 @@ COMMANDS = [
             "depend on what you are standing on:\n"
             "  part     (parts/<cat>/<ipn>):        set desc <text> · "
             "set ipn=<new> · set category=<name|id>\n"
-            "  revision (parts/<cat>/<ipn>/<tag>):  set rohs status=<s> "
+            "  revision (parts/<cat>/<ipn>/revs/<tag>):  set rohs status=<s> "
             "[comment=<c>] · set reach status=<s> [comment=<c>]\n"
             "                                       set tag=<tag> · "
             "set status=<name|id>\n"

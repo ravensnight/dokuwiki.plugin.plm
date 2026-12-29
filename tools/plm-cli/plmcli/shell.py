@@ -146,10 +146,12 @@ class Shell:
                     or p.get("categoryId") == cat_id
                 ]
             elif kind == "part":
+                tokens = ["mparts", "revs"]
+            elif kind == "revs":
                 # revisions: the sanitized tag is primary, the numeric ID
                 # the fallback - offer both
                 part = resolved["part"]
-                tokens = ["mparts"]
+                tokens = []
                 for r in model.versions():
                     if r.get("part_id") != part.get("id"):
                         continue

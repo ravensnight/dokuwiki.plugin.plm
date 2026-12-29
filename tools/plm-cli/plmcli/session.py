@@ -190,7 +190,7 @@ def _require_revision(sess):
     if not sess.location.in_revision:
         raise UsageError(
             "this command needs a revision context",
-            "cd into /parts/<category>/<ipn>/<tag> or a BOM node first",
+            "cd into /parts/<category>/<ipn>/revs/<tag> or a BOM node first",
         )
     rev = sess.model.revision_context(sess.resolved)
     if rev is None:
@@ -345,7 +345,7 @@ def check_context(cmd, sess):
     if cmd.context == "revision" and not sess.location.in_revision:
         raise UsageError(
             "'%s' needs a revision context" % cmd.name,
-            "cd into /parts/<category>/<ipn>/<tag> or a BOM node first",
+            "cd into /parts/<category>/<ipn>/revs/<tag> or a BOM node first",
         )
     if cmd.context == "bom" and sess.location.kind not in ("bom", "rev-bom"):
         raise UsageError(

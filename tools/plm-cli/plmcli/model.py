@@ -459,6 +459,7 @@ class Model:
             "mparts",
             "mpn",
             "sparts",
+            "revs",
             "revision",
             "rev-bom",
             "docs",

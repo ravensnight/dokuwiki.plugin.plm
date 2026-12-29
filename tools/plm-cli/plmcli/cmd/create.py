@@ -57,7 +57,7 @@ KINDS = (
     Kind(
         name="revision",
         syntax="create revision tag=<tag> [status=<name|id>]",
-        where="inside a part (/parts/<cat>/<ipn>) — partId auto",
+        where="inside a part (/parts/<cat>/<ipn>[/revs]) — partId auto",
         defaults="tag required; status=1 (In Progress)",
     ),
     Kind(
@@ -378,7 +378,7 @@ def _create_revision(sess, kind, rest):
     if part is None:
         raise UsageError(
             "'create revision' needs a part context",
-            "cd into a part (/parts/<category>/<ipn>) first",
+            "cd into a part (/parts/<category>/<ipn>) or its revs/ folder first",
         )
     kv = _parse_kv(rest, ("tag", "status"), "revision")
 
@@ -416,7 +416,7 @@ def _create_revision(sess, kind, rest):
         "revision",
         "%s/%s" % (part.get("ipn"), tag),
         result,
-        rewrite_path="/parts/%s/%s/%s"
+        rewrite_path="/parts/%s/%s/revs/%s"
         % (
             sess.location.category,
             sess.location.part_ipn,

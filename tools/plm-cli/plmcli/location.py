@@ -5,16 +5,17 @@ Path grammar (canonical):
     /                                            root
     /parts                                       parts workspace
     /parts/<category>                            one part category (its parts)
-    /parts/<category>/<ipn>                      part (its revisions + mparts/)
+    /parts/<category>/<ipn>                      part (children: mparts/, revs/)
     /parts/<category>/<ipn>/mparts               MPN rows (manufacturer, MPN, URL)
     /parts/<category>/<ipn>/mparts/<mpn>         MPN object (details)
     /parts/<category>/<ipn>/mparts/<mpn>/sparts  SPN rows (supplier, SPN, URL)
-    /parts/<category>/<ipn>/<tag>                revision (tag primary, numeric ID fallback)
-    /parts/<category>/<ipn>/<tag>/bom            hard link -> /bom/<seg> (the canonical path)
-    /parts/<category>/<ipn>/<tag>/docs           the revision's document categories
-    /parts/<category>/<ipn>/<tag>/docs/<doc-category>
-    /parts/<category>/<ipn>/<tag>/docs/<doc-category>/<doc>
-    /parts/<category>/<ipn>/<tag>/used-in        the parent BOMs of the revision
+    /parts/<category>/<ipn>/revs                 the part's revisions
+    /parts/<category>/<ipn>/revs/<tag>           revision (tag primary, numeric ID fallback)
+    /parts/<category>/<ipn>/revs/<tag>/bom       hard link -> /bom/<seg> (the canonical path)
+    /parts/<category>/<ipn>/revs/<tag>/docs      the revision's document categories
+    /parts/<category>/<ipn>/revs/<tag>/docs/<doc-category>
+    /parts/<category>/<ipn>/revs/<tag>/docs/<doc-category>/<doc>
+    /parts/<category>/<ipn>/revs/<tag>/used-in   the parent BOMs of the revision
     /bom                                         discovery: all revisions with a BOM
     /bom/<seg>[/<seg>...]                        standalone part BOMs (always unfiltered)
     /products                                    products workspace
@@ -46,7 +47,7 @@ import re
 from dataclasses import dataclass, field
 
 ROOT_ENTRIES = [
-    ("parts", "parts workspace: /parts/<category>/<ipn>/<tag>"),
+    ("parts", "parts workspace: /parts/<category>/<ipn>/revs/<tag>"),
     ("bom", "BOM workspace: discovery + standalone part BOMs (unfiltered)"),
     ("products", "products workspace: /products/<name>/<variant>"),
     ("masterdata", "master data: part-cats, firms, doc-cats, stats"),
@@ -152,39 +153,46 @@ class Location:
                     raise ModelError("unknown path segment: %s" % "/".join(segs[5:]))
                 self.kind = "sparts"
                 return
-            self.rev_ref = segs[3]
+            if segs[3] != "revs":
+                raise ModelError(
+                    "unknown path segment: %s (expected 'mparts' or 'revs')" % segs[3]
+                )
             if len(segs) == 4:
+                self.kind = "revs"
+                return
+            self.rev_ref = segs[4]
+            if len(segs) == 5:
                 self.kind = "revision"
                 return
-            if segs[4] == "bom":
-                if len(segs) == 5:
+            if segs[5] == "bom":
+                if len(segs) == 6:
                     self.kind = "rev-bom"
                     return
                 raise ModelError(
                     "the BOM lives at the canonical path /bom/<seg>[/<seg>...] "
                     "(the 'bom' entry under a revision only links to it)"
                 )
-            if segs[4] == "docs":
-                if len(segs) == 5:
+            if segs[5] == "docs":
+                if len(segs) == 6:
                     self.kind = "docs"
                     return
-                self.doc_cat = segs[5]
-                if len(segs) == 6:
+                self.doc_cat = segs[6]
+                if len(segs) == 7:
                     self.kind = "docs-cat"
                     return
-                self.doc = segs[6]
-                if len(segs) == 7:
+                self.doc = segs[7]
+                if len(segs) == 8:
                     self.kind = "document"
                     return
-                raise ModelError("unknown path segment: %s" % "/".join(segs[7:]))
-            if segs[4] == "used-in":
-                if len(segs) == 5:
+                raise ModelError("unknown path segment: %s" % "/".join(segs[8:]))
+            if segs[5] == "used-in":
+                if len(segs) == 6:
                     self.kind = "used-in"
                     return
                 raise ModelError("used-in has no children")
             raise ModelError(
-                "unknown path segment: %s (expected a tag, 'bom', 'docs' or 'used-in')"
-                % segs[4]
+                "unknown path segment: %s (expected 'bom', 'docs' or 'used-in')"
+                % segs[5]
             )
         if head == "bom":
             if len(segs) == 1:

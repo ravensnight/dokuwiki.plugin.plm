@@ -59,8 +59,9 @@ def _cd_bom(sess):
 
 def _cd_part(sess):
     """'cd part' (from a BOM node, standalone or in a product tree): the
-    parts-workspace path of the current node, '/parts/<cat>/<ipn>/<tag>'
-    (numeric ID when the tag is unaddressable)."""
+    parts-workspace path of the current node,
+    '/parts/<cat>/<ipn>/revs/<tag>' (numeric ID when the tag is
+    unaddressable)."""
     ctx = sess.resolved
     model = sess.model
     node = ctx["bom_node"] if ctx["bom_node"] is not None else ctx["bom_root_node"]
@@ -74,7 +75,7 @@ def _cd_part(sess):
         tag_seg = str(node.get("id"))
     _go(
         sess,
-        "/parts/%s/%s/%s"
+        "/parts/%s/%s/revs/%s"
         % (sanitize_segment(str(cat_name)), node.get("part_ipn"), tag_seg),
     )
 
@@ -128,7 +129,7 @@ COMMANDS = [
         description="change location (absolute or relative path)",
         usage="cd <path> | cd - | cd bom | cd part",
         repl_only=True,
-        example="cd /parts/ELP/IPN-A1/Rev.-A  ...  cd -",
+        example="cd /parts/ELP/IPN-A1/revs/Rev.-A  ...  cd -",
         detail=(
             "Absolute paths start with '/', relative paths resolve against the "
             "current location ('..' goes up). 'cd -' returns to the previous "

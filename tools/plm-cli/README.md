@@ -91,9 +91,9 @@ interactive shell.
 /                                       # root: the four workspaces
 /parts                                  # part categories
 /parts/<category>                       # the category's parts
-/parts/<category>/<ipn>                 # one part (its revisions + mparts/)
+/parts/<category>/<ipn>                 # one part (children: mparts/, revs/)
 /parts/<category>/<ipn>/mparts/<mpn>    # one manufacturer part row (+ /sparts)
-/parts/<category>/<ipn>/<tag>           # one revision (attributes, compliance,
+/parts/<category>/<ipn>/revs/<tag>      # one revision (attributes, compliance,
                                         #   documents, logo; `bom/` link,
                                         #   `docs/`, `used-in` subfolders)
 /bom                                    # discovery: every revision with a BOM
@@ -237,4 +237,4 @@ the implementation.
 - History of the interactive shell is stored under
   `$XDG_CACHE_HOME/plm-cli/history` (or `~/.cache/plm-cli/history`).
 - With `--json`, every command's output is the raw JSON payload (machine
-  readable), e.g. `python3 plm get --json /parts/ELP/R10k-0805/Rev.-A | jq .`.
+  readable), e.g. `python3 plm get --json /parts/ELP/R10k-0805/revs/Rev.-A | jq .`.

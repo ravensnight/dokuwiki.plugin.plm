@@ -73,10 +73,11 @@ def _help_text(pal):
         "(single-shot)\n" % PROG
         + "\n"
         + "  path: the location to operate on, e.g. "
-        "/parts/<category>/<ipn>/<tag> (absolute, or\n"
+        "/parts/<category>/<ipn>/revs/<tag> (absolute, or\n"
         + "  relative to /). For path_first commands it comes before the "
         "command's\n"
-        + "  own arguments (e.g. %s get /parts/ELP/IPN-A1/Rev.-A part_ipn).\n"
+        + "  own arguments (e.g. %s get /parts/ELP/IPN-A1/revs/Rev.-A "
+        "part_ipn).\n"
         % PROG
         + "\n"
         + "global flags:\n"

@@ -197,9 +197,8 @@ def _list_category(sess, long):
 def _list_part(sess, long):
     pal, model, ctx = sess.pal, sess.model, sess.resolved
     part = ctx["part"]
-    revs = sorted(
-        (r for r in model.versions() if r.get("part_id") == part.get("id")),
-        key=lambda r: str(r.get("revisionTag") or "").casefold(),
+    rev_count = len(
+        [r for r in model.versions() if r.get("part_id") == part.get("id")]
     )
     cat = ctx["category"]
     cat_name = (cat or {}).get("name") or UNCAT
@@ -209,8 +208,42 @@ def _list_part(sess, long):
         ("category", cat_name),
     ]
     mpn_count = len(model.part_manufacturers(part.get("id")))
-    names = ["mparts/"]
-    rows = [["mparts/", "", "%d row(s)" % mpn_count]]
+    names = ["mparts/", "revs/"]
+    rows = [
+        ["mparts/", "%d row(s)" % mpn_count],
+        ["revs/", "%d revision(s)" % rev_count],
+    ]
+    _emit_listing(
+        sess,
+        long,
+        names,
+        ["NAME", "CONTENTS"],
+        rows,
+        {
+            "part": part,
+            "mpnCount": mpn_count,
+            "revCount": rev_count,
+        },
+        empty="no entries",
+        prefix=kv_table(pal, kv),
+    )
+
+
+def _list_revs(sess, long):
+    pal, model, ctx = sess.pal, sess.model, sess.resolved
+    part = ctx["part"]
+    revs = sorted(
+        (r for r in model.versions() if r.get("part_id") == part.get("id")),
+        key=lambda r: str(r.get("revisionTag") or "").casefold(),
+    )
+    cat = ctx["category"]
+    cat_name = (cat or {}).get("name") or UNCAT
+    kv = [
+        ("IPN", part.get("ipn") or ""),
+        ("category", cat_name),
+    ]
+    names = []
+    rows = []
     for r in revs:
         try:
             ref = sanitize_segment(str(r.get("revisionTag") or ""))
@@ -231,11 +264,9 @@ def _list_part(sess, long):
         ["NAME", "TAG", "STATUS"],
         rows,
         {
-            "part": part,
             "revisions": revs,
-            "mpnCount": mpn_count,
         },
-        empty="no revisions and no MPN rows",
+        empty="no revisions",
         prefix=kv_table(pal, kv),
     )
 
@@ -838,7 +869,7 @@ def _list_assignable(sess):
     if not (sess.location.kind in ("revision", "rev-bom") or sess.location.in_bom):
         raise UsageError(
             "list assignable needs a revision or BOM-node context",
-            "cd into /parts/<category>/<ipn>/<tag> or a BOM node first",
+            "cd into /parts/<category>/<ipn>/revs/<tag> or a BOM node first",
         )
     parent_id = model.current_revision_id(ctx)
     rows = model.assignable(parent_id)
@@ -912,6 +943,9 @@ def cmd_list(sess, args, flags):
     if kind == "part":
         _list_part(sess, long)
         return
+    if kind == "revs":
+        _list_revs(sess, long)
+        return
     if kind == "revision":
         _list_revision(sess, long)
         return
@@ -983,9 +1017,9 @@ COMMANDS = [
             "details via 'get'). '-l'/'--long' adds the detail table (first "
             "column NAME is the cd-able target name, never the full path) "
             "plus the summary of the current object. Contexts: the "
-            "workspaces at the root, categories/parts/revisions in the "
-            "parts tree (a revision shows its subfolders bom/, docs/, "
-            "used-in), MPN/SPN rows, the BOM children of a node (or the "
+            "workspaces at the root, categories/parts (mparts/, revs/)/"
+            "revisions in the parts tree (a revision shows its subfolders "
+            "bom/, docs/, used-in), MPN/SPN rows, the BOM children of a node (or the "
             "discovery listing at /bom), products/variants (a variant lists "
             "exactly one entry: its root revision), master data, and "
             "documents. 'list **' lists everything below the location in one "
