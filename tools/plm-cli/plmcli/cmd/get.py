@@ -182,6 +182,7 @@ def cmd_get(sess, args, flags):
 COMMANDS = [
     Command(
         name="get",
+        aliases=("attrs",),
         handler=cmd_get,
         description="show the data of the current location (JSON with --json)",
         usage="get [field ...]",
