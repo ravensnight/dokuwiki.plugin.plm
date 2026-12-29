@@ -7,6 +7,14 @@ is the single source of truth for the handlers, the context-dependent
 overview (bare `create`) and the static `help create` detail — none of them
 can drift from the others.
 
+Short form (plan 2026-12-29 `plm-cli-create-shortform`): besides the
+explicit `create <kind> …` form there is `-o/--object <kind>` and a
+location-derived kind — `create CLI-PART` inside `/parts/<cat>` creates a
+part, `create tag=Rev. B` inside `…/revs` creates a revision. A first token
+that is exactly a kind name is ALWAYS a kind token (so `create product Foo`
+inside a product creates a product, never a variant named "product");
+`-o` together with a differing kind token is a conflict (exit 1).
+
 All creates go through `POST content/<view>` with a JSON body (ContentApi
 strips any `id` key). Required attributes are checked client-side (exit 1
 with the syntax), names are resolved against the loaded master data
@@ -683,6 +691,36 @@ def _help_detail():
         lines.append("    context: " + kind.where)
         lines.append("    defaults: " + kind.defaults)
     lines.append("")
+    lines.append("Short form: the kind can be omitted when it is unambiguous.")
+    lines.append("  -o/--object <kind>   explicit kind flag (e.g. 'create -o")
+    lines.append("                       company ACME type=MAN')")
+    lines.append("  derived from the current location:")
+    for _loc, _kind in (
+        ("/parts, /parts/<cat>", "part"),
+        (".../<ipn>/revs", "revision"),
+        (".../<ipn>/mparts", "mpn"),
+        (".../mparts/<mpn>", "spn"),
+        ("/products", "product"),
+        ("/products/<name>", "variant"),
+        ("/masterdata/pcats", "category"),
+        ("/masterdata/firms", "company"),
+        ("/masterdata/dcats", "doc-category"),
+        ("/masterdata/stats", "status"),
+    ):
+        lines.append("    %-28s -> %s" % (_loc, _kind))
+    lines.append("  e.g. 'create CLI-PART' in /parts/MAN creates a part,")
+    lines.append("  'create tag=Rev. B' in .../revs creates a revision.")
+    lines.append("")
+    lines.append("Ambiguity rules:")
+    lines.append("  - a first token that is exactly a kind name is ALWAYS a")
+    lines.append("    kind token: 'create product Foo' inside /products/Monitor")
+    lines.append("    creates a product, never a variant named 'product'")
+    lines.append("    (use 'create variant product' for that).")
+    lines.append("  - -o together with a differing kind token is a conflict")
+    lines.append("    (exit 1): 'create revision -o part ...' is rejected.")
+    lines.append("  - /masterdata/firms derives 'company' (not 'company-type');")
+    lines.append("    company-type needs a token or -o.")
+    lines.append("")
     lines.append(
         "After a successful create the caches are cleared and, where the new "
         "object has a path, the location is rewritten to it ('location now: "
@@ -693,22 +731,82 @@ def _help_detail():
     return "\n".join(lines)
 
 
+_KIND_BY_NAME = {k.name: k for k in KINDS}
+
+# location kind -> derived create kind (plan B derivation table; the four
+# /masterdata/* locations are keyed by their masterdata_sub below)
+_DERIVE_BY_KIND = {
+    "parts": "part",
+    "category": "part",
+    "revs": "revision",
+    "mparts": "mpn",
+    "mpn": "spn",
+    "products": "product",
+    "product": "variant",
+}
+
+_DERIVE_BY_MD_SUB = {
+    "pcats": "category",
+    "firms": "company",
+    "dcats": "doc-category",
+    "stats": "status",
+}
+
+
+def _derive_kind(sess):
+    """The create kind implied by the current location, or None when the
+    location does not imply one (hard cut — never guess; the error message
+    points at the explicit forms)."""
+    loc = sess.location
+    if loc.kind == "masterdata-sub":
+        return _DERIVE_BY_MD_SUB.get(loc.masterdata_sub)
+    return _DERIVE_BY_KIND.get(loc.kind)
+
+
 def cmd_create(sess, args, flags):
-    if not args:
+    obj = flags.get("object")
+    if not args and obj is None:
         _show_context_overview(sess)
         return
-    name = args[0]
-    kind = None
-    for k in KINDS:
-        if k.name == name:
-            kind = k
-            break
-    if kind is None:
-        raise UsageError(
-            "unknown create kind '%s'" % name,
-            "kinds: %s" % ", ".join(k.name for k in KINDS),
-        )
-    _HANDLERS[name](sess, kind, args[1:])
+
+    # 1. kind token: a first positional that is exactly a kind name always
+    #    wins (documented ambiguity rule: `create product Foo` in a product
+    #    context creates a product, not a variant named "product")
+    kind_name = None
+    rest = args
+    if args and args[0] in _KIND_BY_NAME:
+        kind_name = args[0]
+        rest = args[1:]
+
+    # 2. -o/--object: validated against KINDS; a kind token that differs
+    #    from -o is a conflict (the short form exists for derived kinds,
+    #    not to override an explicit token)
+    if obj is not None:
+        if obj not in _KIND_BY_NAME:
+            raise UsageError(
+                "unknown create object '%s'" % obj,
+                "kinds: %s" % ", ".join(k.name for k in KINDS),
+            )
+        if kind_name is not None and kind_name != obj:
+            raise UsageError(
+                "conflicting kind: token '%s' and -o %s" % (kind_name, obj),
+                "use one form only: 'create %s ...' or 'create -o %s ...'"
+                % (kind_name, obj),
+            )
+        kind_name = obj
+
+    # 3. neither token nor -o: derive the kind from the location (all
+    #    remaining args are positional/KVs); no derivation -> hard cut
+    if kind_name is None:
+        kind_name = _derive_kind(sess)
+        if kind_name is None:
+            raise UsageError(
+                "no create kind derivable at %s" % sess.location.path,
+                "pass the kind explicitly ('create <kind> ...') or "
+                "-o <kind> (see 'help create' for the table)",
+            )
+
+    _HANDLERS[kind_name](sess, _KIND_BY_NAME[kind_name], rest)
 
 
 COMMANDS = [
@@ -717,14 +815,17 @@ COMMANDS = [
         handler=cmd_create,
         description="create a part, revision, product, variant, company, "
         "MPN/SPN link or master-data entry",
-        usage="create [path] <kind> …",
+        usage="create [path] [-o <kind>] [<kind>] …",
         write=True,
         path_first=True,
         context="any",
+        flags=(("object", True, None, "o"),),
         example=(
             "create part RES-10k-0402 desc='10k 1%'  ·  "
             "create revision tag=Rev. B status=In Progress  ·  "
-            "create category ELP active=1"
+            "create category ELP active=1  ·  "
+            "in /parts/RES: create RES-10k-0402 desc='10k 1%'  ·  "
+            "create -o company ACME type=MAN"
         ),
         detail=_help_detail(),
     ),

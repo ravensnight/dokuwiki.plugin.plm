@@ -91,7 +91,7 @@ from the REGISTRY without naming the class.
   single-letter alias **without** the dash (`"l"` for `-l`); `parse_flags`
   resolves single-dash 2-char tokens through it, and `cli.py`
   `_extract_path` skips such tokens so they are never mistaken for the
-  path_first location,
+  path_first location (a value-taking short flag skips flag AND value),
   `path_first` (single-shot: the first positional is the location path),
   `write` (state-changing → confirm in the REPL), `local` (no
   config/auth), `repl_only`.
@@ -199,6 +199,25 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   reports the server-created `Rev. A` auto-revision in the success message
   (the location stays on the part, no rewrite to the auto-revision).
   `DELETE content/<view>/<id>` answers `null` (`PlmClient.delete`).
+  **Short form (plan `~/AI/plans/02-working/2026-12-29-plm-cli-create-shortform.md`,
+  verified live 2026-12-29):** `create` additionally accepts `-o/--object <kind>`
+  (`flags=(("object", True, None, "o"),)` — the first value-taking short flag;
+  `cli.py::_extract_path` skips its value so it is never mistaken for the
+  path_first location) and derives the kind from the location when no kind
+  token and no `-o` are given (`_derive_kind`, pure table over
+  `location.kind` + `masterdata_sub`): `parts`/`category` → `part`, `revs` →
+  `revision`, `mparts` → `mpn`, `mpn` → `spn`, `products` → `product`,
+  `product` → `variant`, `masterdata-sub` pcats/firms/dcats/stats →
+  `category`/`company`/`doc-category`/`status`. Resolution order: bare
+  `create` → context overview; a first token that is exactly a kind name is
+  ALWAYS a kind token; `-o` validated against KINDS (unknown → exit 1) and a
+  differing kind token is a conflict (exit 1 — the plan's `-o` escape hatch
+  was dropped as incompatible with this rule; `create variant product`
+  already creates a variant named "product"); no derivation → exit 1 with a
+  hint (hard cut: `/`, `/masterdata`, `/bom*`, `…/used-in`, `…/docs*`,
+  `part`, `variant`, `revision` never derive). A derived kind leaves `args`
+  untouched (all tokens positional/KVs); `delete` keeps the explicit kind
+  token (no derivation).
 - **Delete semantics (verified 2026-12-29):** server-side cascades exist
   only for part→revisions and mpn→spn rows (SQLite FK enforcement is OFF —
   `PRAGMA foreign_keys=0` — so orphan rows, e.g. MPN rows left behind by a

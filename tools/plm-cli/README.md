@@ -128,7 +128,7 @@ path.
 | `get [field ...]` (`attrs`) | the current location's object (human-readable per field, full JSON with `--json`); in the key-value table *italic* fields are inherited/read-only, normal fields are the ones `set` can change |
 | `tree [--depth N]` | recursive BOM tree (BOM context) |
 | `search <text>` | substring search over part IPNs/descriptions + product names |
-| `create [path] <kind> …` | create an object (part, revision, product, variant, company, mpn, spn, category, status, company-type, doc-category) (write) |
+| `create [path] [-o <kind>] [<kind>] …` | create an object (part, revision, product, variant, company, mpn, spn, category, status, company-type, doc-category) (write) |
 | `delete [path] <kind> [<segment>] [--yes]` | delete an object of the same kinds as `create` (write) |
 | `set <subcommand> [KEY=VALUE ...]` | change one attribute of the current part/revision/document/product/variant/BOM node/MPN row/master-data entry (write) |
 | `upload [category=<name\|id>] <src>...` | import local files or http(s) URLs as documents of the current revision (write) |
@@ -166,6 +166,26 @@ Created enums are active by default (`active=1`). A created part gets its
 server-created initial revision `Rev. A` reported in the success message
 (the location stays on the part). After a successful create the location is
 rewritten to the new object's path where it has one (`location now: …`).
+
+**Short form.** The kind can be omitted when it is unambiguous:
+
+- `create -o <kind> …` / `create --object <kind> …` — explicit kind flag
+  (e.g. `create -o company ACME type=MAN`). A first token that is exactly a
+  kind name is *always* a kind token, so `create product Foo` inside
+  `/products/MC1210F` creates a product, never a variant named "product"
+  (use `create variant product` for that). `-o` together with a differing
+  kind token is a conflict (exit 1).
+- derived from the current location — `/parts`, `/parts/<cat>` → `part`;
+  `…/<ipn>/revs` → `revision`; `…/<ipn>/mparts` → `mpn`;
+  `…/mparts/<mpn>` → `spn`; `/products` → `product`; `/products/<name>` →
+  `variant`; `/masterdata/pcats` → `category`; `/masterdata/firms` →
+  `company`; `/masterdata/dcats` → `doc-category`; `/masterdata/stats` →
+  `status`. Examples: `create CLI-PART` inside `/parts/MAN` creates a part;
+  `create tag=Rev. B` inside `…/revs` creates a revision. Locations without
+  an implied kind (`/`, `/bom…`, `…/used-in`, `…/docs…`, a part or revision
+  itself) reject a kind-less create with exit 1 and a hint.
+  `/masterdata/firms` derives `company` (not `company-type`); `company-type`
+  needs a token or `-o`.
 
 `delete [path] <kind> [<segment>]` deletes an object — the same kind table
 and context rules as `create`; the segment defaults to the current
