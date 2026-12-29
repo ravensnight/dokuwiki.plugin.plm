@@ -128,7 +128,7 @@ path.
 | `get [field ...]` (`attrs`) | the current location's object (human-readable per field, full JSON with `--json`); in the key-value table *italic* fields are inherited/read-only, normal fields are the ones `set` can change |
 | `tree [--depth N]` | recursive BOM tree (BOM context) |
 | `search <text>` | substring search over part IPNs/descriptions + product names |
-| `create [path] [-o <kind>] [<kind>] …` | create an object (part, revision, product, variant, company, mpn, spn, category, status, company-type, doc-category) (write) |
+| `create <target> [key=value …]` | create an object mkdir-style: the target's last segment is the name, the parent folder decides the kind (write) |
 | `delete [path] <kind> [<segment>] [--yes]` | delete an object of the same kinds as `create` (write) |
 | `set <subcommand> [KEY=VALUE ...]` | change one attribute of the current part/revision/document/product/variant/BOM node/MPN row/master-data entry (write) |
 | `upload [category=<name\|id>] <src>...` | import local files or http(s) URLs as documents of the current revision (write) |
@@ -143,49 +143,54 @@ path.
 
 ### Write commands
 
-`create [path] <kind> …` creates an object; the kind picks the shape, the
-current location provides the context (e.g. `create revision` needs to
-stand on a part). Bare `create` lists the kinds available at the current
+`create <target> [key=value …]` creates an object — **mkdir-style**: the
+target path's **last segment** is the new object's name and its **parent
+folder** decides the kind. There is no kind parameter of any form; the old
+forms (`create part X`, `create -o part X`, `create revision tag=X`) no
+longer work (breaking change 2026-12-29). The parent folder must exist (a
+missing parent exits 3 like every lookup); a relative target resolves
+against the current location, a single-shot run starts at `/` (absolute
+targets work everywhere). Bare `create` shows the syntax for the current
 location.
 
-| Kind | Context | Syntax (from `plm help create`) |
-|---|---|---|
-| `category` | `/masterdata/pcats` | `create category <name> [desc=…] [active=0\|1] [composite=0\|1]` |
-| `status` | `/masterdata/stats` | `create status <name> [desc=…] [active=0\|1]` |
-| `company-type` | `/masterdata/firms` | `create company-type <name> [desc=…] [active=0\|1]` |
-| `doc-category` | `/masterdata/dcats` | `create doc-category <name> [desc=…] [active=0\|1]` |
-| `company` | anywhere | `create company <name> type=<name\|id> [desc=…]` (type required) |
-| `part` | `/parts/<cat>` or anywhere with `category=` | `create part <ipn> [desc=…] [category=<name\|id>]` |
-| `revision` | inside a part | `create revision tag=<tag> [status=<name\|id>]` (tag required; status default `In Progress`) |
-| `mpn` | inside a part | `create mpn <company-name> <mpn> [desc=…] [url=…]` |
-| `spn` | inside an MPN row | `create spn <supplier-name> <spn> [desc=…] [url=…]` |
-| `product` | anywhere | `create product <name> [desc=…]` |
-| `variant` | inside a product | `create variant <name> [desc=…] [root=<segment\|<ipn>/<tag>>]` |
+| Parent folder | Kind | Last segment | Required |
+|---|---|---|---|
+| `/parts`, `/parts/<cat>` | `part` | IPN | `category=` (outside `/parts/<cat>`) |
+| `…/<ipn>/revs` | `revision` | tag | – (part auto) |
+| `…/<ipn>/mparts` | `mpn` | MPN number | `company=<name\|id>` |
+| `…/mparts/<mpn>/sparts` | `spn` | SPN number | `supplier=<name\|id>` |
+| `/products` | `product` | name | – |
+| `/products/<name>` | `variant` | name | – (product auto) |
+| `/masterdata/pcats` | `category` | name | – |
+| `/masterdata/firms` | `company` | name | `type=<name\|id>` |
+| `/masterdata/ctypes` | `company-type` | name | – |
+| `/masterdata/dcats` | `doc-category` | name | – |
+| `/masterdata/stats` | `status` | name | – |
+
+Optional attributes per kind (from `plm help create`): `desc=`, `active=0|1`
+(enums), `composite=0|1` (category), `url=` (MPN/SPN), `root=<segment|<ipn>/<tag>>`
+(variant), `status=<name|id>` (revision, default `In Progress`).
+
+```text
+plm:/parts/MAN$ create CLI-PART desc='10k 1%'
+plm:…/CLI-PART/revs$ create Rev.-B status=In Progress
+plm:…/CLI-PART/mparts$ create ABC-123 company=Murata Electronics
+plm:/products/MC1210F$ create variant-a root=ELP-R10k-0805-0.125W/'Rev. A'
+plm$ create /masterdata/pcats/RES desc='resistors'    (absolute, anywhere)
+```
+
+A name is one path segment — no spaces: a revision tag is written `Rev.-B`
+(the sanitized form); the display form `Rev. B` can be set afterwards with
+`set tag="Rev. B"`. Reserved names are rejected (exit 1): revision tags
+`bom`/`docs`/`used-in` and an MPN number `sparts` (they would collide with
+sub-paths). Locations without an implied kind (`/`, `/bom…`, a part or
+revision itself, `…/mparts/<mpn>`, …) reject a create with exit 1 and a
+hint pointing at the derivation table.
 
 Created enums are active by default (`active=1`). A created part gets its
 server-created initial revision `Rev. A` reported in the success message
 (the location stays on the part). After a successful create the location is
 rewritten to the new object's path where it has one (`location now: …`).
-
-**Short form.** The kind can be omitted when it is unambiguous:
-
-- `create -o <kind> …` / `create --object <kind> …` — explicit kind flag
-  (e.g. `create -o company ACME type=MAN`). A first token that is exactly a
-  kind name is *always* a kind token, so `create product Foo` inside
-  `/products/MC1210F` creates a product, never a variant named "product"
-  (use `create variant product` for that). `-o` together with a differing
-  kind token is a conflict (exit 1).
-- derived from the current location — `/parts`, `/parts/<cat>` → `part`;
-  `…/<ipn>/revs` → `revision`; `…/<ipn>/mparts` → `mpn`;
-  `…/mparts/<mpn>` → `spn`; `/products` → `product`; `/products/<name>` →
-  `variant`; `/masterdata/pcats` → `category`; `/masterdata/firms` →
-  `company`; `/masterdata/dcats` → `doc-category`; `/masterdata/stats` →
-  `status`. Examples: `create CLI-PART` inside `/parts/MAN` creates a part;
-  `create tag=Rev. B` inside `…/revs` creates a revision. Locations without
-  an implied kind (`/`, `/bom…`, `…/used-in`, `…/docs…`, a part or revision
-  itself) reject a kind-less create with exit 1 and a hint.
-  `/masterdata/firms` derives `company` (not `company-type`); `company-type`
-  needs a token or `-o`.
 
 `delete [path] <kind> [<segment>]` deletes an object — the same kind table
 and context rules as `create`; the segment defaults to the current

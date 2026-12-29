@@ -1,38 +1,51 @@
 """The 'create' command: new parts, revisions, products, variants,
-companies, MPN/SPN links and master-data enums (round 4 creation, plan
-2026-12-28 §3).
+companies, MPN/SPN links and master-data enums (round 5 rework, plan
+2026-12-29 `plm-cli-create-shortform` R2 — strict mkdir semantics).
 
-One command with a kind dispatch (precedent: `set`); the KINDS table below
-is the single source of truth for the handlers, the context-dependent
-overview (bare `create`) and the static `help create` detail — none of them
-can drift from the others.
+`create <target> [key=value …]` behaves like mkdir:
 
-Short form (plan 2026-12-29 `plm-cli-create-shortform`): besides the
-explicit `create <kind> …` form there is `-o/--object <kind>` and a
-location-derived kind — `create CLI-PART` inside `/parts/<cat>` creates a
-part, `create tag=Rev. B` inside `…/revs` creates a revision. A first token
-that is exactly a kind name is ALWAYS a kind token (so `create product Foo`
-inside a product creates a product, never a variant named "product");
-`-o` together with a differing kind token is a conflict (exit 1).
+- the target path's LAST SEGMENT is the new object's name;
+- the PARENT FOLDER is the context and decides the kind (it must exist —
+  a missing parent exits 3 like every lookup);
+- there is NO kind parameter of any form (no kind token, no `-o`, no
+  `-k`) — the old forms fail naturally (K4: no migration help);
+- relative targets resolve against the current location (REPL); a
+  single-shot run starts at / (absolute targets work everywhere).
 
 All creates go through `POST content/<view>` with a JSON body (ContentApi
-strips any `id` key). Required attributes are checked client-side (exit 1
-with the syntax), names are resolved against the loaded master data
-(`Model.find_*`, exit 3 with candidates on a miss), and omitted optional
-attributes fall back to the documented defaults — notably `active=1` for
-the enum kinds (the server would default to inactive) and revision status
-id 1 (In Progress, like the plugin's auto revision).
+strips any `id` key). Mandatory attributes the context cannot derive
+(`category=` for a part outside /parts/<cat>, `company=` for an MPN,
+`supplier=` for an SPN, `type=` for a company) are checked client-side
+before any network round (exit 1 with the kind's exact syntax); names
+are resolved against the loaded master data (`Model.find_*`, exit 3
+with candidates on a miss); omitted optional attributes fall back to
+the documented defaults — notably `active=1` for the enum kinds (the
+server would default to inactive) and revision status id 1 (In
+Progress, like the plugin's auto revision).
 
-After a successful create: caches are cleared, the context is refreshed and
-— where the new object has a path — the location is rewritten to it
-('location now: …', no back-stack push; frozen §6 AGENTS.md). `create part`
-additionally reports the server-side auto-created initial revision 'Rev. A'
-(the location stays on the part, not on the auto revision).
+Keyword guards keep objects addressable: a revision tag `bom`/`docs`/
+`used-in` and an MPN number `sparts` would collide with sub-paths and
+are rejected (exit 1).
+
+After a successful create: caches are cleared, the context is refreshed
+and — where the new object has a path — the location is rewritten to it
+('location now: …', no back-stack push; frozen §6 AGENTS.md). `create
+part` additionally reports the server-side auto-created initial
+revision 'Rev. A' (the location stays on the part, not on the auto
+revision).
 """
 
 from dataclasses import dataclass
 
-from ..location import UNCAT, ModelError, NotFound, composite_segment, sanitize_segment
+from ..location import (
+    UNCAT,
+    Location,
+    ModelError,
+    NotFound,
+    composite_segment,
+    join_path,
+    sanitize_segment,
+)
 from ..session import (
     _post_json_with_confirm,
     _refresh_resolved,
@@ -50,76 +63,77 @@ from .set import _announce_move, _find_status, _rewrite_location
 class Kind:
     name: str
     syntax: str  # exact command syntax (help + bare-create overview)
-    where: str  # preferred context (help)
+    where: str  # parent folder (help)
     defaults: str  # omitted-attribute defaults (help)
 
 
 KINDS = (
     Kind(
         name="part",
-        syntax="create part <ipn> [desc=…] [category=<name|id>]",
-        where="/parts/<category> (category auto) — or anywhere with "
+        syntax="create <ipn> [desc=…] [category=<name|id>]",
+        where="/parts/<category> (category auto) — or /parts with "
         "category=<name|id>",
         defaults="description=''",
     ),
     Kind(
         name="revision",
-        syntax="create revision tag=<tag> [status=<name|id>]",
-        where="inside a part (/parts/<cat>/<ipn>[/revs]) — partId auto",
-        defaults="tag required; status=1 (In Progress)",
+        syntax="create <tag> [status=<name|id>]",
+        where="inside a part's revs/ folder (/parts/<cat>/<ipn>/revs) — "
+        "the tag is the target's last segment (sanitized form)",
+        defaults="status=1 (In Progress)",
     ),
     Kind(
         name="product",
-        syntax="create product <name> [desc=…]",
-        where="anywhere (e.g. / or /products)",
+        syntax="create <name> [desc=…]",
+        where="/products (the product's name is the target)",
         defaults="description=''",
     ),
     Kind(
         name="variant",
-        syntax="create variant <name> [desc=…] [root=<segment|<ipn>/<tag>>]",
-        where="inside a product (/products/<name>) — productId auto",
+        syntax="create <name> [desc=…] [root=<segment|<ipn>/<tag>>]",
+        where="inside a product (/products/<name>) — product auto",
         defaults="description=''; root=null (no root revision)",
     ),
     Kind(
         name="company",
-        syntax="create company <name> type=<name|id> [desc=…]",
-        where="anywhere (e.g. /masterdata/firms)",
+        syntax="create <name> type=<name|id> [desc=…]",
+        where="/masterdata/firms (the company's name is the target)",
         defaults="type required; description=''",
     ),
     Kind(
         name="mpn",
-        syntax="create mpn <company-name> <mpn> [desc=…] [url=…]",
-        where="inside a part (/parts/<cat>/<ipn> or …/mparts) — partId auto",
-        defaults="description=''; url=null",
+        syntax="create <mpn> company=<name|id> [desc=…] [url=…]",
+        where="inside a part's mparts/ folder (/parts/<cat>/<ipn>/mparts)",
+        defaults="company required; description=''; url=null",
     ),
     Kind(
         name="spn",
-        syntax="create spn <supplier-name> <spn> [desc=…] [url=…]",
-        where="inside an MPN (…/mparts/<mpn>) — mpnId auto",
-        defaults="description=''; url=null",
+        syntax="create <spn> supplier=<name|id> [desc=…] [url=…]",
+        where="inside an MPN's sparts/ folder (.../mparts/<mpn>/sparts)",
+        defaults="supplier required; description=''; url=null",
     ),
     Kind(
         name="category",
-        syntax="create category <name> [desc=…] [active=0|1] [composite=0|1]",
-        where="anywhere (e.g. /masterdata/pcats)",
+        syntax="create <name> [desc=…] [active=0|1] [composite=0|1]",
+        where="/masterdata/pcats (the entry's name is the target)",
         defaults="description=''; active=1; composite=0; sortorder=0",
     ),
     Kind(
         name="status",
-        syntax="create status <name> [desc=…] [active=0|1]",
-        where="anywhere (e.g. /masterdata/stats)",
+        syntax="create <name> [desc=…] [active=0|1]",
+        where="/masterdata/stats (the entry's name is the target)",
         defaults="description=''; active=1; sortorder=0",
     ),
     Kind(
         name="company-type",
-        syntax="create company-type <name> [desc=…] [active=0|1]",
-        where="anywhere (e.g. /masterdata/firms)",
+        syntax="create <name> [desc=…] [active=0|1]",
+        where="/masterdata/ctypes (the entry's name is the target)",
         defaults="description=''; active=1; sortorder=0",
     ),
     Kind(
         name="doc-category",
-        syntax="create doc-category <name> [desc=…] [active=0|1]",
-        where="anywhere (e.g. /masterdata/dcats)",
+        syntax="create <name> [desc=…] [active=0|1]",
+        where="/masterdata/dcats (the entry's name is the target)",
         defaults="description=''; active=1; sortorder=0",
     ),
 )
@@ -132,29 +146,41 @@ _ENUM_VIEWS = {
     "doc-category": ("content/documentcategories", False),
 }
 
+# Allowed KEY=VALUE tokens per kind. The name comes from the target's last
+# segment, so it is never a KV (C1: a revision takes no tag= — the tag IS
+# the target; C2: mpn/spn take company=/supplier= as mandatory KVs).
+_KV_KEYS = {
+    "part": ("desc", "category"),
+    "revision": ("status",),
+    "product": ("desc",),
+    "variant": ("desc", "root"),
+    "company": ("type", "desc"),
+    "mpn": ("company", "desc", "url"),
+    "spn": ("supplier", "desc", "url"),
+    "category": ("desc", "active", "composite"),
+    "status": ("desc", "active"),
+    "company-type": ("desc", "active"),
+    "doc-category": ("desc", "active"),
+}
+
+# Help/rendering table: (parent folder, kind, last-segment meaning,
+# mandatory KVs) — the derivation contract in one place (plan R2, K2).
+_DERIVE_TABLE = (
+    ("/parts, /parts/<cat>", "part", "IPN", "category= (outside /parts/<cat>)"),
+    (".../<ipn>/revs", "revision", "tag", "- (part auto)"),
+    (".../<ipn>/mparts", "mpn", "MPN number", "company="),
+    (".../mparts/<mpn>/sparts", "spn", "SPN number", "supplier="),
+    ("/products", "product", "name", "-"),
+    ("/products/<name>", "variant", "name", "- (product auto)"),
+    ("/masterdata/pcats", "category", "name", "-"),
+    ("/masterdata/firms", "company", "name", "type="),
+    ("/masterdata/ctypes", "company-type", "name", "-"),
+    ("/masterdata/dcats", "doc-category", "name", "-"),
+    ("/masterdata/stats", "status", "name", "-"),
+)
+
 
 # -- parsing helpers -----------------------------------------------------------
-
-
-def _positional(tokens, count, kind, syntax):
-    """Take `count` positional values (the leading tokens without '=');
-    everything after them must be KEY=VALUE. Returns
-    (pos1, …, posN, rest)."""
-    pos = []
-    rest = []
-    done = False
-    for tok in tokens:
-        if not done and len(pos) < count and "=" not in tok:
-            pos.append(tok)
-            continue
-        done = True
-        rest.append(tok)
-    if len(pos) < count:
-        raise UsageError(
-            "create %s is missing a positional value" % kind,
-            "syntax: %s" % syntax,
-        )
-    return tuple(pos) + (rest,)
 
 
 def _parse_kv(tokens, allowed, kind):
@@ -180,15 +206,6 @@ def _parse_kv(tokens, allowed, kind):
     return out
 
 
-def _required(value, what, kind):
-    if not value or not value.strip():
-        raise UsageError(
-            "create %s needs %s" % (kind, what),
-            "syntax: %s" % dict((k.name, k.syntax) for k in KINDS)[kind],
-        )
-    return value.strip()
-
-
 def _flag01(value, key, kind):
     """A 0/1 flag value (active=, composite=); anything else is exit 1."""
     if value not in ("0", "1"):
@@ -197,6 +214,37 @@ def _flag01(value, key, kind):
             "e.g. create %s %s=1" % (kind, key),
         )
     return int(value)
+
+
+def _check_mandatory(kind, kind_name, parent, kv):
+    """The mandatory attributes the context cannot derive, checked BEFORE
+    any network round (plan R2); the error carries the kind's exact
+    syntax. Revision/variant need no check — the derivation guarantees
+    the part/product context."""
+    if kind_name == "part":
+        if parent.kind != "category" and not (kv.get("category") or "").strip():
+            raise UsageError(
+                "create part needs a category",
+                "syntax: %s — create inside /parts/<category> or pass "
+                "category=<name|id> (parts are never created without a "
+                "category)" % kind.syntax,
+            )
+    elif kind_name == "mpn" and not (kv.get("company") or "").strip():
+        raise UsageError(
+            "create mpn needs company=<name|id>",
+            "syntax: %s" % kind.syntax,
+        )
+    elif kind_name == "spn" and not (kv.get("supplier") or "").strip():
+        raise UsageError(
+            "create spn needs supplier=<name|id>",
+            "syntax: %s" % kind.syntax,
+        )
+    elif kind_name == "company" and not (kv.get("type") or "").strip():
+        raise UsageError(
+            "create company needs type=<name|id>",
+            "syntax: %s — the known types are listed under "
+            "/masterdata/ctypes (e.g. type=MAN)" % kind.syntax,
+        )
 
 
 # -- name resolvers (exit 3 with candidates on a miss) -------------------------
@@ -329,21 +377,14 @@ def _finish(sess, kind_name, label, result, note=None, rewrite_path=None):
     emit(sess, text, json_data=result)
 
 
-# -- the kind handlers ---------------------------------------------------------
+# -- the kind handlers (name from the target, ctx = resolved parent, kv) -------
 
 
-def _create_part(sess, kind, rest):
+def _create_part(sess, kind, name, ctx, kv):
     model = sess.model
-    ipn, rest = _positional(rest, 1, "part", kind.syntax)
-    kv = _parse_kv(rest, ("desc", "category"), "part")
-    ipn = _required(ipn, "an IPN", "part")
-
-    # User decision 2026-12-28: parts are NEVER created without a category
-    # — from the context (/parts/<cat>) or explicitly via category=; no
-    # _uncategorized path, no silent default.
-    cat_ref = kv.get("category")
-    if cat_ref is not None:
-        if not cat_ref.strip() or cat_ref.strip() == UNCAT:
+    cat_ref = (kv.get("category") or "").strip()
+    if cat_ref:
+        if cat_ref == UNCAT:
             raise UsageError(
                 "create part needs a real category",
                 "empty values are rejected - parts are never created "
@@ -351,16 +392,17 @@ def _create_part(sess, kind, rest):
             )
         category = model.find_category(cat_ref)  # NotFound -> exit 3
     else:
-        category = (sess.resolved or {}).get("category")
+        # category auto from the parent (/parts/<category>) — cmd_create
+        # rejects the create earlier when neither is present
+        category = ctx.get("category")
         if category is None:
             raise UsageError(
                 "create part needs a category",
-                "cd into /parts/<category> or pass category=<name|id> - "
-                "parts are never created without a category",
+                "syntax: %s" % kind.syntax,
             )
 
     payload = {
-        "ipn": ipn,
+        "ipn": name,
         "categoryId": category["id"],
         "description": kv.get("desc", ""),
     }
@@ -368,43 +410,32 @@ def _create_part(sess, kind, rest):
     _finish(
         sess,
         "part",
-        str((result or {}).get("ipn") or ipn),
+        str((result or {}).get("ipn") or name),
         result,
         note="the server created the initial revision 'Rev. A' "
         "(status: In Progress)",
         rewrite_path="/parts/%s/%s"
         % (
             sanitize_segment(str(category.get("name"))),
-            sanitize_segment(ipn),
+            name,
         ),
     )
 
 
-def _create_revision(sess, kind, rest):
+def _create_revision(sess, kind, name, ctx, kv):
     model = sess.model
-    part = (sess.resolved or {}).get("part")
+    part = ctx.get("part")
     if part is None:
         raise UsageError(
             "'create revision' needs a part context",
-            "cd into a part (/parts/<category>/<ipn>) or its revs/ folder first",
+            "create inside a part's revs/ folder "
+            "(/parts/<cat>/<ipn>/revs)",
         )
-    kv = _parse_kv(rest, ("tag", "status"), "revision")
-
-    # User decision 2026-12-28: tag= is required - there is no safe default
-    # (the next letter could collide with an existing revision).
-    if "tag" not in kv:
-        raise UsageError(
-            "create revision needs tag=<tag>",
-            "there is no safe default tag (a collision is possible)",
-        )
-    tag = kv["tag"].strip()
-    if not tag:
-        raise UsageError("the revision tag must not be empty")
-    if "/" in tag:
-        raise UsageError(
-            "the revision tag must not contain '/'",
-            "path-addressing convention (the server rejects it too)",
-        )
+    # The tag IS the target's last segment (sanitized form, C1); the
+    # display form (e.g. 'Rev. B') can be set afterwards with
+    # set tag="Rev. B". A missing/empty tag is structurally impossible
+    # (the target must end with a name segment).
+    tag = name
 
     # User decision 2026-12-28: status default = id 1 (In Progress), the
     # same the plugin uses for its auto revision; status= overrides.
@@ -426,17 +457,14 @@ def _create_revision(sess, kind, rest):
         result,
         rewrite_path="/parts/%s/%s/revs/%s"
         % (
-            sess.location.category,
-            sess.location.part_ipn,
-            sanitize_segment(tag),
+            sanitize_segment(str((ctx.get("category") or {}).get("name"))),
+            sanitize_segment(str(part.get("ipn"))),
+            tag,
         ),
     )
 
 
-def _create_product(sess, kind, rest):
-    name, rest = _positional(rest, 1, "product", kind.syntax)
-    kv = _parse_kv(rest, ("desc",), "product")
-    name = _required(name, "a name", "product")
+def _create_product(sess, kind, name, ctx, kv):
     payload = {"name": name, "description": kv.get("desc", "")}
     result = _post_json_with_confirm(sess, "content/products", payload)
     _finish(
@@ -448,17 +476,14 @@ def _create_product(sess, kind, rest):
     )
 
 
-def _create_variant(sess, kind, rest):
+def _create_variant(sess, kind, name, ctx, kv):
     model = sess.model
-    product = (sess.resolved or {}).get("product")
+    product = ctx.get("product")
     if product is None:
         raise UsageError(
             "'create variant' needs a product context",
-            "cd into a product (/products/<name>) first",
+            "create inside a product (/products/<name>)",
         )
-    name, rest = _positional(rest, 1, "variant", kind.syntax)
-    kv = _parse_kv(rest, ("desc", "root"), "variant")
-    name = _required(name, "a name", "variant")
 
     # The root is a part REVISION id (server: Variant::createNew takes the
     # revision); null (omitted) leaves the variant without a root.
@@ -487,17 +512,8 @@ def _create_variant(sess, kind, rest):
     )
 
 
-def _create_company(sess, kind, rest):
+def _create_company(sess, kind, name, ctx, kv):
     model = sess.model
-    name, rest = _positional(rest, 1, "company", kind.syntax)
-    kv = _parse_kv(rest, ("type", "desc"), "company")
-    name = _required(name, "a name", "company")
-    if "type" not in kv or not kv["type"].strip():
-        raise UsageError(
-            "create company needs type=<name|id>",
-            "the known types are listed under /masterdata/firms "
-            "(e.g. type=MAN)",
-        )
     ctype = _find_company_type(model, kv["type"])  # NotFound -> exit 3
     payload = {
         "name": name,
@@ -510,23 +526,20 @@ def _create_company(sess, kind, rest):
     _finish(sess, "company", name, result)
 
 
-def _create_mpn(sess, kind, rest):
+def _create_mpn(sess, kind, name, ctx, kv):
     model = sess.model
-    part = (sess.resolved or {}).get("part")
+    part = ctx.get("part")
     if part is None:
         raise UsageError(
             "'create mpn' needs a part context",
-            "cd into a part (/parts/<category>/<ipn>) or its /mparts "
-            "folder first",
+            "create inside a part's mparts/ folder "
+            "(/parts/<cat>/<ipn>/mparts)",
         )
-    company_ref, mpn, rest = _positional(rest, 2, "mpn", kind.syntax)
-    kv = _parse_kv(rest, ("desc", "url"), "mpn")
-    mpn = _required(mpn, "an MPN number", "mpn")
-    company = _find_company(model, company_ref)  # NotFound -> exit 3
+    company = _find_company(model, kv["company"])  # NotFound -> exit 3
     payload = {
         "partId": part["id"],
         "manufacturerId": company["id"],
-        "mpn": mpn,
+        "mpn": name,
         "description": kv.get("desc", ""),
         "url": kv.get("url"),
     }
@@ -534,52 +547,46 @@ def _create_mpn(sess, kind, rest):
     _finish(
         sess,
         "mpn",
-        mpn,
+        name,
         result,
         rewrite_path="/parts/%s/%s/mparts/%s"
         % (
-            sess.location.category,
-            sess.location.part_ipn,
-            sanitize_segment(mpn),
+            sanitize_segment(str((ctx.get("category") or {}).get("name"))),
+            sanitize_segment(str(part.get("ipn"))),
+            sanitize_segment(name),
         ),
     )
 
 
-def _create_spn(sess, kind, rest):
+def _create_spn(sess, kind, name, ctx, kv):
     model = sess.model
-    mpn = (sess.resolved or {}).get("mpn")
+    mpn = ctx.get("mpn")
     if mpn is None:
         raise UsageError(
             "'create spn' needs an MPN context",
-            "cd into /parts/<category>/<ipn>/mparts/<mpn> first",
+            "create inside an MPN's sparts/ folder "
+            "(/parts/<cat>/<ipn>/mparts/<mpn>/sparts)",
         )
-    supplier_ref, spn, rest = _positional(rest, 2, "spn", kind.syntax)
-    kv = _parse_kv(rest, ("desc", "url"), "spn")
-    spn = _required(spn, "an SPN number", "spn")
-    supplier = _find_company(model, supplier_ref)  # NotFound -> exit 3
+    supplier = _find_company(model, kv["supplier"])  # NotFound -> exit 3
     payload = {
         "mpnId": mpn["id"],
         "supplierId": supplier["id"],
-        "spn": spn,
+        "spn": name,
         "description": kv.get("desc", ""),
         "url": kv.get("url"),
     }
     result = _post_json_with_confirm(sess, "content/partsup", payload)
     # No location rewrite: SPN rows live under the MPN's sparts/ listing
     # (plan §3.4a).
-    _finish(sess, "spn", spn, result)
+    _finish(sess, "spn", name, result)
 
 
-def _create_enum(sess, kind, rest):
+def _create_enum(sess, kind, name, ctx, kv):
     """The four master-data enums (category, status, company-type,
     doc-category) share one builder. CLI default active=1 (user decision
     2026-12-28: an enum created inactive would be immediately unusable);
     the server defaults to inactive."""
     view, has_composite = _ENUM_VIEWS[kind.name]
-    allowed = ("desc", "active") + (("composite",) if has_composite else ())
-    name, rest = _positional(rest, 1, kind.name, kind.syntax)
-    kv = _parse_kv(rest, allowed, kind.name)
-    name = _required(name, "a name", kind.name)
     payload = {
         "name": name,
         "description": kv.get("desc", ""),
@@ -612,135 +619,17 @@ _HANDLERS = {
 }
 
 
-def _available(sess):
-    """(kind, note) pairs creatable at the current location; note marks
-    what the context derives automatically (None when nothing to mark).
-    The part kind is always available (category= overrides the context);
-    revision/mpn need a part, variant a product, spn an MPN."""
-    ctx = sess.resolved or {}
-    part = ctx.get("part")
-    out = []
-    for kind in KINDS:
-        if kind.name == "part":
-            cat = ctx.get("category")
-            note = (
-                "category auto: %s" % cat.get("name")
-                if cat
-                else "category= required outside /parts/<category>"
-            )
-            out.append((kind, note))
-        elif kind.name == "revision":
-            if part is not None:
-                out.append((kind, "part auto: %s" % part.get("ipn")))
-        elif kind.name == "product":
-            out.append((kind, None))
-        elif kind.name == "variant":
-            product = ctx.get("product")
-            if product is not None:
-                out.append((kind, "product auto: %s" % product.get("name")))
-        elif kind.name == "company":
-            out.append((kind, None))
-        elif kind.name == "mpn":
-            if part is not None:
-                out.append((kind, "part auto: %s" % part.get("ipn")))
-        elif kind.name == "spn":
-            mpn = ctx.get("mpn")
-            if mpn is not None:
-                out.append((kind, "mpn auto: %s" % mpn.get("mpn")))
-        else:  # the enum kinds: context-free
-            out.append((kind, None))
-    return out
-
-
-def _show_context_overview(sess):
-    """Bare `create`: the kinds available at the current location with
-    their exact syntax (plan §3.5)."""
-    pal = sess.pal
-    available = _available(sess)
-    lines = [pal.bold("create - available kinds here:")]
-    for kind, note in available:
-        lines.append("  " + pal.blue(kind.syntax))
-        if note:
-            lines.append("      " + pal.dim("(%s)" % note))
-    lines.append("")
-    lines.append(
-        pal.dim("create <kind> … — or 'help create' for every kind")
-    )
-    emit(
-        sess,
-        "\n".join(lines),
-        json_data=[
-            {"kind": k.name, "syntax": k.syntax, "note": note}
-            for k, note in available
-        ],
-    )
-
-
-def _help_detail():
-    """Static `help create` detail, generated from the KINDS table (plan
-    §3.5: it can never drift from the implementation)."""
-    lines = [
-        "Creates a new object. Required attributes are checked at the "
-        "command line (exit 1 with the syntax), names are resolved against "
-        "the loaded master data (exit 3 with candidates on a miss) and "
-        "omitted optional attributes fall back to the documented defaults."
-    ]
-    for kind in KINDS:
-        lines.append("")
-        lines.append("  " + kind.syntax)
-        lines.append("    context: " + kind.where)
-        lines.append("    defaults: " + kind.defaults)
-    lines.append("")
-    lines.append("Short form: the kind can be omitted when it is unambiguous.")
-    lines.append("  -o/--object <kind>   explicit kind flag (e.g. 'create -o")
-    lines.append("                       company ACME type=MAN')")
-    lines.append("  derived from the current location:")
-    for _loc, _kind in (
-        ("/parts, /parts/<cat>", "part"),
-        (".../<ipn>/revs", "revision"),
-        (".../<ipn>/mparts", "mpn"),
-        (".../mparts/<mpn>", "spn"),
-        ("/products", "product"),
-        ("/products/<name>", "variant"),
-        ("/masterdata/pcats", "category"),
-        ("/masterdata/firms", "company"),
-        ("/masterdata/dcats", "doc-category"),
-        ("/masterdata/stats", "status"),
-    ):
-        lines.append("    %-28s -> %s" % (_loc, _kind))
-    lines.append("  e.g. 'create CLI-PART' in /parts/MAN creates a part,")
-    lines.append("  'create tag=Rev. B' in .../revs creates a revision.")
-    lines.append("")
-    lines.append("Ambiguity rules:")
-    lines.append("  - a first token that is exactly a kind name is ALWAYS a")
-    lines.append("    kind token: 'create product Foo' inside /products/Monitor")
-    lines.append("    creates a product, never a variant named 'product'")
-    lines.append("    (use 'create variant product' for that).")
-    lines.append("  - -o together with a differing kind token is a conflict")
-    lines.append("    (exit 1): 'create revision -o part ...' is rejected.")
-    lines.append("  - /masterdata/firms derives 'company' (not 'company-type');")
-    lines.append("    company-type needs a token or -o.")
-    lines.append("")
-    lines.append(
-        "After a successful create the caches are cleared and, where the new "
-        "object has a path, the location is rewritten to it ('location now: "
-        "…'). 'create part' reports the server-created initial revision "
-        "'Rev. A' (the location stays on the part). Bare 'create' lists the "
-        "kinds available at the current location."
-    )
-    return "\n".join(lines)
-
-
 _KIND_BY_NAME = {k.name: k for k in KINDS}
 
-# location kind -> derived create kind (plan B derivation table; the four
-# /masterdata/* locations are keyed by their masterdata_sub below)
+# parent folder kind -> derived create kind (the parent decides the kind —
+# strict mkdir semantics; the /masterdata/* folders are keyed by their
+# masterdata_sub below)
 _DERIVE_BY_KIND = {
     "parts": "part",
     "category": "part",
     "revs": "revision",
     "mparts": "mpn",
-    "mpn": "spn",
+    "sparts": "spn",
     "products": "product",
     "product": "variant",
 }
@@ -748,84 +637,233 @@ _DERIVE_BY_KIND = {
 _DERIVE_BY_MD_SUB = {
     "pcats": "category",
     "firms": "company",
+    "ctypes": "company-type",
     "dcats": "doc-category",
     "stats": "status",
 }
 
 
-def _derive_kind(sess):
-    """The create kind implied by the current location, or None when the
-    location does not imply one (hard cut — never guess; the error message
-    points at the explicit forms)."""
-    loc = sess.location
-    if loc.kind == "masterdata-sub":
-        return _DERIVE_BY_MD_SUB.get(loc.masterdata_sub)
-    return _DERIVE_BY_KIND.get(loc.kind)
+def _derive_kind(parent):
+    """The create kind a parent folder implies, or None when it implies
+    none (hard cut — never guess; the error message points at
+    'create --help')."""
+    if parent.kind == "masterdata-sub":
+        return _DERIVE_BY_MD_SUB.get(parent.masterdata_sub)
+    return _DERIVE_BY_KIND.get(parent.kind)
+
+
+def _context_note(sess, kind_name):
+    """What the current location derives automatically for the kind (the
+    bare-create overview's note); None when there is nothing to mark."""
+    ctx = sess.resolved or {}
+    if kind_name == "part":
+        cat = ctx.get("category")
+        return (
+            "category auto: %s" % cat.get("name")
+            if cat
+            else "category= required at /parts"
+        )
+    if kind_name in ("revision", "mpn"):
+        part = ctx.get("part")
+        return "part auto: %s" % part.get("ipn") if part else None
+    if kind_name == "variant":
+        product = ctx.get("product")
+        return "product auto: %s" % product.get("name") if product else None
+    if kind_name == "spn":
+        mpn = ctx.get("mpn")
+        return "mpn auto: %s" % mpn.get("mpn") if mpn else None
+    return None
+
+
+def _show_context_overview(sess):
+    """Bare `create` (K2): the syntax for the CURRENT location only —
+    the kind derived from the location with its auto-context note.
+    Locations without an implied kind point at 'create --help'."""
+    pal = sess.pal
+    kind_name = _derive_kind(sess.location)
+    if kind_name is None:
+        emit(
+            sess,
+            "nothing to create at %s — run 'create --help' for the "
+            "derivation table (the parent folder decides the kind)"
+            % sess.location.path,
+            json_data={"location": sess.location.path, "derivable": False},
+        )
+        return
+    kind = _KIND_BY_NAME[kind_name]
+    note = _context_note(sess, kind_name)
+    lines = [
+        pal.bold("create at %s:" % sess.location.path),
+        "  " + pal.blue(kind.syntax),
+    ]
+    if note:
+        lines.append("      " + pal.dim("(%s)" % note))
+    lines.append("")
+    lines.append(
+        pal.dim("'help create' for every context and the derivation table")
+    )
+    emit(
+        sess,
+        "\n".join(lines),
+        json_data={
+            "location": sess.location.path,
+            "kind": kind_name,
+            "syntax": kind.syntax,
+            "note": note,
+        },
+    )
+
+
+def _help_detail():
+    """Static `help create` detail: the mkdir contract, the derivation
+    table, per-context examples and the post-create behaviour (plan R2,
+    K2). Generated from _DERIVE_TABLE + KINDS so it cannot drift."""
+    lines = [
+        "Creates a new object — mkdir-style: the target path's LAST SEGMENT",
+        "is the new object's name and its PARENT FOLDER decides the kind.",
+        "",
+        "  create <target> [key=value ...]",
+        "",
+        "Target rules:",
+        "  - the last segment is the name, the parent folder is the context",
+        "    (it must exist - a missing parent exits 3 like every lookup)",
+        "  - relative targets resolve against the current location (REPL);",
+        "    a single-shot run starts at / (use absolute targets there)",
+        "  - the target must end with a name segment: '.', '..' and a bare",
+        "    'create' are rejected (exit 1)",
+        "  - a name is one path segment - no spaces (a revision tag",
+        "    'Rev.-B'; the display form 'Rev. B' can be set afterwards",
+        '    with set tag="Rev. B")',
+        "  - KEY=VALUE tokens follow the target; unknown keys are rejected",
+        "",
+        "Derivation table (parent folder -> kind, last segment, required):",
+    ]
+    for parent, kind_name, seg, mandatory in _DERIVE_TABLE:
+        lines.append(
+            "  %-26s -> %-13s %-11s %s" % (parent, kind_name, seg, mandatory)
+        )
+    lines.append("")
+    lines.append("Examples:")
+    lines.append("  in /parts/MAN:        create CLI-PART desc='10k 1%'")
+    lines.append("  in .../revs:          create Rev.-B status=In Progress")
+    lines.append("  in .../mparts:        create ABC-123 company=Acme")
+    lines.append("  in .../mparts/<mpn>:  create SPN-99 supplier=Digi-Key")
+    lines.append("  in /products:         create MC1210F-V2")
+    lines.append("  in /products/<prod>:  create variant-a root=<ipn>/<tag>")
+    lines.append("  in /masterdata/firms: create Acme type=MAN")
+    lines.append(
+        "  absolute anywhere:    create /parts/ELP/ELP-R10k-0805 desc='...'"
+    )
+    lines.append("")
+    lines.append(
+        "After a successful create the caches are cleared and, where the new "
+        "object has a path (part, revision, product, variant, MPN), the "
+        "location is rewritten to it ('location now: …'). 'create part' "
+        "reports the server-created initial revision 'Rev. A' (the location "
+        "stays on the part). Bare 'create' shows the syntax for the current "
+        "location."
+    )
+    lines.append("")
+    lines.append(
+        "Changed 2026-12-29: the kind forms are gone - 'create part X', "
+        "'create -o part X' and 'create revision tag=X' no longer work; the "
+        "target path now carries the kind context. Reserved names: a "
+        "revision tag 'bom'/'docs'/'used-in' and an MPN number 'sparts' are "
+        "rejected (they would collide with sub-paths)."
+    )
+    return "\n".join(lines)
 
 
 def cmd_create(sess, args, flags):
-    obj = flags.get("object")
-    if not args and obj is None:
+    # 1. bare create -> context-dependent overview (K2)
+    if not args:
         _show_context_overview(sess)
         return
 
-    # 1. kind token: a first positional that is exactly a kind name always
-    #    wins (documented ambiguity rule: `create product Foo` in a product
-    #    context creates a product, not a variant named "product")
-    kind_name = None
-    rest = args
-    if args and args[0] in _KIND_BY_NAME:
-        kind_name = args[0]
-        rest = args[1:]
+    # 2. the first argument is the target path; KEY=VALUE tokens follow
+    target = args[0]
+    if "=" in target:
+        raise UsageError(
+            "the first argument is the target path",
+            "KEY=VALUE tokens come after the target, e.g. "
+            "'create <path> desc=…'",
+        )
+    rest = args[1:]
 
-    # 2. -o/--object: validated against KINDS; a kind token that differs
-    #    from -o is a conflict (the short form exists for derived kinds,
-    #    not to override an explicit token)
-    if obj is not None:
-        if obj not in _KIND_BY_NAME:
-            raise UsageError(
-                "unknown create object '%s'" % obj,
-                "kinds: %s" % ", ".join(k.name for k in KINDS),
-            )
-        if kind_name is not None and kind_name != obj:
-            raise UsageError(
-                "conflicting kind: token '%s' and -o %s" % (kind_name, obj),
-                "use one form only: 'create %s ...' or 'create -o %s ...'"
-                % (kind_name, obj),
-            )
-        kind_name = obj
+    # 3. the target must end with a name segment: '.', '..' and bare
+    #    targets add no name (mkdir has nothing to create)
+    tsegs = [s for s in target.split("/") if s]
+    if not tsegs or tsegs[-1] in (".", ".."):
+        raise UsageError(
+            "the create target must end with a name segment",
+            "e.g. 'create /parts/MAN/CLI-PART' or, inside /parts/MAN, "
+            "'create CLI-PART'",
+        )
 
-    # 3. neither token nor -o: derive the kind from the location (all
-    #    remaining args are positional/KVs); no derivation -> hard cut
-    if kind_name is None:
-        kind_name = _derive_kind(sess)
-        if kind_name is None:
-            raise UsageError(
-                "no create kind derivable at %s" % sess.location.path,
-                "pass the kind explicitly ('create <kind> ...') or "
-                "-o <kind> (see 'help create' for the table)",
-            )
+    # 4. join onto the current location; the result is the new object's
+    #    path and the parent folder decides the kind
+    joined = join_path(sess.location.path, target)
+    jsegs = [s for s in joined.split("/") if s]
+    if not jsegs or joined == sess.location.path:
+        raise UsageError(
+            "the create target must name a new object",
+            "'%s' resolves to the current location (%s)"
+            % (target, sess.location.path),
+        )
+    name = jsegs[-1]
+    try:
+        parent = Location.parse("/" + "/".join(jsegs[:-1]))
+    except ModelError as exc:
+        raise UsageError(str(exc))
 
-    _HANDLERS[kind_name](sess, _KIND_BY_NAME[kind_name], rest)
+    kind_name = _derive_kind(parent)
+    kind = _KIND_BY_NAME.get(kind_name) if kind_name else None
+    if kind is None:
+        raise UsageError(
+            "no create kind derivable at %s" % parent.path,
+            "the parent folder decides the kind - see 'create --help' "
+            "for the derivation table",
+        )
+
+    # 5. keyword guards: a name that collides with a sub-path would make
+    #    the object unaddressable (client-side only)
+    if kind_name == "revision" and name.casefold() in ("bom", "docs", "used-in"):
+        raise UsageError(
+            "the revision tag '%s' is reserved" % name,
+            "it would collide with the .../revs/<tag>/bom|docs|used-in "
+            "sub-paths - the new revision would not be addressable",
+        )
+    if kind_name == "mpn" and name.casefold() == "sparts":
+        raise UsageError(
+            "the MPN number '%s' is reserved" % name,
+            "it would collide with the .../mparts/<mpn>/sparts sub-path",
+        )
+
+    # 6. KEY=VALUE tokens (allowed keys per kind) + the mandatory
+    #    attributes the context cannot derive (before any network round)
+    kv = _parse_kv(rest, _KV_KEYS[kind_name], kind_name)
+    _check_mandatory(kind, kind_name, parent, kv)
+
+    # 7. the parent must exist (NotFound -> exit 3); the handlers receive
+    #    (name, resolved parent context, parsed kv)
+    ctx = sess.model.resolve(parent)
+    _HANDLERS[kind_name](sess, kind, name, ctx, kv)
 
 
 COMMANDS = [
     Command(
         name="create",
         handler=cmd_create,
-        description="create a part, revision, product, variant, company, "
-        "MPN/SPN link or master-data entry",
-        usage="create [path] [-o <kind>] [<kind>] …",
+        description="create a new object - mkdir-style: the target path's "
+        "last segment is the name, the parent folder decides the kind",
+        usage="create <target> [key=value …]",
         write=True,
-        path_first=True,
         context="any",
-        flags=(("object", True, None, "o"),),
         example=(
-            "create part RES-10k-0402 desc='10k 1%'  ·  "
-            "create revision tag=Rev. B status=In Progress  ·  "
-            "create category ELP active=1  ·  "
-            "in /parts/RES: create RES-10k-0402 desc='10k 1%'  ·  "
-            "create -o company ACME type=MAN"
+            "in /parts/MAN: create CLI-PART desc='10k 1%'  ·  "
+            "in .../revs: create Rev.-B status=In Progress  ·  "
+            "in .../mparts: create ABC-123 company=Acme  ·  "
+            "absolute: create /masterdata/pcats/RES desc='resistors'"
         ),
         detail=_help_detail(),
     ),

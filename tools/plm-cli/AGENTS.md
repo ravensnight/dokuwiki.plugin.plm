@@ -187,37 +187,46 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   the default category via `resolveCategoryId`). The client therefore
   rejects empty `category=` values (exit 1) and always sends the explicitly
   resolved id — there is no "clear category" operation.
-- **Create/delete (round 4, plan
-  `~/AI/plans/02-working/2026-12-28-plm-cli-create-commands.md`, verified
-  2026-12-29 live):** one shared 11-kind table per command (`cmd/create.py`
-  `_KINDS`, `cmd/delete.py` mirrors it; both are `path_first=True`,
-  `write=True`, `context="any"` — the current location provides context
-  like `partId`, `productId`, `mpnId`). Contract defaults: enums create
-  with `active=1` unless overridden; `create revision` requires `tag=`
-  and defaults `status=` to `In Progress` (id 1); `create part` requires
-  `category=` (auto from a `/parts/<cat>` context, never guessed) and
-  reports the server-created `Rev. A` auto-revision in the success message
-  (the location stays on the part, no rewrite to the auto-revision).
-  `DELETE content/<view>/<id>` answers `null` (`PlmClient.delete`).
-  **Short form (plan `~/AI/plans/02-working/2026-12-29-plm-cli-create-shortform.md`,
-  verified live 2026-12-29):** `create` additionally accepts `-o/--object <kind>`
-  (`flags=(("object", True, None, "o"),)` — the first value-taking short flag;
-  `cli.py::_extract_path` skips its value so it is never mistaken for the
-  path_first location) and derives the kind from the location when no kind
-  token and no `-o` are given (`_derive_kind`, pure table over
-  `location.kind` + `masterdata_sub`): `parts`/`category` → `part`, `revs` →
-  `revision`, `mparts` → `mpn`, `mpn` → `spn`, `products` → `product`,
-  `product` → `variant`, `masterdata-sub` pcats/firms/dcats/stats →
-  `category`/`company`/`doc-category`/`status`. Resolution order: bare
-  `create` → context overview; a first token that is exactly a kind name is
-  ALWAYS a kind token; `-o` validated against KINDS (unknown → exit 1) and a
-  differing kind token is a conflict (exit 1 — the plan's `-o` escape hatch
-  was dropped as incompatible with this rule; `create variant product`
-  already creates a variant named "product"); no derivation → exit 1 with a
-  hint (hard cut: `/`, `/masterdata`, `/bom*`, `…/used-in`, `…/docs*`,
-  `part`, `variant`, `revision` never derive). A derived kind leaves `args`
-  untouched (all tokens positional/KVs); `delete` keeps the explicit kind
-  token (no derivation).
+- **Create (round 4, plan
+  `~/AI/plans/02-working/2026-12-28-plm-cli-create-commands.md`; reworked
+  2026-12-29 by plan `~/AI/plans/02-working/2026-12-29-plm-cli-create-shortform.md`
+  R2 — strict mkdir semantics, verified live):** `create <target>
+  [key=value …]` — the target path's LAST SEGMENT is the new object's name
+  and its PARENT FOLDER decides the kind (`_derive_kind`, a pure table over
+  `parent.kind` + `parent.masterdata_sub`): `parts`/`category` → `part`,
+  `revs` → `revision`, `mparts` → `mpn`, `sparts` → `spn`, `products` →
+  `product`, `product` → `variant`, `masterdata-sub`
+  pcats/firms/ctypes/dcats/stats → `category`/`company`/`company-type`/
+  `doc-category`/`status`. **No kind parameter of any form** (no kind
+  token, no `-o`, no `-k` — the R1 `-o/--object` form was superseded the
+  same day and the old forms fail naturally). `create` is NOT
+  `path_first`: `cmd_create` joins the target onto the current location
+  itself (`join_path`), so REPL and single-shot behave identically (the
+  single-shot location is always `/`). Resolution order: bare `create` →
+  context overview for the CURRENT location only (K2); the first argument
+  must not contain `=` (usage error); the target must end with a name
+  segment (`.`/`..`/self-resolution → exit 1); no derivation → exit 1 with
+  a hint; keyword guards (exit 1): revision tags `bom`/`docs`/`used-in`,
+  MPN number `sparts`; mandatory KVs the context cannot derive are checked
+  BEFORE any network round (exit 1): `category=` for a part outside
+  `/parts/<cat>`, `company=` for an MPN, `supplier=` for an SPN, `type=`
+  for a company. The parent must exist (`model.resolve` → exit 3 on a
+  miss). Contract defaults: enums create with `active=1` unless overridden
+  (the server defaults to inactive); revision defaults `status=` to
+  `In Progress` (id 1); `create part` reports the server-created `Rev. A`
+  auto-revision in the success message (the location stays on the part, no
+  rewrite to the auto-revision). `DELETE content/<view>/<id>` answers
+  `null` (`PlmClient.delete`).
+- **Delete (unchanged by the R2 rework):** `delete [path] <kind> [<segment>]`
+  keeps the explicit kind token and `path_first=True` (single-shot: the
+  path prefix is extracted by `cli.py::_extract_path`, so a single-shot
+  delete ALWAYS carries the path — `plm delete /masterdata/pcats category X
+  --yes`; without a path the kind token would be eaten as the location).
+  Its 11-kind table (`cmd/delete.py KINDS`) mirrors the create kinds; the
+  kind handlers receive `(sess, kind, args)` and resolve context from the
+  location. `delete.py` imports `_find_company`/`_find_company_type` from
+  `create.py` (one direction only — `set.py` must not import `create.py`;
+  `create.py` imports `set.py`).
 - **Delete semantics (verified 2026-12-29):** server-side cascades exist
   only for part→revisions and mpn→spn rows (SQLite FK enforcement is OFF —
   `PRAGMA foreign_keys=0` — so orphan rows, e.g. MPN rows left behind by a
