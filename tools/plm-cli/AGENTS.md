@@ -82,10 +82,15 @@ from the REGISTRY without naming the class.
   `description` (help table), `aliases`, `usage`, `detail` (long help),
   `example`, `context` (`any` | `revision` | `bom` — enforced by
   `check_context`),
-  `flags` (`((name, has_value, default), …)` — the name carries **no
-  leading dashes**: `("qty", True, None)` is `--qty`; `parse_flags`
-  strips `--` from the token before the lookup, so a `"--qty"` spec
-  silently becomes an "unknown flag" — found by the live round-3 test),
+  `flags` (`((name, has_value, default) | (name, has_value, default,
+  short), …)` — the name carries **no leading dashes**: `("qty", True,
+  None)` is `--qty`; `parse_flags` strips `--` from the token before the
+  lookup, so a `"--qty"` spec silently becomes an "unknown flag" — found
+  by the live round-3 test. The optional 4th element `short` is a
+  single-letter alias **without** the dash (`"l"` for `-l`); `parse_flags`
+  resolves single-dash 2-char tokens through it, and `cli.py`
+  `_extract_path` skips such tokens so they are never mistaken for the
+  path_first location,
   `path_first` (single-shot: the first positional is the location path),
   `write` (state-changing → confirm in the REPL), `local` (no
   config/auth), `repl_only`.

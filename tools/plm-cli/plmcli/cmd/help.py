@@ -19,8 +19,9 @@ def _command_json(cmd):
         "usage": cmd.usage,
         "context": cmd.context,
         "flags": [
-            {"name": long, "value": has_value, "default": default}
-            for long, has_value, default in cmd.flags
+            {"name": f[0], "value": f[1], "default": f[2],
+             **({"short": f[3]} if len(f) > 3 else {})}
+            for f in cmd.flags
         ],
         "example": cmd.example,
         "write": cmd.write,
@@ -48,8 +49,11 @@ def cmd_help(sess, args, flags):
         if cmd.flags:
             lines.append("")
             lines.append(pal.bold("  flags:"))
-            for long_name, has_value, default in cmd.flags:
+            for f in cmd.flags:
+                long_name, has_value, default = f[0], f[1], f[2]
                 shown = "--%s %s" % (long_name, "<value>" if has_value else "")
+                if len(f) > 3:
+                    shown = "-%s, %s" % (f[3], shown)
                 if default not in (None, False):
                     shown += pal.dim("  (default: %s)" % default)
                 lines.append("    " + shown)

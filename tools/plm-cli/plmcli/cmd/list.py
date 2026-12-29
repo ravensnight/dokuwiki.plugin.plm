@@ -1,11 +1,12 @@
 """The 'list'/'ls'/'dir' command: the contents of the current location.
 
-Per-location listings (round 2, plan 'Commands (Sequence 2)'): the four
-workspaces at the root, the parts tree (category -> part -> revision ->
-docs/used-in/bom), the BOM workspaces (discovery + node children), the
-products tree (product -> variant -> filtered BOM tree), and the master
-data. `list **` (recursive, the only supported wildcard) and
-`list assignable` add two special modes.
+Per-location listings (round 2, plan 'Commands (Sequence 2)'), reworked
+in round 5 (plan 'list-rework'): the standard listing is the plain list
+of cd-able targets at the current location (one name per line); `-l` /
+`--long` adds the detail table (first column NAME = the cd-able target
+name, never the full path) plus the KV summary where the context has
+one. `list **` (recursive, the only supported wildcard) and
+`list assignable` are special modes with their own fixed output.
 """
 
 from ..session import (
@@ -36,6 +37,32 @@ MD_SUB_DESC = [
 ]
 
 
+def _emit_listing(sess, long, names, headers, rows, json_data,
+                  footer=None, empty="no entries", prefix=None):
+    """Render one listing in both modes (the round-5 `list` rework).
+
+    Standard mode: one cd-able target name per line (no table).
+    `-l`/`--long` mode: the detail table — first column `NAME` is the
+    cd-able target name (never the full path), `prefix` (a KV summary,
+    when the context has one) is shown above it.
+
+    `names` and `rows` carry the same entries in the same order; the row's
+    first cell is the cd name (blue)."""
+    pal = sess.pal
+    if long:
+        text = (prefix + "\n\n") if prefix else ""
+        text += render_table(pal, headers, rows) if rows else pal.dim(empty)
+    else:
+        text = (
+            "\n".join(pal.blue(n) for n in names)
+            if names
+            else pal.dim(empty)
+        )
+    if footer:
+        text += "\n" + pal.dim(footer)
+    emit(sess, text, json_data=json_data)
+
+
 # -- shared helpers ------------------------------------------------------------
 
 
@@ -44,6 +71,11 @@ def _seg(node):
     return composite_segment(
         str(node.get("part_ipn") or ""), str(node.get("revisionTag") or "")
     )
+
+
+def _cat_seg(category):
+    """The cd-able path segment of a part category (sanitized name)."""
+    return sanitize_segment(str(category.get("name") or ""))
 
 
 def _bom_target_path(model, node):
@@ -70,67 +102,67 @@ def _bom_target_path(model, node):
 
 def _revision_subfolders(sess):
     """The subfolders of a revision (bom/ link, docs/, used-in) with their
-    counts, for the compact revision listing."""
-    pal, model = sess.pal, sess.model
+    counts, for the revision listing. Returns [(name, contents), ...]."""
+    model = sess.model
     rev_id = model.current_revision_id(sess.resolved)
-    rows = []
     children = model.bom_children(rev_id)
-    rows.append(
-        [pal.blue("bom/"), "%d parts" % len(children)]
-        if children
-        else [pal.gray("bom/  " + pal.dim("(no BOM children)")), "0 parts"]
-    )
     docs = model.documents(rev_id)
-    rows.append([pal.blue("docs/"), "%d document(s)" % len(docs)])
     used = model.used_in(rev_id)
-    rows.append(
-        [pal.blue("used-in"), "%d parent BOM(s)" % len(used)]
-        if used
-        else [pal.gray("used-in"), "0 parent BOMs"]
-    )
-    return rows
-
-
-def _cat_rows(pal, model, parts):
-    """The /parts listing: every part category (plus _uncategorized when
-    needed) with its part count. Returns (rows, json_data)."""
-    counts = {}
-    for p in parts:
-        cid = p.get("categoryId")
-        counts[cid] = counts.get(cid, 0) + 1
-    cats = sorted(model.categories(), key=lambda c: str(c.get("name") or "").casefold())
-    rows = [
-        [
-            pal.blue("/parts/" + sanitize_segment(str(c.get("name") or ""))),
-            c.get("name") or "",
-            str(counts.get(c.get("id"), 0)),
-        ]
-        for c in cats
+    return [
+        (
+            "bom/",
+            "%d parts" % len(children)
+            if children
+            else "0 parts (no BOM children)",
+        ),
+        ("docs/", "%d document(s)" % len(docs)),
+        (
+            "used-in",
+            "%d parent BOM(s)" % len(used)
+            if used
+            else "0 parent BOMs",
+        ),
     ]
-    json_data = [{"name": c.get("name"), "count": counts.get(c.get("id"), 0)} for c in cats]
-    if counts.get(None, 0):
-        rows.append([pal.blue("/parts/" + UNCAT), UNCAT, str(counts[None])])
-        json_data.append({"name": UNCAT, "count": counts[None]})
-    return rows, json_data
 
 
 # -- per-kind listings ---------------------------------------------------------
 
 
-def _list_parts(sess):
+def _list_parts(sess, long):
     pal, model = sess.pal, sess.model
     parts = model.parts()
-    rows, json_data = _cat_rows(pal, model, parts)
-    emit(
+    counts = {}
+    for p in parts:
+        cid = p.get("categoryId")
+        counts[cid] = counts.get(cid, 0) + 1
+    cats = sorted(model.categories(), key=lambda c: str(c.get("name") or "").casefold())
+    # the cd-able form: the path segment is sanitized (names with spaces
+    # are addressed by their sanitized segment)
+    names = [_cat_seg(c) for c in cats]
+    rows = [
+        [pal.blue(_cat_seg(c)), str(counts.get(c.get("id"), 0))]
+        for c in cats
+    ]
+    json_data = [
+        {"name": c.get("name"), "count": counts.get(c.get("id"), 0)} for c in cats
+    ]
+    if counts.get(None, 0):
+        names.append(UNCAT)
+        rows.append([pal.blue(UNCAT), str(counts[None])])
+        json_data.append({"name": UNCAT, "count": counts[None]})
+    _emit_listing(
         sess,
-        render_table(pal, ["PATH", "CATEGORY", "PARTS"], rows)
-        + "\n"
-        + pal.dim("drill in: cd /parts/<category>"),
-        json_data=json_data,
+        long,
+        names,
+        ["NAME", "PARTS"],
+        rows,
+        json_data,
+        empty="no parts",
+        footer="drill in: cd <category>",
     )
 
 
-def _list_category(sess):
+def _list_category(sess, long):
     pal, model, ctx = sess.pal, sess.model, sess.resolved
     cat = ctx["category"]  # None for _uncategorized
     cat_id = cat.get("id") if cat else None
@@ -142,25 +174,15 @@ def _list_category(sess):
         or p.get("categoryId") == cat_id
     ]
     parts.sort(key=lambda p: str(p.get("ipn") or "").casefold())
-    if not parts:
-        emit(
-            sess,
-            pal.dim("no parts in this category"),
-            json_data=[],
-        )
-        return
-    rows = [
-        [
-            pal.blue("/parts/%s/%s" % (sanitize_segment(str(cat_seg or UNCAT)), p.get("ipn"))),
-            p.get("ipn") or "",
-            p.get("description") or "",
-        ]
-        for p in parts
-    ]
-    emit(
+    names = [str(p.get("ipn") or "") for p in parts]
+    rows = [[pal.blue(str(p.get("ipn") or "")), p.get("description") or ""] for p in parts]
+    _emit_listing(
         sess,
-        render_table(pal, ["PATH", "IPN", "DESCRIPTION"], rows),
-        json_data=[
+        long,
+        names,
+        ["NAME", "DESCRIPTION"],
+        rows,
+        [
             {
                 "ipn": p.get("ipn"),
                 "description": p.get("description"),
@@ -168,10 +190,11 @@ def _list_category(sess):
             }
             for p in parts
         ],
+        empty="no parts in this category",
     )
 
 
-def _list_part(sess):
+def _list_part(sess, long):
     pal, model, ctx = sess.pal, sess.model, sess.resolved
     part = ctx["part"]
     revs = sorted(
@@ -180,45 +203,44 @@ def _list_part(sess):
     )
     cat = ctx["category"]
     cat_name = (cat or {}).get("name") or UNCAT
-    cat_seg = sanitize_segment(str(cat_name))
     kv = [
         ("IPN", part.get("ipn") or ""),
         ("description", part.get("description") or ""),
         ("category", cat_name),
     ]
-    text = kv_table(pal, kv)
-    text += "\n\n" + pal.bold("entries")
-    rows = []
-    if revs:
-        for r in revs:
-            try:
-                ref = sanitize_segment(str(r.get("revisionTag") or ""))
-            except ModelError:
-                ref = str(r.get("id"))
-            rows.append(
-                [
-                    pal.blue("/parts/%s/%s/%s" % (cat_seg, part.get("ipn"), ref)),
-                    ref,
-                    r.get("revisionTag") or "?",
-                    _status_name(model, r.get("statusId")),
-                ]
-            )
-    rows.insert(
-        0, [pal.blue("mparts/"), "mparts", "", "%d row(s)" % len(model.part_manufacturers(part.get("id")))]
-    )
-    text += "\n" + render_table(pal, ["PATH", "TAG/ID", "TAG", "STATUS"], rows)
-    emit(
+    mpn_count = len(model.part_manufacturers(part.get("id")))
+    names = ["mparts/"]
+    rows = [["mparts/", "", "%d row(s)" % mpn_count]]
+    for r in revs:
+        try:
+            ref = sanitize_segment(str(r.get("revisionTag") or ""))
+        except ModelError:
+            ref = str(r.get("id"))
+        names.append(ref)
+        rows.append(
+            [
+                pal.blue(ref),
+                r.get("revisionTag") or "?",
+                _status_name(model, r.get("statusId")),
+            ]
+        )
+    _emit_listing(
         sess,
-        text,
-        json_data={
+        long,
+        names,
+        ["NAME", "TAG", "STATUS"],
+        rows,
+        {
             "part": part,
             "revisions": revs,
-            "mpnCount": len(model.part_manufacturers(part.get("id"))),
+            "mpnCount": mpn_count,
         },
+        empty="no revisions and no MPN rows",
+        prefix=kv_table(pal, kv),
     )
 
 
-def _list_revision(sess):
+def _list_revision(sess, long):
     pal, model, ctx = sess.pal, sess.model, sess.resolved
     rev = model.revision_context(ctx)
     kv = [
@@ -227,17 +249,22 @@ def _list_revision(sess):
         ("status", _status_name(model, rev.get("statusId"))),
         ("compliance", "%s / %s" % (rev.get("rohsStatus") or "unknown", rev.get("reachStatus") or "unknown")),
     ]
-    text = kv_table(pal, kv)
-    text += "\n\n" + pal.bold("entries")
-    text += "\n" + render_table(pal, ["ENTRY", "CONTENTS"], _revision_subfolders(sess))
-    emit(
+    subs = _revision_subfolders(sess)
+    names = [name for name, _count in subs]
+    rows = [[pal.blue(name), count] for name, count in subs]
+    _emit_listing(
         sess,
-        text,
-        json_data={
+        long,
+        names,
+        ["NAME", "CONTENTS"],
+        rows,
+        {
             "revision": rev,
             "mpnCount": len(model.part_manufacturers(rev.get("part_id"))),
             "docCount": len(model.documents(rev.get("id"))),
         },
+        empty="no entries",
+        prefix=kv_table(pal, kv),
     )
 
 
@@ -265,25 +292,31 @@ def _parts_prefix(ctx):
     return "/parts/%s/%s" % (sanitize_segment(str(cat_name)), ctx["part"].get("ipn"))
 
 
-def _list_mparts(sess):
+def _list_mparts(sess, long):
     pal, model, ctx = sess.pal, sess.model, sess.resolved
     rows = model.part_manufacturers(ctx["part"]["id"])
-    if not rows:
-        emit(sess, pal.dim("no MPN rows (manufacturer rows) for this part"), json_data=[])
-        return
+    names = [_mpn_seg(m) for m in rows]
     table = [
         [
-            pal.blue(_parts_prefix(ctx) + "/mparts/" + _mpn_seg(m)),
+            pal.blue(_mpn_seg(m)),
             m.get("manufacturerName") or "?",
             m.get("mpn") or "",
             m.get("url") or pal.dim("-"),
         ]
         for m in rows
     ]
-    emit(sess, render_table(pal, ["PATH", "MANUFACTURER", "MPN", "URL"], table), json_data=rows)
+    _emit_listing(
+        sess,
+        long,
+        names,
+        ["NAME", "MANUFACTURER", "MPN", "URL"],
+        table,
+        rows,
+        empty="no MPN rows (manufacturer rows) for this part",
+    )
 
 
-def _list_mpn(sess):
+def _list_mpn(sess, long):
     pal, ctx = sess.pal, sess.resolved
     mpn = ctx["mpn"]
     sparts = sess.model.mpn_suppliers(mpn.get("id"))
@@ -294,45 +327,49 @@ def _list_mpn(sess):
         ("url", mpn.get("url") or ""),
         ("spn rows", "%d row(s)" % len(sparts)),
     ]
-    text = kv_table(pal, kv)
-    text += "\n\n" + pal.bold("entries")
-    text += "\n" + render_table(
-        pal, ["ENTRY", "CONTENTS"], [[pal.blue("sparts/"), "%d row(s)" % len(sparts)]]
+    _emit_listing(
+        sess,
+        long,
+        ["sparts/"],
+        ["NAME", "CONTENTS"],
+        [[pal.blue("sparts/"), "%d row(s)" % len(sparts)]],
+        {"mpn": mpn, "supplierCount": len(sparts)},
+        empty="no entries",
+        prefix=kv_table(pal, kv),
     )
-    emit(sess, text, json_data={"mpn": mpn, "supplierCount": len(sparts)})
 
 
-def _list_sparts(sess):
+def _list_sparts(sess, long):
     pal, ctx, model = sess.pal, sess.resolved, sess.model
     rows = model.mpn_suppliers(ctx["mpn"]["id"])
-    if not rows:
-        emit(sess, pal.dim("no SPN rows (supplier rows) for this MPN"), json_data=[])
-        return
+    names = [_spn_seg(s) for s in rows]
     table = [
         [
-            pal.blue(_parts_prefix(ctx) + "/mparts/" + _mpn_seg(ctx["mpn"]) + "/sparts/" + _spn_seg(s)),
+            pal.blue(_spn_seg(s)),
             s.get("supplierName") or "?",
             s.get("spn") or "",
             s.get("url") or pal.dim("-"),
         ]
         for s in rows
     ]
-    emit(sess, render_table(pal, ["PATH", "SUPPLIER", "SPN", "URL"], table), json_data=rows)
+    _emit_listing(
+        sess,
+        long,
+        names,
+        ["NAME", "SUPPLIER", "SPN", "URL"],
+        table,
+        rows,
+        empty="no SPN rows (supplier rows) for this MPN",
+    )
 
 
-def _list_bom(sess):
+def _list_bom(sess, long):
     pal, model, ctx = sess.pal, sess.model, sess.resolved
     node = ctx["bom_node"] if ctx["bom_node"] is not None else ctx["bom_root_node"]
     parent_id = node.get("id")
     variant_id = ctx["variant_id"]
     children = model.bom_children(parent_id, variant_id)
-    header = [
-        pal.bold("%s  (%s)" % (node.get("part_ipn") or "?", node.get("revisionTag") or "?")),
-        "",
-        "",
-        "",
-        "",
-    ]
+    names = [_seg(c) for c in children]
     rows = [
         [
             pal.blue(_seg(c)),
@@ -350,73 +387,78 @@ def _list_bom(sess):
         if variant_id is not None
         else "%d children (unfiltered)" % len(children)
     )
-    emit(
+    _emit_listing(
         sess,
-        "\n".join(header)
-        + "\n"
-        + (
-            render_table(
-                pal,
-                ["SEGMENT", "QTY", "DESIGNATORS", "CATEGORY", "VARIANTS"],
-                rows,
-            )
-            if rows
-            else pal.dim("no BOM children")
-        )
-        + "\n"
-        + pal.dim(footer),
-        json_data={
+        long,
+        names,
+        ["NAME", "QTY", "DESIGNATORS", "CATEGORY", "VARIANTS"],
+        rows,
+        {
             "node": node,
             "children": children,
             "variantId": variant_id,
         },
+        footer=footer,
+        empty="no BOM children",
+        prefix=pal.bold(
+            "%s  (%s)" % (node.get("part_ipn") or "?", node.get("revisionTag") or "?")
+        ),
     )
 
 
-def _list_bom_root(sess):
+def _list_bom_root(sess, long):
     pal, model = sess.pal, sess.model
+    nodes = model.bom_discovery()
+    names = [_seg(n) for n in nodes]
     rows = [
         [
-            pal.blue("/bom/" + _seg(n)),
-            n.get("part_ipn") or "",
-            n.get("revisionTag") or "",
+            pal.blue(_seg(n)),
             _cat_name(model, n.get("part_categoryId")),
         ]
-        for n in model.bom_discovery()
+        for n in nodes
     ]
-    emit(
+    _emit_listing(
         sess,
-        render_table(pal, ["PATH", "IPN", "TAG", "CATEGORY"], rows)
-        + "\n"
-        + pal.dim(
-            "%d revision(s) with a BOM (sorted by IPN, then tag)"
-            % len(model.bom_discovery())
-        ),
-        json_data=[
+        long,
+        names,
+        ["NAME", "CATEGORY"],
+        rows,
+        [
             {"path": "/bom/" + _seg(n), "ipn": n.get("part_ipn"), "tag": n.get("revisionTag")}
-            for n in model.bom_discovery()
+            for n in nodes
         ],
+        empty="no revisions with a BOM",
+        footer="%d revision(s) with a BOM (sorted by IPN, then tag)" % len(nodes),
     )
 
 
-def _list_products(sess):
+def _list_products(sess, long):
     pal, model = sess.pal, sess.model
     prods = sorted(model.products(), key=lambda p: str(p.get("name") or "").casefold())
+    names = [sanitize_segment(str(p.get("name") or "")) for p in prods]
     rows = [
-        [pal.blue("/products/" + sanitize_segment(str(p.get("name") or ""))), p.get("name") or "", p.get("description") or "", str(len(model.variants_for_product(p.get("id"))))]
+        [
+            pal.blue(sanitize_segment(str(p.get("name") or ""))),
+            p.get("description") or "",
+            str(len(model.variants_for_product(p.get("id")))),
+        ]
         for p in prods
     ]
-    emit(
+    _emit_listing(
         sess,
-        render_table(pal, ["PATH", "NAME", "DESCRIPTION", "VARIANTS"], rows),
-        json_data=[
+        long,
+        names,
+        ["NAME", "DESCRIPTION", "VARIANTS"],
+        rows,
+        [
             {"name": p.get("name"), "description": p.get("description"), "variantCount": len(model.variants_for_product(p.get("id")))}
             for p in prods
         ],
+        empty="no products",
     )
 
 
-def _list_product(sess):
+def _list_product(sess, long):
     pal, model, ctx = sess.pal, sess.model, sess.resolved
     product = ctx["product"]
     variants = model.variants_for_product(product.get("id"))
@@ -425,21 +467,28 @@ def _list_product(sess):
         ("description", product.get("description") or ""),
         ("variants", "%d variant(s)" % len(variants)),
     ]
+    names = [str(v.get("name") or "") for v in variants]
     rows = [
         [
-            pal.blue("/products/%s/%s" % (sanitize_segment(str(product.get("name") or "")), v.get("name"))),
-            v.get("name") or "",
+            pal.blue(str(v.get("name") or "")),
             _root_label(model, v),
             str((model.bom_count(v.get("id")) or {}).get("count")),
         ]
         for v in variants
     ]
-    text = kv_table(pal, kv) + "\n\n" + pal.bold("variants")
-    text += "\n" + render_table(pal, ["PATH", "VARIANT", "ROOT", "BOM COUNT"], rows)
-    emit(sess, text, json_data=dict(product, variants=variants))
+    _emit_listing(
+        sess,
+        long,
+        names,
+        ["NAME", "ROOT", "BOM COUNT"],
+        rows,
+        dict(product, variants=variants),
+        empty="no variants",
+        prefix=kv_table(pal, kv),
+    )
 
 
-def _list_variant(sess):
+def _list_variant(sess, long):
     pal, model, ctx = sess.pal, sess.model, sess.resolved
     variant = ctx["variant"]
     root = model.revision_by_id(variant.get("revisionId"))
@@ -449,26 +498,28 @@ def _list_variant(sess):
         ("root", _root_label(model, variant)),
         ("bom count", str(count)),
     ]
+    seg = _seg(root)
     rows = [
         [
-            pal.blue(
-                "/products/%s/%s/%s"
-                % (
-                    sanitize_segment(str(ctx["product"].get("name") or "")),
-                    variant.get("name"),
-                    _seg(root),
-                )
-            ),
-            _seg(root),
+            pal.blue(seg),
             root.get("revisionTag") or "",
         ]
     ]
-    text = kv_table(pal, kv) + "\n\n" + pal.bold("entries (the variant's root revision - the tree below it is the filtered BOM)")
-    text += "\n" + render_table(pal, ["PATH", "SEGMENT", "TAG"], rows)
-    emit(sess, text, json_data=dict(variant, root=root, count=count))
+    _emit_listing(
+        sess,
+        long,
+        [seg],
+        ["NAME", "TAG"],
+        rows,
+        dict(variant, root=root, count=count),
+        empty="no root revision",
+        prefix=kv_table(pal, kv)
+        + "\n\n"
+        + pal.dim("entries: the variant's root revision - the tree below it is the filtered BOM"),
+    )
 
 
-def _list_masterdata(sess):
+def _list_masterdata(sess, long):
     pal, model = sess.pal, sess.model
     counts = {
         "part-cats": len(model.categories()),
@@ -476,30 +527,32 @@ def _list_masterdata(sess):
         "doc-cats": len(model.doc_categories()),
         "stats": len(model.statuses()),
     }
+    names = ["%s/" % sub for sub, _desc in MD_SUB_DESC]
     rows = [
-        [pal.blue("/masterdata/" + sub), desc, str(counts[sub])]
+        [pal.blue("%s/" % sub), desc, str(counts[sub])]
         for sub, desc in MD_SUB_DESC
     ]
-    emit(
+    _emit_listing(
         sess,
-        render_table(pal, ["PATH", "CONTENTS", "ROWS"], rows),
-        json_data=[{"name": s, "count": counts[s]} for s, _d in MD_SUB_DESC],
+        long,
+        names,
+        ["NAME", "CONTENTS", "ROWS"],
+        rows,
+        [{"name": s, "count": counts[s]} for s, _d in MD_SUB_DESC],
+        empty="no entries",
     )
 
 
-def _list_masterdata_sub(sess, sub, rows):
+def _list_masterdata_sub(sess, sub, rows, long):
     pal = sess.pal
     if sub == "categories":
         items = sorted(rows, key=lambda c: str(c.get("name") or "").casefold())
-        rows = [
-            [
-                pal.blue("/masterdata/part-cats/" + sanitize_segment(str(c.get("name") or ""))),
-                c.get("name") or "",
-                c.get("iconUrl") or "",
-            ]
+        names = [str(c.get("name") or "") for c in items]
+        table = [
+            [pal.blue(str(c.get("name") or ""))]
             for c in items
         ]
-        headers = ["PATH", "NAME", "ICON"]
+        headers = ["NAME"]
         json_data = [
             {"name": c.get("name"), "iconUrl": c.get("iconUrl")} for c in items
         ]
@@ -509,83 +562,86 @@ def _list_masterdata_sub(sess, sub, rows):
             for t in sess.model.company_types()
         }
         items = sorted(rows, key=lambda c: str(c.get("name") or "").casefold())
-        rows = [
+        names = [str(c.get("name") or "") for c in items]
+        table = [
             [
-                pal.blue("/masterdata/firms/" + sanitize_segment(str(c.get("name") or ""))),
-                c.get("name") or "",
+                pal.blue(str(c.get("name") or "")),
                 types.get(c.get("typeId"), c.get("typeId") or ""),
             ]
             for c in items
         ]
-        headers = ["PATH", "NAME", "TYPE"]
+        headers = ["NAME", "TYPE"]
         json_data = [
             {"name": c.get("name"), "type": types.get(c.get("typeId"))}
             for c in items
         ]
     elif sub == "documentcategories":
         items = sorted(rows, key=lambda c: str(c.get("name") or "").casefold())
-        rows = [
-            [
-                pal.blue("/masterdata/doc-cats/" + sanitize_segment(str(c.get("name") or ""))),
-                c.get("name") or "",
-            ]
+        names = [str(c.get("name") or "") for c in items]
+        table = [
+            [pal.blue(str(c.get("name") or ""))]
             for c in items
         ]
-        headers = ["PATH", "NAME"]
+        headers = ["NAME"]
         json_data = [{"name": c.get("name")} for c in items]
     else:  # status
         items = sorted(rows, key=lambda s: str(s.get("name") or "").casefold())
-        rows = [
+        names = [str(s.get("name") or "") for s in items]
+        table = [
             [
-                pal.blue("/masterdata/stats/" + sanitize_segment(str(s.get("name") or ""))),
-                s.get("name") or "",
+                pal.blue(str(s.get("name") or "")),
                 s.get("description") or "",
             ]
             for s in items
         ]
-        headers = ["PATH", "NAME", "DESCRIPTION"]
+        headers = ["NAME", "DESCRIPTION"]
         json_data = [
             {"name": s.get("name"), "description": s.get("description")}
             for s in items
         ]
-    emit(
+    _emit_listing(
         sess,
-        render_table(pal, headers, rows)
-        if rows
-        else pal.dim("no rows"),
-        json_data=json_data,
+        long,
+        names,
+        headers,
+        table,
+        json_data,
+        empty="no rows",
     )
 
 
-def _list_docs(sess):
+def _list_docs(sess, long):
     pal, model, ctx = sess.pal, sess.model, sess.resolved
     rev_id = ctx["revision"].get("id")
     docs = model.documents(rev_id)
     by_cat = {}
     for d in docs:
         by_cat.setdefault(d.get("categoryId"), []).append(d)
+    ordered = sorted(by_cat, key=lambda c: (c is None, str(c)))
+    names = []
     rows = []
-    for cat_id in sorted(by_cat, key=lambda c: (c is None, str(c))):
+    json_data = []
+    for cat_id in ordered:
         cat = model.find_doc_category(
             UNCAT if cat_id is None else str(cat_id)
         )
         name = cat.get("name") if cat else UNCAT
-        seg = UNCAT if cat is None else sanitize_segment(str(cat.get("name") or ""))
-        rows.append([pal.blue("docs/" + seg), name or UNCAT, str(len(by_cat[cat_id]))])
-    if not rows:
-        emit(sess, pal.dim("no documents for this revision"), json_data=[])
-        return
-    emit(
+        seg = UNCAT if cat is None else sanitize_segment(str(name or ""))
+        names.append(seg)
+        rows.append([pal.blue(seg), str(len(by_cat[cat_id]))])
+        json_data.append({"name": name or UNCAT, "count": len(by_cat[cat_id])})
+    _emit_listing(
         sess,
-        render_table(pal, ["PATH", "CATEGORY", "DOCS"], rows),
-        json_data=[
-            {"name": (model.find_doc_category(UNCAT if cid is None else str(cid)) or {}).get("name") or UNCAT, "count": len(by_cat[cid])}
-            for cid in sorted(by_cat, key=lambda c: (c is None, str(c)))
-        ],
+        long,
+        names,
+        ["NAME", "DOCS"],
+        rows,
+        json_data,
+        empty="no documents for this revision",
     )
 
 
-def _list_docs_cat(sess):
+def _list_docs_cat(sess, long):
     pal, model, ctx = sess.pal, sess.model, sess.resolved
     rev_id = ctx["revision"].get("id")
     cat = ctx["doc_category"]
@@ -596,31 +652,22 @@ def _list_docs_cat(sess):
         if (cat is None and d.get("categoryId") is None)
         or (cat is not None and d.get("categoryId") == cat.get("id"))
     ]
-    if not in_cat:
-        emit(sess, pal.dim("no documents in this category"), json_data=[])
-        return
+    names = [sanitize_segment(str(d.get("fileName") or "")) for d in in_cat]
     rows = [
         [
-            pal.blue(
-                "/parts/%s/%s/%s/docs/%s/%s"
-                % (
-                    sanitize_segment(str((ctx.get("category") or {}).get("name") or UNCAT)),
-                    ctx["part"].get("ipn"),
-                    sanitize_segment(str(ctx["revision"].get("revisionTag") or "")),
-                    UNCAT if cat is None else sanitize_segment(str(cat.get("name") or "")),
-                    sanitize_segment(str(d.get("fileName") or "")),
-                )
-            ),
-            d.get("fileName") or "?",
+            pal.blue(sanitize_segment(str(d.get("fileName") or ""))),
             d.get("mimeType") or "?",
             _size(d.get("size")),
         ]
         for d in in_cat
     ]
-    emit(
+    _emit_listing(
         sess,
-        render_table(pal, ["PATH", "FILE", "MIME", "SIZE"], rows),
-        json_data=[
+        long,
+        names,
+        ["NAME", "MIME", "SIZE"],
+        rows,
+        [
             {
                 "fileName": d.get("fileName"),
                 "mimeType": d.get("mimeType"),
@@ -628,6 +675,7 @@ def _list_docs_cat(sess):
             }
             for d in in_cat
         ],
+        empty="no documents in this category",
     )
 
 
@@ -649,7 +697,7 @@ def _list_document(sess):
     emit(sess, text, json_data=dict(doc, downloadUrl=url))
 
 
-def _list_used_in(sess):
+def _list_used_in(sess, long):
     pal, model, ctx = sess.pal, sess.model, sess.resolved
     rev_id = ctx["revision"].get("id")
     parents = model.used_in(rev_id)
@@ -660,33 +708,36 @@ def _list_used_in(sess):
             json_data=[],
         )
         return
+    # Sonderfall: die Zeilen sind Fremdknoten - der cd-Target ist zwingend
+    # der (kanonische, sanitisierte) Vollpfad, nicht ein lokaler Name.
+    targets = [_bom_target_path(model, p) for p in parents]
+    names = targets
     rows = [
         [
-            pal.blue(_bom_target_path(model, p)),
-            p.get("part_ipn") or "?",
-            p.get("revisionTag") or "?",
+            pal.blue(targets[i]),
             qty_text(pal, p.get("quantity")),
             p.get("designators") or "",
             ", ".join(model.variant_labels(p.get("variantIDs"))) or pal.dim("-"),
         ]
-        for p in parents
+        for i, p in enumerate(parents)
     ]
-    emit(
+    _emit_listing(
         sess,
-        render_table(pal, ["TARGET", "PARENT IPN", "PARENT TAG", "QTY", "DESIGNATORS", "VARIANTS"], rows)
-        + "\n"
-        + pal.dim(
-            "the target paths are cd-able (canonical, sanitized); "
-            "'- ' in VARIANTS = all variants"
-        ),
-        json_data=[
+        long,
+        names,
+        ["TARGET", "QTY", "DESIGNATORS", "VARIANTS"],
+        rows,
+        [
             {
-                "target": _bom_target_path(model, p),
+                "target": targets[i],
                 "parent": p.get("part_ipn"),
                 "tag": p.get("revisionTag"),
             }
-            for p in parents
+            for i, p in enumerate(parents)
         ],
+        empty="not used in any BOM",
+        footer="the target paths are cd-able (canonical, sanitized); "
+        "'- ' in VARIANTS = all variants",
     )
 
 
@@ -826,6 +877,7 @@ def _list_assignable(sess):
 
 def cmd_list(sess, args, flags):
     pal, model, loc = sess.pal, sess.model, sess.location
+    long = bool(flags.get("long"))
     if args:
         if args == ["**"]:
             _list_recursive(sess)
@@ -839,51 +891,56 @@ def cmd_list(sess, args, flags):
 
     kind = loc.kind
     if kind == "root":
-        rows = [[pal.blue(name), desc] for name, desc in ROOT_ENTRIES]
-        emit(
+        names = ["%s/" % name for name, _desc in ROOT_ENTRIES]
+        rows = [[pal.blue("%s/" % name), desc] for name, desc in ROOT_ENTRIES]
+        _emit_listing(
             sess,
-            render_table(pal, ["FOLDER", "CONTENTS"], rows),
-            json_data=[{"name": n, "description": d} for n, d in ROOT_ENTRIES],
+            long,
+            names,
+            ["NAME", "CONTENTS"],
+            rows,
+            [{"name": n, "description": d} for n, d in ROOT_ENTRIES],
+            empty="no entries",
         )
         return
     if kind == "parts":
-        _list_parts(sess)
+        _list_parts(sess, long)
         return
     if kind == "category":
-        _list_category(sess)
+        _list_category(sess, long)
         return
     if kind == "part":
-        _list_part(sess)
+        _list_part(sess, long)
         return
     if kind == "revision":
-        _list_revision(sess)
+        _list_revision(sess, long)
         return
     if kind == "mparts":
-        _list_mparts(sess)
+        _list_mparts(sess, long)
         return
     if kind == "mpn":
-        _list_mpn(sess)
+        _list_mpn(sess, long)
         return
     if kind == "sparts":
-        _list_sparts(sess)
+        _list_sparts(sess, long)
         return
     if kind == "bom-root":
-        _list_bom_root(sess)
+        _list_bom_root(sess, long)
         return
     if kind == "bom":
-        _list_bom(sess)
+        _list_bom(sess, long)
         return
     if kind == "products":
-        _list_products(sess)
+        _list_products(sess, long)
         return
     if kind == "product":
-        _list_product(sess)
+        _list_product(sess, long)
         return
     if kind == "variant":
-        _list_variant(sess)
+        _list_variant(sess, long)
         return
     if kind == "masterdata":
-        _list_masterdata(sess)
+        _list_masterdata(sess, long)
         return
     if kind == "masterdata-sub":
         sub = sess.resolved["masterdata_sub"]
@@ -893,19 +950,19 @@ def cmd_list(sess, args, flags):
             "documentcategories": model.doc_categories(),
             "status": model.statuses(),
         }[sub]
-        _list_masterdata_sub(sess, sub, rows)
+        _list_masterdata_sub(sess, sub, rows, long)
         return
     if kind == "docs":
-        _list_docs(sess)
+        _list_docs(sess, long)
         return
     if kind == "docs-cat":
-        _list_docs_cat(sess)
+        _list_docs_cat(sess, long)
         return
     if kind == "document":
         _list_document(sess)
         return
     if kind == "used-in":
-        _list_used_in(sess)
+        _list_used_in(sess, long)
         return
     raise UsageError("list is not supported here")
 
@@ -916,14 +973,19 @@ COMMANDS = [
         handler=cmd_list,
         description="list the contents of the current location",
         aliases=("ls", "dir"),
-        usage="list | list ** | list assignable",
+        usage="list | list -l | list ** | list assignable",
+        flags=(("long", False, False, "l"),),
         path_first=True,
-        example="list  ...  list /bom  ...  list **  ...  list assignable",
+        example="list  ...  list -l  ...  list /bom  ...  list **  ...  list assignable",
         detail=(
-            "The contents of the current location: the workspaces at the "
-            "root, categories/parts/revisions in the parts tree (a revision "
-            "shows its subfolders bom/, docs/, used-in plus a compact "
-            "summary), MPN/SPN rows, the BOM children of a node (or the "
+            "The contents of the current location. Standard mode: the plain "
+            "list of cd-able targets at the location (one name per line - "
+            "details via 'get'). '-l'/'--long' adds the detail table (first "
+            "column NAME is the cd-able target name, never the full path) "
+            "plus the summary of the current object. Contexts: the "
+            "workspaces at the root, categories/parts/revisions in the "
+            "parts tree (a revision shows its subfolders bom/, docs/, "
+            "used-in), MPN/SPN rows, the BOM children of a node (or the "
             "discovery listing at /bom), products/variants (a variant lists "
             "exactly one entry: its root revision), master data, and "
             "documents. 'list **' lists everything below the location in one "
@@ -932,7 +994,9 @@ COMMANDS = [
             "of the current revision/BOM node (cycle guard: ancestors + self "
             "excluded; already-assigned rows are marked with quantity, "
             "designators and the VARIANTS column (<product>/<variant> "
-            "labels) - empty = all variants)."
+            "labels) - empty = all variants). Special case 'used-in': the "
+            "targets are foreign BOM nodes, so its listing shows canonical "
+            "full paths (the cd-able targets) in both modes."
         ),
         context="any",
     ),

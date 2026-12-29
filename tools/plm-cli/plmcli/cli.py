@@ -196,6 +196,15 @@ def _extract_path(cmd, rest):
                 continue
             i += 1
             continue
+        if (
+            tok.startswith("-")
+            and not tok.startswith("--")
+            and len(tok) == 2
+        ):
+            # short flag (e.g. -l): never a path (sanitized segments never
+            # start with '-'); parse_flags validates/raises on it
+            i += 1
+            continue
         return tok, rest[:i] + rest[i + 1:]
     return None, rest
 

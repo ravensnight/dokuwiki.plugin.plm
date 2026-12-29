@@ -121,7 +121,7 @@ path.
 
 | Command | What it does |
 |---|---|
-| `list` (`ls`, `dir`) | list the current location (table); `list **` recurses, `list assignable` shows the BOM-assignable revisions |
+| `list` (`ls`, `dir`) | list the cd-able targets at the current location (one name per line); `list -l`/`--long` adds the detail table (first column = the cd-able name, no full paths); `list **` recurses, `list assignable` shows the BOM-assignable revisions |
 | `cd <path>` / `cd -` / `cd bom` / `cd part` | change location (`-` and bare `back` return) |
 | `back` | return to the previously visited location |
 | `pwd` | print the full canonical path |

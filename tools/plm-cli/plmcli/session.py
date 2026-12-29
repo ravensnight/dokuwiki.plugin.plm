@@ -67,6 +67,7 @@ def parse_flags(cmd, tokens):
     """Split tokens into (positional_args, flags_dict) per the command's
     flag schema. Raises UsageError on unknown flags or missing values."""
     specs = {f[0]: f for f in cmd.flags}
+    shorts = {f[3]: f for f in cmd.flags if len(f) > 3}
     args = []
     flags = {f[0]: f[2] for f in cmd.flags}
     end_flag = False
@@ -75,6 +76,26 @@ def parse_flags(cmd, tokens):
         tok = tokens[i]
         if not end_flag and tok == "--":
             end_flag = True
+        elif (
+            not end_flag
+            and tok.startswith("-")
+            and not tok.startswith("--")
+            and len(tok) == 2
+        ):
+            # short alias: -l (single letter, no dashes-prefix collision)
+            spec = shorts.get(tok[1])
+            if spec is None:
+                raise UsageError(
+                    "unknown flag %s for '%s'" % (tok, cmd.name),
+                    "try 'help %s'" % cmd.name,
+                )
+            if spec[1]:
+                i += 1
+                if i >= len(tokens):
+                    raise UsageError("flag --%s needs a value" % spec[0])
+                flags[spec[0]] = tokens[i]
+            else:
+                flags[spec[0]] = True
         elif not end_flag and tok.startswith("--") and len(tok) > 2:
             name = tok[2:]
             has_eq = "=" in name

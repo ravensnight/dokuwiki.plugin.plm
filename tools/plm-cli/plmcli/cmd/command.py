@@ -23,8 +23,10 @@ class Command:
     detail: str = ""
     example: str = ""
     context: str = "any"  # any | revision | bom
-    # ((name, has_value, default), ...) - the flag name carries NO leading
-    # dashes ("qty" for --qty; parse_flags strips "--" before the lookup)
+    # ((name, has_value, default) | (name, has_value, default, short), ...) -
+    # the flag name carries NO leading dashes ("qty" for --qty; parse_flags
+    # strips "--" before the lookup). The optional 4th element "short" is the
+    # single-letter alias WITHOUT the dash ("l" for -l).
     flags: tuple = ()
     path_first: bool = False  # single-shot: first positional arg is the path
     write: bool = False  # state-changing -> confirm in the REPL
