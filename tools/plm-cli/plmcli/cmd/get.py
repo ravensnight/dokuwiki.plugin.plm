@@ -95,6 +95,7 @@ def _current_json(sess):
         return {
             "categories": model.categories(),
             "companies": model.companies(),
+            "companytypes": model.company_types(),
             "documentcategories": model.doc_categories(),
             "status": model.statuses(),
         }[resolved["masterdata_sub"]]

@@ -32,6 +32,7 @@ from ..location import (
 MD_SUB_DESC = [
     ("pcats", "part categories"),
     ("firms", "companies (manufacturers + suppliers)"),
+    ("ctypes", "company types"),
     ("dcats", "document categories"),
     ("stats", "revision statuses"),
 ]
@@ -555,6 +556,7 @@ def _list_masterdata(sess, long):
     counts = {
         "pcats": len(model.categories()),
         "firms": len(model.companies()),
+        "ctypes": len(model.company_types()),
         "dcats": len(model.doc_categories()),
         "stats": len(model.statuses()),
     }
@@ -615,7 +617,7 @@ def _list_masterdata_sub(sess, sub, rows, long):
         ]
         headers = ["NAME"]
         json_data = [{"name": c.get("name")} for c in items]
-    else:  # status
+    else:  # status, companytypes (same NAME/DESCRIPTION shape)
         items = sorted(rows, key=lambda s: str(s.get("name") or "").casefold())
         names = [str(s.get("name") or "") for s in items]
         table = [
@@ -981,6 +983,7 @@ def cmd_list(sess, args, flags):
         rows = {
             "categories": model.categories(),
             "companies": model.companies(),
+            "companytypes": model.company_types(),
             "documentcategories": model.doc_categories(),
             "status": model.statuses(),
         }[sub]
