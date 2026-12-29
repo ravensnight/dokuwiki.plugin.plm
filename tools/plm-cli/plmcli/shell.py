@@ -2,10 +2,11 @@
 
 Prompt: `plm:<path>$` with the path abbreviated to its last 3 segments
 (prefixed by `…`) when it has more than 3 segments; `pwd` always shows the
-full path. Tab-completion is driven by the command registry (first word) and
-the entries of the current location (later words). `cd -` / `back` use a
-location stack. State-changing commands are confirmed by the handlers
-(`Proceed? [y/N]`).
+full path. Tab-completion is driven by the command registry (first word)
+and the entries of the current location (later words); a later word
+starting with `/` is completed as an absolute path against the prefix's
+own location. `cd -` / `back` use a location stack. State-changing
+commands are confirmed by the handlers (`Proceed? [y/N]`).
 """
 
 import os
@@ -25,6 +26,7 @@ from .location import (
     Location,
     ModelError,
     composite_segment,
+    join_path,
     sanitize_segment,
 )
 from .model import Model
@@ -112,11 +114,18 @@ class Shell:
         loc = self.sess.location
         if self._entry_cache is not None and self._entry_cache[0] == loc.path:
             return self._entry_cache[1]
+        tokens = self._entry_tokens_for(loc, self.sess.resolved)
+        self._entry_cache = (loc.path, tokens)
+        return tokens
+
+    def _entry_tokens_for(self, loc, resolved):
+        """Candidate path tokens for an arbitrary location (no caching -
+        used for absolute-path completion, where the prefix location is
+        usually not the current one)."""
         model = self.model
         tokens = []
         try:
             kind = loc.kind
-            resolved = self.sess.resolved
             if kind == "root":
                 tokens = [name for name, _desc in ROOT_ENTRIES]
             elif kind == "parts":
@@ -245,8 +254,22 @@ class Shell:
         except Exception:
             # completion must never crash the shell; an empty list is fine
             tokens = []
-        self._entry_cache = (loc.path, tokens)
         return tokens
+
+    def _absolute_candidates(self, text):
+        """Candidates for an absolute-path word: complete the last segment
+        against the entries of its parent directory, returned as full paths
+        (readline replaces the whole word, the leading '/' must survive)."""
+        idx = text.rfind("/")
+        dir_part, base = text[:idx], text[idx + 1:]
+        try:
+            loc = Location.parse(join_path("/", dir_part))
+            resolved = self.model.resolve(loc)
+        except Exception:
+            # unknown/dead prefix: completion offers nothing, never crashes
+            return []
+        prefix = dir_part + "/" if dir_part else "/"
+        return [prefix + tok for tok in self._entry_tokens_for(loc, resolved)]
 
     def _complete(self, text, state):
         line = readline.get_line_buffer()
@@ -254,8 +277,14 @@ class Shell:
         # it means a command word is already there (later word)
         before = line[: len(line) - len(text)]
         if before.strip():
-            # later word: path-segment completion against the current location
-            candidates = list(self._entry_tokens())
+            if text.startswith("/"):
+                # later word, absolute path: complete against the prefix's
+                # location (any depth, independent of the current one)
+                candidates = self._absolute_candidates(text)
+            else:
+                # later word: path-segment completion against the current
+                # location
+                candidates = list(self._entry_tokens())
         else:
             # first word: command names + aliases (prefix match)
             candidates = []
