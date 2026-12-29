@@ -39,7 +39,7 @@ together.
 | `plmcli/cli.py` | arg parsing, REPL bootstrap, single-shot dispatch, `path_first` path extraction |
 | `plmcli/shell.py` | interactive REPL: prompt, readline tab-completion, command loop, confirm wiring |
 | `plmcli/session.py` | `Session` dataclass, `parse_flags`, `emit`, shared render/confirm helpers, `COMPLIANCE_STATUSES`, REGISTRY assembly, `find_command`/`match_command`/`check_context`/`dispatch` |
-| `plmcli/api.py` | `PlmClient` (HTTP, `get`/`put_json`/`post_multipart`/`fetch_file`, response cache + `clear_caches`) and `ApiError` |
+| `plmcli/api.py` | `PlmClient` (HTTP, `get`/`put_json`/`post_json`/`post_multipart`/`delete`/`fetch_file`, response cache + `clear_caches`) and `ApiError` |
 | `plmcli/config.py` | config resolution (flags > env `PLM_CLI_*` > config file), `Config`, `ConfigError` |
 | `plmcli/location.py` | `Location` (path → `kind` + segments), `sanitize_segment`, `composite_segment`, `join_path`, `ModelError`/`NotFound` |
 | `plmcli/model.py` | `Model`: cached API access + all lookups (`find_*`, `resolve`, `revision_context`, …) |
@@ -145,6 +145,38 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   the default category via `resolveCategoryId`). The client therefore
   rejects empty `category=` values (exit 1) and always sends the explicitly
   resolved id — there is no "clear category" operation.
+- **Create/delete (round 4, plan
+  `~/AI/plans/02-working/2026-12-28-plm-cli-create-commands.md`, verified
+  2026-12-29 live):** one shared 11-kind table per command (`cmd/create.py`
+  `_KINDS`, `cmd/delete.py` mirrors it; both are `path_first=True`,
+  `write=True`, `context="any"` — the current location provides context
+  like `partId`, `productId`, `mpnId`). Contract defaults: enums create
+  with `active=1` unless overridden; `create revision` requires `tag=`
+  and defaults `status=` to `In Progress` (id 1); `create part` requires
+  `category=` (auto from a `/parts/<cat>` context, never guessed) and
+  reports the server-created `Rev. A` auto-revision in the success message
+  (the location stays on the part, no rewrite to the auto-revision).
+  `DELETE content/<view>/<id>` answers `null` (`PlmClient.delete`).
+- **Delete semantics (verified 2026-12-29):** server-side cascades exist
+  only for part→revisions and mpn→spn rows (SQLite FK enforcement is OFF —
+  `PRAGMA foreign_keys=0` — so orphan rows, e.g. MPN rows left behind by a
+  part delete, are documented server behavior in the delete help, not
+  fixed by the CLI). After a successful delete: cache invalidation +
+  location rewrite — when the current location's object is gone, fall back
+  to the parent location (announced like every rewrite).
+- **`--yes` (delete, single-shot):** `delete` **requires** `--yes` in
+  single-shot; the check runs before any network round (exit 1 with a hint
+  otherwise). In the REPL the confirm question carries the cascade note;
+  `--yes` skips the prompt there too.
+- **Master-data enum set (round 4 Step 4):** `set <kind> <name>
+  desc <text> | active=0|1 | sortorder=<n>` at a `masterdata-sub` folder;
+  the folder only anchors the location, the kind token
+  (`category`/`status`/`company-type`/`doc-category`) picks the enum
+  table. The enum PUTs are partial, but the live `name` rides along
+  unchanged because `PlmMgrCategories::update` reads `$inputData['name']`
+  unguarded (the other services are isset()-guarded). `name=`/
+  `composite=`/`rohsRequired=`/`reachRequired=` are deliberately not
+  settable yet.
 
 ## 7. Location model
 

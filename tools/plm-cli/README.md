@@ -12,10 +12,9 @@ restricted write operations.
   - `plm <command> [path] [flags]` — single-shot (same command logic, no
     state) for testing and scripting
 - Read-only navigation plus a small set of confirmed write operations:
-  attribute edits (`set`), document uploads (`upload`), BOM structure edits
+  creating objects (`create`), deleting objects (`delete`), attribute edits
+  (`set`), document uploads (`upload`), BOM structure edits
   (`assign`/`remove`), and `install`/`uninstall` of the tool itself.
-  Everything else (creating parts, MPN/SPN rows, …) is intentionally not part
-  of the write surface yet.
 
 ## Running it
 
@@ -129,7 +128,9 @@ path.
 | `get [field ...]` | the current location's object (human-readable per field, full JSON with `--json`) |
 | `tree [--depth N]` | recursive BOM tree (BOM context) |
 | `search <text>` | substring search over part IPNs/descriptions + product names |
-| `set <subcommand> [KEY=VALUE ...]` | change one attribute of the current part/revision/document (write) |
+| `create [path] <kind> …` | create an object (part, revision, product, variant, company, mpn, spn, category, status, company-type, doc-category) (write) |
+| `delete [path] <kind> [<segment>] [--yes]` | delete an object of the same kinds as `create` (write) |
+| `set <subcommand> [KEY=VALUE ...]` | change one attribute of the current part/revision/document/master-data entry (write) |
 | `upload [category=<name\|id>] <src>...` | import local files or http(s) URLs as documents of the current revision (write) |
 | `assign <node> [--qty N] [--des D1,D2,...] [--variants NAME,...]` | upsert a BOM child of the current revision (write) |
 | `remove <node>` | remove a BOM child from the current revision (write) |
@@ -142,6 +143,39 @@ path.
 
 ### Write commands
 
+`create [path] <kind> …` creates an object; the kind picks the shape, the
+current location provides the context (e.g. `create revision` needs to
+stand on a part). Bare `create` lists the kinds available at the current
+location.
+
+| Kind | Context | Syntax (from `plm help create`) |
+|---|---|---|
+| `category` | `/masterdata/part-cats` | `create category <name> [desc=…] [active=0\|1] [composite=0\|1]` |
+| `status` | `/masterdata/stats` | `create status <name> [desc=…] [active=0\|1]` |
+| `company-type` | `/masterdata/firms` | `create company-type <name> [desc=…] [active=0\|1]` |
+| `doc-category` | `/masterdata/doc-cats` | `create doc-category <name> [desc=…] [active=0\|1]` |
+| `company` | anywhere | `create company <name> type=<name\|id> [desc=…]` (type required) |
+| `part` | `/parts/<cat>` or anywhere with `category=` | `create part <ipn> [desc=…] [category=<name\|id>]` |
+| `revision` | inside a part | `create revision tag=<tag> [status=<name\|id>]` (tag required; status default `In Progress`) |
+| `mpn` | inside a part | `create mpn <company-name> <mpn> [desc=…] [url=…]` |
+| `spn` | inside an MPN row | `create spn <supplier-name> <spn> [desc=…] [url=…]` |
+| `product` | anywhere | `create product <name> [desc=…]` |
+| `variant` | inside a product | `create variant <name> [desc=…] [root=<segment\|<ipn>/<tag>>]` |
+
+Created enums are active by default (`active=1`). A created part gets its
+server-created initial revision `Rev. A` reported in the success message
+(the location stays on the part). After a successful create the location is
+rewritten to the new object's path where it has one (`location now: …`).
+
+`delete [path] <kind> [<segment>]` deletes an object — the same kind table
+and context rules as `create`; the segment defaults to the current
+location's object (e.g. `cd` into the part and run plain `delete part`).
+Deleting a **part** also deletes all its revisions; deleting an **MPN**
+also deletes its supplier (SP) rows. In the interactive shell a
+confirmation is asked (`Proceed? [y/N]`, cascade note included);
+single-shot requires `--yes` (checked before any request — a `delete`
+without `--yes` exits 1 with a hint).
+
 `set` adapts its subcommands to what you are standing on:
 
 | Context | Subcommands |
@@ -149,6 +183,13 @@ path.
 | part (`/parts/<cat>/<ipn>`) | `set desc <text>` · `set ipn=<new>` · `set category=<name\|id>` |
 | revision (`…/<tag>`) | `set rohs status=<s> [comment=<c>]` · `set reach status=<s> [comment=<c>]` · `set tag=<tag>` · `set status=<name\|id>` |
 | document (`…/docs/<cat>/<doc>`) | `set category=<name\|id>` · `set fileName=<name>` |
+| masterdata (`/masterdata/<sub>`) | `set <kind> <name> desc <text>` · `active=0\|1` · `sortorder=<n>` (kind: `category`, `status`, `company-type`, `doc-category`) |
+
+The masterdata form names the kind and the entry explicitly (`set category
+ELP active=0` — the folder only anchors the location); `name=`,
+`composite=`, `rohsRequired=` and `reachRequired=` are not settable yet.
+This is the reactivation path for inactive enum entries (e.g. a
+category set to `active=0` in the web UI and back to `1` here).
 
 Compliance status values: `unknown`, `auto_conform`, `reviewed_conform`,
 `non_conform`. The last two require a comment — the server rejects them
@@ -169,9 +210,10 @@ variant assignments (omit both to keep the current ones).
 `set tag=`, `set ipn=` and `set category=` (on a part) move you to the new
 path (`location now: …`); the caches are cleared after every write.
 
-In the interactive shell, write commands (`set`, `upload`, `assign`,
-`remove`) are confirmed before the request is sent (`Proceed? [y/N]`);
-single-shot mode runs them directly.
+In the interactive shell, write commands (`create`, `delete`, `set`,
+`upload`, `assign`, `remove`) are confirmed before the request is sent
+(`Proceed? [y/N]`); single-shot mode runs them directly, except `delete`,
+which requires `--yes` in single-shot (see above).
 
 Run `plm help <command>` for usage, flags, details and an example of one
 command — it is generated from the command registry, so it never drifts from
