@@ -251,10 +251,28 @@ def _run(sess, tokens):
 # -- main ---------------------------------------------------------------------
 
 
+def _route_command_help(argv):
+    """`<command> --help|-h` routes to that command's own detail help.
+
+    Without this, argparse swallows --help anywhere in the line and shows
+    the global help (verified: `plm create --help` printed the global
+    help). Only applies when the first token is not a global flag;
+    multi-word command names are matched via match_command. The line is
+    rewritten to `help <command>` — the normal help path, config handling
+    included."""
+    if not argv or argv[0].startswith("-"):
+        return argv
+    cmd, rest = match_command(argv)
+    if cmd is not None and rest and any(t in ("-h", "--help") for t in rest):
+        return ["help", cmd.name]
+    return argv
+
+
 def main(argv=None):
     """CLI entry point; returns the process exit code."""
     if argv is None:
         argv = sys.argv[1:]
+    argv = _route_command_help(argv)
     args, unknown = _build_parser().parse_known_args(argv)
     pal = Palette(enabled=sys.stdout.isatty() and not args.no_color)
 
