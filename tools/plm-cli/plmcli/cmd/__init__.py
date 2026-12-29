@@ -22,6 +22,7 @@ from .get import COMMANDS as _GET
 from .tree import COMMANDS as _TREE
 from .set import COMMANDS as _SET
 from .create import COMMANDS as _CREATE
+from .delete import COMMANDS as _DELETE
 from .upload import COMMANDS as _UPLOAD
 from .assign import COMMANDS as _ASSIGN
 from .search import COMMANDS as _SEARCH
@@ -40,6 +41,7 @@ COMMANDS = (
     + _TREE
     + _SET
     + _CREATE
+    + _DELETE
     + _UPLOAD
     + _ASSIGN
     + _SEARCH

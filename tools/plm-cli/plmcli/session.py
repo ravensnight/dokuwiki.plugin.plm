@@ -223,6 +223,21 @@ def _post_json_with_confirm(sess, path, payload):
         raise_from_api(exc)
 
 
+def _delete_with_confirm(sess, path, prompt=None):
+    """DELETE content/<view>/<id> with the confirm gate (REPL). The caller
+    builds the question (what is deleted, cascade note); prompt=None skips
+    the gate (single-shot with --yes, or --yes given in the REPL)."""
+    if sess.confirm is not None and prompt is not None:
+        print(prompt)
+        answer = input("Proceed? [y/N] ").strip().lower()
+        if answer not in ("y", "yes"):
+            raise UsageError("aborted")
+    try:
+        return sess.model.client.delete(path)
+    except ApiError as exc:
+        raise_from_api(exc)
+
+
 def _post_with_confirm(sess, path, file_path, fields, display_name):
     if sess.confirm is not None:
         try:

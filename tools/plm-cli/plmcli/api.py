@@ -126,6 +126,16 @@ class PlmClient:
         except (ValueError, UnicodeDecodeError):
             return body.decode("utf-8", "replace")
 
+    def delete(self, path):
+        """DELETE content/<view>/<id> (no body; the server answers null)."""
+        _status, body = self._request("DELETE", path)
+        if not body:
+            return None
+        try:
+            return json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return body.decode("utf-8", "replace")
+
     def post_multipart(self, path, file_path, fields=None, filename=None):
         """POST a file upload: field `file` + optional extra text fields.
 
