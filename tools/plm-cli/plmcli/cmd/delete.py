@@ -107,7 +107,7 @@ KINDS = (
     Kind(
         name="category",
         syntax="delete category <name>",
-        where="anywhere (e.g. /masterdata/part-cats)",
+        where="anywhere (e.g. /masterdata/pcats)",
         note="the server does NOT re-categorise the parts in the category",
     ),
     Kind(
@@ -125,7 +125,7 @@ KINDS = (
     Kind(
         name="doc-category",
         syntax="delete doc-category <name>",
-        where="anywhere (e.g. /masterdata/doc-cats)",
+        where="anywhere (e.g. /masterdata/dcats)",
         note="deletes the enum row",
     ),
 )

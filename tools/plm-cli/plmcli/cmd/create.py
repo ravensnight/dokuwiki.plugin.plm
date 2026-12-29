@@ -93,7 +93,7 @@ KINDS = (
     Kind(
         name="category",
         syntax="create category <name> [desc=…] [active=0|1] [composite=0|1]",
-        where="anywhere (e.g. /masterdata/part-cats)",
+        where="anywhere (e.g. /masterdata/pcats)",
         defaults="description=''; active=1; composite=0; sortorder=0",
     ),
     Kind(
@@ -111,7 +111,7 @@ KINDS = (
     Kind(
         name="doc-category",
         syntax="create doc-category <name> [desc=…] [active=0|1]",
-        where="anywhere (e.g. /masterdata/doc-cats)",
+        where="anywhere (e.g. /masterdata/dcats)",
         defaults="description=''; active=1; sortorder=0",
     ),
 )

@@ -23,7 +23,7 @@ Path grammar (canonical):
     /products/<name>/<variant>                   variant (its root-revision entry)
     /products/<name>/<variant>/<seg>[/<seg>...]  filtered variant BOMs
     /masterdata                                  master data area
-    /masterdata/<sub>                            part-cats, firms, doc-cats, stats
+    /masterdata/<sub>                            pcats, firms, dcats, stats
 
 In the **parts workspace** a revision is addressed by its **tag** (the
 numeric revision ID is the fallback), resolved within the part's revisions.
@@ -50,14 +50,14 @@ ROOT_ENTRIES = [
     ("parts", "parts workspace: /parts/<category>/<ipn>/revs/<tag>"),
     ("bom", "BOM workspace: discovery + standalone part BOMs (unfiltered)"),
     ("products", "products workspace: /products/<name>/<variant>"),
-    ("masterdata", "master data: part-cats, firms, doc-cats, stats"),
+    ("masterdata", "master data: pcats, firms, dcats, stats"),
 ]
 
 # /masterdata subfolders: CLI short name -> (API sub-service, content path)
 MASTERDATA_SUBS = {
-    "part-cats": ("categories", "content/categories"),
+    "pcats": ("categories", "content/categories"),
     "firms": ("companies", "content/companies"),
-    "doc-cats": ("documentcategories", "content/documentcategories"),
+    "dcats": ("documentcategories", "content/documentcategories"),
     "stats": ("status", "content/status"),
 }
 

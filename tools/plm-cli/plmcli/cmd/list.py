@@ -30,9 +30,9 @@ from ..location import (
 )
 
 MD_SUB_DESC = [
-    ("part-cats", "part categories"),
+    ("pcats", "part categories"),
     ("firms", "companies (manufacturers + suppliers)"),
-    ("doc-cats", "document categories"),
+    ("dcats", "document categories"),
     ("stats", "revision statuses"),
 ]
 
@@ -553,9 +553,9 @@ def _list_variant(sess, long):
 def _list_masterdata(sess, long):
     pal, model = sess.pal, sess.model
     counts = {
-        "part-cats": len(model.categories()),
+        "pcats": len(model.categories()),
         "firms": len(model.companies()),
-        "doc-cats": len(model.doc_categories()),
+        "dcats": len(model.doc_categories()),
         "stats": len(model.statuses()),
     }
     names = ["%s/" % sub for sub, _desc in MD_SUB_DESC]

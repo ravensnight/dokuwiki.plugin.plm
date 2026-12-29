@@ -102,7 +102,7 @@ interactive shell.
 /products                               # all products
 /products/<name>/<variant>              # a variant (root-revision entry)
 /products/<name>/<variant>/<seg>...     # the variant-filtered BOM tree
-/masterdata/<sub>                       # part-cats, firms, doc-cats, stats
+/masterdata/<sub>                       # pcats, firms, dcats, stats
 ```
 
 `<seg>` is the one composite BOM-node segment `<IPN> - <tag>`, sanitized
@@ -150,10 +150,10 @@ location.
 
 | Kind | Context | Syntax (from `plm help create`) |
 |---|---|---|
-| `category` | `/masterdata/part-cats` | `create category <name> [desc=…] [active=0\|1] [composite=0\|1]` |
+| `category` | `/masterdata/pcats` | `create category <name> [desc=…] [active=0\|1] [composite=0\|1]` |
 | `status` | `/masterdata/stats` | `create status <name> [desc=…] [active=0\|1]` |
 | `company-type` | `/masterdata/firms` | `create company-type <name> [desc=…] [active=0\|1]` |
-| `doc-category` | `/masterdata/doc-cats` | `create doc-category <name> [desc=…] [active=0\|1]` |
+| `doc-category` | `/masterdata/dcats` | `create doc-category <name> [desc=…] [active=0\|1]` |
 | `company` | anywhere | `create company <name> type=<name\|id> [desc=…]` (type required) |
 | `part` | `/parts/<cat>` or anywhere with `category=` | `create part <ipn> [desc=…] [category=<name\|id>]` |
 | `revision` | inside a part | `create revision tag=<tag> [status=<name\|id>]` (tag required; status default `In Progress`) |
