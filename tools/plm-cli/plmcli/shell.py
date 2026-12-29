@@ -350,10 +350,14 @@ class Shell:
                     print(pal.dim("  hint: %s" % exc.hint))
             finally:
                 self._entry_cache = None  # location may have changed
+        # write_history_file rewrites the whole in-memory history (loaded
+        # at startup + this session's entries), so repeated sessions never
+        # duplicate entries. The previous manual append loop called the
+        # nonexistent readline.get_history() - the AttributeError was
+        # swallowed and the history file stayed empty (no cross-session
+        # cursor-up recall).
         try:
-            with open(HISTORY_PATH, "a", encoding="utf-8") as fh:
-                for entry in readline.get_history():
-                    fh.write(entry + "\n")
+            readline.write_history_file(HISTORY_PATH)
         except Exception:
             pass
         return self._last_code
