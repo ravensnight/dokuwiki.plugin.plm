@@ -138,7 +138,7 @@ path.
 | `config` | show the effective configuration (password masked) |
 | `install [--target DIR]` | install the `plm` entry script (local only, no auth) |
 | `uninstall [--target DIR]` | remove the installed `plm` entry script (local only, no auth) |
-| `help [command]` / `?` | help for all commands, or details for one |
+| `help [command]` / `?` | help for all commands, or details for one (`<command> --help`/`-h` is the same, in the REPL and single-shot) |
 | `exit` / `quit` | leave the interactive shell (REPL only) |
 
 ### Write commands

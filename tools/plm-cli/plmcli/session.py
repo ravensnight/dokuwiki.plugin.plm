@@ -367,6 +367,15 @@ def dispatch(sess, tokens):
             "unknown command '%s'" % tokens[0],
             "commands: %s" % ", ".join(sorted(c.name for c in REGISTRY)),
         )
+    # `<cmd> --help|-h` routes to that command's own detail help — the
+    # same rewrite as cli.py::_route_command_help (which only covers the
+    # single-shot mode, where argparse would swallow --help first). No
+    # command defines its own -h/--help flag, so the rewrite is
+    # conflict-free; `help --help` shows help for help (same rewrite as
+    # the single-shot `_route_command_help`, which maps it to
+    # `help help`).
+    if rest and any(t in ("-h", "--help") for t in rest):
+        cmd, rest = match_command(["help", cmd.name])
     if cmd.repl_only and not sess.repl:
         raise UsageError(
             "'%s' is only available in the interactive shell" % cmd.name,

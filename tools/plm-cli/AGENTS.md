@@ -95,6 +95,12 @@ from the REGISTRY without naming the class.
   `path_first` (single-shot: the first positional is the location path),
   `write` (state-changing → confirm in the REPL), `local` (no
   config/auth), `repl_only`.
+- `<command> --help|-h` routes to that command's own detail help in BOTH
+  run modes: `session.dispatch` rewrites the tokens to `help <command>`
+  (no command defines its own `-h`/`--help` flag, so the rewrite is
+  conflict-free); `cli.py::_route_command_help` additionally pre-scans the
+  single-shot argv because argparse would otherwise swallow `--help`
+  before command parsing.
 - Errors are **raised, not printed**: `UsageError` / `NotFoundError` /
   `ApiFailure` (+ `raise_from_api`) from `cmd/errors.py`; both run modes
   translate `CommandError.code` into the process exit code (§5).
