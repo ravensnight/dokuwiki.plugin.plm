@@ -56,9 +56,9 @@ def _bom_target_path(model, node):
         variant = model.variant_by_id(variant_ids[0])
         product_name = None
         if variant is not None:
-            product_name = model.find_product(
-                variant.get("productId")
-            ).get("name")
+            product = model.product_by_id(variant.get("productId"))
+            if product is not None:
+                product_name = product.get("name")
         if variant is not None and product_name:
             return "/products/%s/%s/%s" % (
                 product_name,
@@ -331,6 +331,7 @@ def _list_bom(sess):
         "",
         "",
         "",
+        "",
     ]
     rows = [
         [
@@ -338,6 +339,8 @@ def _list_bom(sess):
             qty_text(pal, c.get("quantity")),
             c.get("designators") or "",
             _cat_name(model, c.get("part_categoryId")),
+            ", ".join(model.variant_labels(c.get("variantIDs")))
+            or pal.dim("-  (all variants)"),
         ]
         for c in children
     ]
@@ -352,7 +355,11 @@ def _list_bom(sess):
         "\n".join(header)
         + "\n"
         + (
-            render_table(pal, ["SEGMENT", "QTY", "DESIGNATORS", "CATEGORY"], rows)
+            render_table(
+                pal,
+                ["SEGMENT", "QTY", "DESIGNATORS", "CATEGORY", "VARIANTS"],
+                rows,
+            )
             if rows
             else pal.dim("no BOM children")
         )
@@ -660,7 +667,7 @@ def _list_used_in(sess):
             p.get("revisionTag") or "?",
             qty_text(pal, p.get("quantity")),
             p.get("designators") or "",
-            ", ".join(str(v) for v in (p.get("variantIDs") or [])) or pal.dim("-"),
+            ", ".join(model.variant_labels(p.get("variantIDs"))) or pal.dim("-"),
         ]
         for p in parents
     ]
@@ -792,7 +799,7 @@ def _list_assignable(sess):
             _cat_name(model, c.get("part_categoryId")),
             qty_text(pal, c.get("quantity")) or pal.dim("-"),
             c.get("designators") or pal.dim("-"),
-            ", ".join(str(v) for v in (c.get("variantIDs") or [])) or pal.dim("-  (all variants)"),
+            ", ".join(model.variant_labels(c.get("variantIDs"))) or pal.dim("-  (all variants)"),
         ]
         for c in rows
     ]
@@ -924,7 +931,8 @@ COMMANDS = [
             "are supported); 'list assignable' shows the assignable revisions "
             "of the current revision/BOM node (cycle guard: ancestors + self "
             "excluded; already-assigned rows are marked with quantity, "
-            "designators and the variantIDs column - empty = all variants)."
+            "designators and the VARIANTS column (<product>/<variant> "
+            "labels) - empty = all variants)."
         ),
         context="any",
     ),

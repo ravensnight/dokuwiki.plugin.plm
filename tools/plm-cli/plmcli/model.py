@@ -233,11 +233,38 @@ class Model:
                 ", ".join(str(v.get("name")) for v in variants) or "-"),
         )
 
+    def product_by_id(self, product_id):
+        for p in self.products():
+            if str(p.get("id")) == str(product_id):
+                return p
+        return None
+
     def variant_by_id(self, variant_id):
         for v in self.all_variants():
             if str(v.get("id")) == str(variant_id):
                 return v
         return None
+
+    def variant_labels(self, variant_ids):
+        """'<product>/<variant>' labels for a list of variant IDs. The
+        lookups ride the cached all_variants()/products() lists (no extra
+        round trip once warm); unresolvable IDs fall back to '#<id>' so a
+        stale ID never fails a listing."""
+        if not variant_ids:
+            return []
+        products = {
+            str(p.get("id")): str(p.get("name") or "?")
+            for p in self.products()
+        }
+        labels = []
+        for vid in variant_ids:
+            v = self.variant_by_id(vid)
+            if v is None:
+                labels.append("#%s" % vid)
+                continue
+            product = products.get(str(v.get("productId")), "?")
+            labels.append("%s/%s" % (product, v.get("name") or "?"))
+        return labels
 
     def category_by_id(self, category_id):
         for cat in self.categories():
