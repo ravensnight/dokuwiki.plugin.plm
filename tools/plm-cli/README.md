@@ -125,7 +125,7 @@ path.
 | `cd <path>` / `cd -` / `cd bom` / `cd part` | change location (`-` and bare `back` return) |
 | `back` | return to the previously visited location |
 | `pwd` | print the full canonical path |
-| `get [field ...]` | the current location's object (human-readable per field, full JSON with `--json`) |
+| `get [field ...]` | the current location's object (human-readable per field, full JSON with `--json`); in the key-value table *italic* fields are inherited/read-only, normal fields are the ones `set` can change |
 | `tree [--depth N]` | recursive BOM tree (BOM context) |
 | `search <text>` | substring search over part IPNs/descriptions + product names |
 | `create [path] <kind> …` | create an object (part, revision, product, variant, company, mpn, spn, category, status, company-type, doc-category) (write) |

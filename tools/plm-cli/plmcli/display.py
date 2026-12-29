@@ -12,6 +12,7 @@ RED = "\033[38;2;211;47;47m"        # non-conform
 GRAY = "\033[38;2;130;130;130m"     # muted, not applicable
 BOLD = "\033[1m"
 DIM = "\033[2m"
+ITALIC = "\033[3m"
 RESET = "\033[0m"
 
 
@@ -44,6 +45,9 @@ class Palette:
 
     def dim(self, text):
         return self.c(DIM, text)
+
+    def italic(self, text):
+        return self.c(ITALIC, text)
 
 
 def _visible_length(text):
@@ -129,13 +133,20 @@ def render_tree(pal, lines):
     return "\n".join(lines)
 
 
-def kv_table(pal, pairs):
-    """Attribute table with a fixed label column (like the web detail pane)."""
+def kv_table(pal, pairs, italic_keys=None):
+    """Attribute table with a fixed label column (like the web detail pane).
+    Keys listed in `italic_keys` render entirely in italic — `get` uses this
+    for inherited/read-only fields (id, part_ipn, mimeType, …); everything
+    else keeps the gray-label + plain-value look."""
+    italic_keys = italic_keys or ()
     pairs = [(str(k), v if v not in (None, "") else pal.gray("-")) for k, v in pairs]
     width = max([len(k) for k, _ in pairs] + [10])
     out = []
     for key, value in pairs:
-        out.append(pal.gray(key.ljust(width)) + "  " + str(value))
+        if key in italic_keys:
+            out.append(pal.italic(key.ljust(width) + "  " + str(value)))
+        else:
+            out.append(pal.gray(key.ljust(width)) + "  " + str(value))
     return "\n".join(out)
 
 

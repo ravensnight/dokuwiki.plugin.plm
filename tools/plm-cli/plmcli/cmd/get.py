@@ -8,6 +8,7 @@ from ..session import emit
 from .command import Command
 from .errors import UsageError
 from ..display import kv_table
+from ..fields import EDITABLE_FIELDS
 from ..location import ROOT_ENTRIES
 
 
@@ -134,7 +135,18 @@ def _human(sess, data):
             if data.get(k) not in (None, "", [])
         ]
         rows = [[k, data.get(k)] for k in keys]
-        return kv_table(pal, rows) if rows else pal.dim("(empty)")
+        if not rows:
+            return pal.dim("(empty)")
+        # fields `set` can change render normally; the rest (id, inherited
+        # names like part_ipn, derived fields like mimeType/size) are
+        # inherited/read-only and get italicized. Kinds outside the map
+        # (collections, master-data enums, …) render unchanged.
+        editable = EDITABLE_FIELDS.get(loc.kind)
+        if editable is None:
+            return kv_table(pal, rows)
+        return kv_table(
+            pal, rows, italic_keys=[k for k in keys if k not in editable]
+        )
     if isinstance(data, list):
         return "%d entries - run 'list' for the table" % len(data)
     return str(data)
@@ -181,7 +193,11 @@ COMMANDS = [
             "BOM node, MPN/SPN row, document) and a count line for "
             "collections (use 'list' for tables). With --json: the "
             "complete raw JSON object of the current location. With field "
-            "names: only those fields (single-object contexts only)."
+            "names: only those fields (single-object contexts only).\n"
+            "In the key-value table, italic fields are inherited or "
+            "read-only for the current object (id, part_ipn, mimeType, "
+            "size, …); the normal-weight fields are the ones 'set' can "
+            "change here."
         ),
         context="any",
     ),

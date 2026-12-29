@@ -43,7 +43,8 @@ together.
 | `plmcli/config.py` | config resolution (flags > env `PLM_CLI_*` > config file), `Config`, `ConfigError` |
 | `plmcli/location.py` | `Location` (path → `kind` + segments), `sanitize_segment`, `composite_segment`, `join_path`, `ModelError`/`NotFound` |
 | `plmcli/model.py` | `Model`: cached API access + all lookups (`find_*`, `resolve`, `revision_context`, …) |
-| `plmcli/display.py` | `Palette` (ANSI), `render_table`, `kv_table`, `render_tree`, `compliance_badge`, `qty_text`, … |
+| `plmcli/display.py` | `Palette` (ANSI, incl. `italic`), `render_table`, `kv_table` (optional `italic_keys`), `render_tree`, `compliance_badge`, `qty_text`, … |
+| `plmcli/fields.py` | `EDITABLE_FIELDS` (Location-kind → the fields `set` can change); flat, no imports — `get` italicizes the keys outside it |
 | `plmcli/install.py` | install/uninstall of the tool shim (no API) |
 | `plmcli/cmd/` | one file per command: handler function(s) + a `COMMANDS` list (see §4) |
 | `plmcli/cmd/command.py` | the `Command` dataclass (self-contained, §3) |
