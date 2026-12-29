@@ -1,17 +1,26 @@
-"""The 'set' command: change one attribute of the current part, revision or
-document (round 3 write commands, plan 2026-12-26 §set).
+"""The 'set' command: change one attribute of the current part, revision,
+document or master-data enum entry (round 3 write commands, plan
+2026-12-26 §set; round 4 Step 4, plan 2026-12-28 §6.2: master-data enums).
 
 The subcommands depend on the current object (sess.location.kind):
 
   part     /parts/<cat>/<ipn>         set desc <text> | ipn=<new> | category=<name|id>
   revision /parts/<cat>/<ipn>/<tag>   set rohs|reach status=<s> [comment=<c>] | tag=<t> | status=<name|id>
   document …/docs/<cat>/<doc>         set category=<name|id> | fileName=<name>
+  masterdata-sub /masterdata/<sub>    set <kind> <name> desc <text>|active=0|1|sortorder=<n>
+                                      (kind: category, status, company-type,
+                                      doc-category — the folder only anchors
+                                      the location, the kind token picks the
+                                      enum table)
 
 PUT semantics (verified against the plugin): the part PUT is NOT partial -
-the live part is GET-ted first and the full payload is sent; the revision
-and document PUTs are partial (only the changed keys). tag=/ipn=/category=
-(part) rewrite the session location to the new (sanitized) path; every
-successful write clears the session caches (AGENTS.md §6).
+the live part is GET-ted first and the full payload is sent; the revision,
+document and enum PUTs are partial (only the changed keys — the enum
+services guard every field with isset(), the category service reads
+`name` unguarded, so the live name rides along unchanged to keep the
+payload notice-free). tag=/ipn=/category= (part) rewrite the session
+location to the new (sanitized) path; every successful write clears the
+session caches (AGENTS.md §6).
 """
 
 from ..api import ApiError
@@ -29,6 +38,19 @@ from .errors import UsageError
 _PART_SUBS = ("desc", "ipn", "category")
 _REV_SUBS = ("rohs", "reach", "tag", "status")
 _DOC_SUBS = ("category", "fileName")
+
+# Round 4 Step 4 (plan 2026-12-28 §6.2): master-data enum kinds. The kind
+# token picks the enum table; `name=`/`composite=`/`rohsRequired=`/
+# `reachRequired=` are deliberately NOT settable in this round (minimal
+# scope: reactivation of inactive rows + description + sort order).
+_MD_KINDS = ("category", "status", "company-type", "doc-category")
+_MD_SUBS = ("desc", "active", "sortorder")
+_MD_VIEWS = {
+    "category": "content/categories",
+    "status": "content/status",
+    "company-type": "content/companytypes",
+    "doc-category": "content/documentcategories",
+}
 
 
 # -- parsing helpers ----------------------------------------------------------
@@ -335,6 +357,156 @@ def _set_document(sess, args):
     )
 
 
+def _find_company_type(model, ref):
+    """Resolve a company type: name (casefolded) or numeric ID. (Local
+    copy - set.py must not import from create.py, which imports set.py.)"""
+    types = model.company_types()
+    hits = [
+        t for t in types if str(t.get("name") or "").casefold() == ref.casefold()
+    ]
+    if len(hits) == 1:
+        return hits[0]
+    if len(hits) > 1:
+        raise NotFound(
+            "company type '%s' is ambiguous (candidates: %s)"
+            % (
+                ref,
+                ", ".join(
+                    "%s (id %s)" % (t.get("name"), t.get("id")) for t in hits
+                ),
+            )
+        )
+    if ref.isdigit():
+        for t in types:
+            if str(t.get("id")) == ref:
+                return t
+    raise NotFound(
+        "no company type named '%s' (known: %s)"
+        % (ref, ", ".join(str(t.get("name")) for t in types) or "-")
+    )
+
+
+def _resolve_md_entry(model, kind, ref):
+    """Resolve the master-data enum row of `kind` by name or numeric ID
+    (NotFound -> exit 3 with the known names)."""
+    if kind == "category":
+        obj = model.find_category(ref)  # NotFound -> exit 3
+        if obj is None:
+            raise UsageError(
+                "'_uncategorized' is not a settable category",
+                "syntax: set category <name> active=0|1 · desc <text> · "
+                "sortorder=<n>",
+            )
+    elif kind == "status":
+        obj = _find_status(model, ref)
+    elif kind == "company-type":
+        obj = _find_company_type(model, ref)
+    else:  # doc-category
+        obj = model.find_doc_category(ref)  # NotFound -> exit 3
+        if obj is None:
+            raise UsageError(
+                "'_uncategorized' is not a settable document category",
+                "syntax: set doc-category <name> active=0|1 · desc <text> · "
+                "sortorder=<n>",
+            )
+    return obj
+
+
+def _set_masterdata_enum(sess, args):
+    """`set <kind> <name> <sub>=<value>` at a master-data folder (round 4
+    Step 4): active=0|1, sortorder=<n>, desc <text> | desc=<text>. The
+    kind token picks the enum table; the folder is only the location
+    anchor (path_first). The enum PUTs are partial (every service field
+    is isset()-guarded); the live name rides along unchanged because the
+    category service reads `$inputData['name']` unguarded."""
+    model, pal = sess.model, sess.pal
+    if not args or args[0] not in _MD_KINDS:
+        raise UsageError(
+            "usage: set <kind> <name> <sub>=<value>",
+            "masterdata kinds: %s · subcommands: %s"
+            % (", ".join(_MD_KINDS), ", ".join(_MD_SUBS)),
+        )
+    kind = args[0]
+    if len(args) < 2 or not args[1].strip() or "=" in args[1]:
+        raise UsageError(
+            "set %s needs a name" % kind,
+            "syntax: set %s <name> active=0|1 · sortorder=<n> · desc <text>"
+            % kind,
+        )
+    name = args[1]
+    rest = args[2:]
+    if not rest:
+        raise UsageError(
+            "set %s '%s' needs a subcommand" % (kind, name),
+            "valid: %s" % ", ".join(_MD_SUBS),
+        )
+
+    entry = _resolve_md_entry(model, kind, name)  # NotFound -> exit 3
+
+    # The sub token may carry its value (`active=0`) or stand alone
+    # (`desc <text>`); the key is what precedes the '='.
+    sub = rest[0].split("=", 1)[0]
+    if sub == "desc":
+        # Free text (two-token form) or desc=<text> (single token), like
+        # the part/document `desc` handling.
+        if len(rest) == 1 and rest[0].startswith("desc="):
+            text = rest[0].split("=", 1)[1]
+        else:
+            text = " ".join(rest[1:]).strip()
+        if not text:
+            raise UsageError(
+                "set desc needs text",
+                "e.g. set %s %s desc an electronic part" % (kind, name),
+            )
+        changes = {"description": text}
+    elif sub in ("active", "sortorder"):
+        if len(rest) != 1 or not rest[0].startswith(sub + "="):
+            raise UsageError(
+                "usage: set %s %s %s=<value>" % (kind, name, sub),
+                "e.g. set %s %s %s=%s"
+                % (kind, name, sub, "0|1" if sub == "active" else "<n>"),
+            )
+        value = rest[0].split("=", 1)[1]
+        if sub == "active":
+            if value not in ("0", "1"):
+                raise UsageError(
+                    "active must be 0 or 1", "got '%s'" % value
+                )
+            changes = {"active": int(value)}
+        else:
+            bare = value[1:] if value.startswith("-") else value
+            if not bare.isdigit():
+                raise UsageError(
+                    "sortorder must be an integer", "got '%s'" % value
+                )
+            changes = {"sortorder": int(value)}
+    else:
+        raise UsageError(
+            "unknown subcommand '%s' for a master-data enum" % sub,
+            "valid: %s (name=/composite=/rohsRequired=/reachRequired= are "
+            "not settable in this round)" % ", ".join(_MD_SUBS),
+        )
+
+    # The live name rides along unchanged (the category service reads
+    # $inputData['name'] unguarded; the others are isset()-guarded and
+    # ignore an unchanged name).
+    payload = {"name": entry.get("name")}
+    payload.update(changes)
+    result = _put_with_confirm(
+        sess, "%s/%s" % (_MD_VIEWS[kind], entry["id"]), payload
+    )
+    model.client.clear_caches()
+    _refresh_resolved(sess)
+    emit(
+        sess,
+        pal.green("updated ")
+        + pal.blue("%s '%s'" % (kind, entry.get("name")))
+        + ": "
+        + ", ".join("%s=%s" % (k, v) for k, v in changes.items()),
+        json_data=result,
+    )
+
+
 # -- dispatch -------------------------------------------------------------------
 
 
@@ -346,13 +518,16 @@ def cmd_set(sess, args, flags):
         _set_revision(sess, args)
     elif kind == "document":
         _set_document(sess, args)
+    elif kind == "masterdata-sub":
+        _set_masterdata_enum(sess, args)
     else:
         raise UsageError(
             "'set' does not apply to %s locations" % kind,
-            "cd into a part (/parts/<cat>/<ipn>), a revision (…/<tag>) or "
-            "a document (…/docs/<cat>/<doc>) first - part: "
-            "desc/ipn/category · revision: rohs/reach/tag/status · "
-            "document: category/fileName",
+            "cd into a part (/parts/<cat>/<ipn>), a revision (…/<tag>), "
+            "a document (…/docs/<cat>/<doc>) or a master-data folder "
+            "(/masterdata/<sub>) first - part: desc/ipn/category · "
+            "revision: rohs/reach/tag/status · document: category/fileName "
+            "· masterdata: <kind> <name> desc/active/sortorder",
         )
 
 
@@ -360,14 +535,16 @@ COMMANDS = [
     Command(
         name="set",
         handler=cmd_set,
-        description="change an attribute of the current part, revision or document",
+        description="change an attribute of the current part, revision, "
+        "document or master-data entry",
         usage="set <subcommand> [KEY=VALUE ...]",
         path_first=True,
         write=True,
         context="any",
         example=(
             "set desc 10k resistor 1%  ·  set ipn=NEW-IPN  ·  set tag=Rev. B"
-            "  ·  set rohs status=reviewed_conform comment=checked"
+            "  ·  set rohs status=reviewed_conform comment=checked  ·  "
+            "set category ELP active=0"
         ),
         detail=(
             "Changes one attribute of the current object; the subcommands "
@@ -380,6 +557,11 @@ COMMANDS = [
             "set status=<name|id>\n"
             "  document (…/docs/<cat>/<doc>):       set category=<name|id> "
             "· set fileName=<name>\n"
+            "  masterdata (/masterdata/<sub>):      set <kind> <name> "
+            "desc <text> · active=0|1 · sortorder=<n>\n"
+            "                                       (kind: category, "
+            "status, company-type, doc-category; the folder only anchors "
+            "the location, the kind token picks the enum table)\n"
             "\n"
             "Compliance statuses: unknown, auto_conform, reviewed_conform, "
             "non_conform - the last two require a comment (the server "
@@ -387,6 +569,9 @@ COMMANDS = [
             "A revision tag must be non-empty and must not contain '/' (the "
             "server rejects it too). Categories cannot be cleared via the "
             "API - empty category values are rejected.\n"
+            "Master-data enums: name=/composite=/rohsRequired=/reachRequired= "
+            "are not settable in this round; the PUT is partial (only the "
+            "changed keys).\n"
             "set tag=, set ipn= and set category= (on a part) move you to "
             "the new path ('location now: …'); the caches are cleared after "
             "every write."
