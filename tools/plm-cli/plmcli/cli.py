@@ -180,6 +180,7 @@ def _extract_path(cmd, rest):
     so that a value belonging to a preceding flag is never mistaken for the
     path. Returns (path or None, tokens_without_path)."""
     specs = {f[0]: f for f in cmd.flags}
+    shorts = {f[3]: f for f in cmd.flags if len(f) > 3}
     i = 0
     while i < len(rest):
         tok = rest[i]
@@ -202,9 +203,12 @@ def _extract_path(cmd, rest):
             and not tok.startswith("--")
             and len(tok) == 2
         ):
-            # short flag (e.g. -l): never a path (sanitized segments never
-            # start with '-'); parse_flags validates/raises on it
-            i += 1
+            # short flag (e.g. -l, -o part): never a path (sanitized
+            # segments never start with '-'); parse_flags validates/raises
+            # on it. A value-taking short flag (-o part) must skip its
+            # value too, or the value would be mistaken for the path.
+            spec = shorts.get(tok[1])
+            i += 2 if (spec is not None and spec[1]) else 1
             continue
         return tok, rest[:i] + rest[i + 1:]
     return None, rest
