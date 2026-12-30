@@ -61,6 +61,17 @@ required.
 DokuWiki `{{plm:…}}` double-brace form. Details and all parameters:
 [`docs/06-page-integration.md`](docs/06-page-integration.md).
 
+## Command line client
+
+A native Python 3 console client for the PLM REST API ships in
+[`tools/plm-cli/`](tools/plm-cli/) — standard library only, Python ≥ 3.9, no
+pip packages. It exposes the PLM data as a navigable, filesystem-like
+structure (`cd`, `ls`, `get`, `tree`, `search`, …) and adds restricted
+writes: document import into a revision and RoHS/REACH compliance status
+changes. Run `plm` for the interactive shell or `plm <command> [path]
+[flags]` for a single-shot invocation. Full reference:
+[`tools/plm-cli/README.md`](tools/plm-cli/README.md).
+
 ## Repository layout (short)
 
 ```
@@ -82,6 +93,7 @@ lib/plugins/plm/
 │   ├── js/plm/         # Alpine.js controllers and helpers
 │   └── js/             # bundled frameworks (alpine.min.js, htmx.min.js)
 ├── scss/               # SCSS sources (compiled to style.css)
+├── tools/plm-cli/      # plm-cli console client (Python, stdlib only)
 └── docs/               # this documentation
 ```
 

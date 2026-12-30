@@ -1,0 +1,650 @@
+"""The revision context (plan 2026-12-30 `plm-cli-unified-revision-contexts`
+Phase A commit 2; Phase B commit 3 unifies it across the trees).
+
+One module per object type; this one owns the **revision** object wherever
+it appears — one object, one behaviour in EVERY tree (plan §2.1/§2.4):
+
+    kind `revision`  the revision itself, in the parts tree
+                     (/parts/<cat>/<ipn>/revs/<tag>), under /bom
+                     (/bom/<seg>) and under a product tree
+                     (/products/<name>/<variant>/<seg>) — and on an EDGE
+                     node (`<parent>/assigned/<seg>` /
+                     `<child>/used-in/<seg>`, `resolved["edge"]` set)
+    kind `assigned`  the BOM-children folder of a revision
+    kind `candidates` the candidate-revisions folder of a revision
+                     (the `assign` candidate set; a leaf — no children)
+    kind `used-in`   the reverse-BOM (parent) folder of a revision
+
+The old kinds `bom` and `rev-bom` are gone (hard cut): a BOM node is a
+`revision` with an edge context, its children live at `assigned`, the
+`<tag>/bom` hard link raises the ModelError from location.py. The
+`<rev>/part` hard link is kind `rev-part` and lives in part.py (it IS the
+part object).
+
+The hooks map to the plan §3.2 contract:
+
+    list_content(sess, long)   # the `list` renderer for this context's kinds
+    current_json(sess)         # the `get` data object (cmd/get.py renders it)
+    do_set(sess, args, flags)  # the `set` handler (rev fields everywhere;
+                               # edge fields only with an edge context)
+    delete_info(sess, loc, tctx)  # the `delete` Target (contract: delete_info)
+
+Import rules (AGENTS.md §3.1): `..session` names only from above the
+registry-assembly line; `..model`/`..location`/`..display`/`cmd.errors`
+are fine; never a `cmd/` module except the self-contained `cmd.errors`;
+cross-context helpers come from `.shared`.
+"""
+
+from ..display import kv_table, qty_text, render_table
+from ..location import ModelError, composite_segment, sanitize_segment
+from ..session import (
+    COMPLIANCE_STATUSES,
+    _cat_name,
+    _post_json_with_confirm,
+    _put_with_confirm,
+    _refresh_resolved,
+    _status_name,
+    emit,
+)
+from ..cmd.errors import UsageError
+from .shared import (
+    Target,
+    _DELETE_ROUTE,
+    _announce_move,
+    _bom_target_path,
+    _current_refs_object,
+    _emit_listing,
+    _find_status,
+    _finish,
+    _kv,
+    _node_label,
+    _normalize,
+    _part_path,
+    _resolve_variant,
+    _rewrite_location,
+    _seg,
+    _single_value,
+    _subcommand,
+    _target_segment,
+)
+
+# The valid subcommands per context (named in the usage errors).
+_REV_SUBS = ("rohs", "reach", "tag", "status")
+_BOM_SUBS = ("qty", "designators", "variants")
+_ALL_SUBS = _REV_SUBS + _BOM_SUBS
+
+
+# -- list (cmd/list.py) ----------------------------------------------------------
+
+
+def _revision_subfolders(sess):
+    """The sub-path vocabulary under a revision node (plan 2026-12-30 §2.1):
+    `assigned/`, `used-in/`, `docs/` and the `part` hard link, with their
+    counts. Returns [(name, contents), ...]."""
+    model = sess.model
+    rev_id = model.current_revision_id(sess.resolved)
+    children = model.bom_children(rev_id)
+    docs = model.documents(rev_id)
+    used = model.used_in(rev_id)
+    return [
+        (
+            "assigned/",
+            "%d parts" % len(children)
+            if children
+            else "0 parts (no BOM children)",
+        ),
+        # one cached API call (content/bom?parentId=) for the count
+        ("candidates/", "%d candidate(s)" % len(model.assignable(rev_id))),
+        (
+            "used-in/",
+            "%d parent BOM(s)" % len(used)
+            if used
+            else "0 parent BOMs",
+        ),
+        ("docs/", "%d document(s)" % len(docs)),
+        ("part", "hard link to the part"),
+    ]
+
+
+def _list_revision(sess, long):
+    pal, model, ctx = sess.pal, sess.model, sess.resolved
+    rev = model.revision_context(ctx)
+    kv = [
+        ("IPN", rev.get("part_ipn") or ""),
+        ("tag", rev.get("revisionTag") or ""),
+        ("status", _status_name(model, rev.get("statusId"))),
+        ("compliance", "%s / %s" % (rev.get("rohsStatus") or "unknown", rev.get("reachStatus") or "unknown")),
+    ]
+    if ctx["edge"] is not None:
+        # edge node: the link attributes of exactly this parent->child link
+        link = ctx["edge"]["link"]
+        kv.append(
+            (
+                "link",
+                "qty=%s, designators=%s"
+                % (
+                    link["quantity"] if link["quantity"] is not None else "-",
+                    link["designators"] or "-",
+                ),
+            )
+        )
+    subs = _revision_subfolders(sess)
+    names = [name for name, _count in subs]
+    rows = [[pal.for_kind("folder", name), count] for name, count in subs]
+    _emit_listing(
+        sess,
+        long,
+        names,
+        ["NAME", "CONTENTS"],
+        rows,
+        {
+            "revision": rev,
+            "mpnCount": len(model.part_manufacturers(rev.get("part_id"))),
+            "docCount": len(model.documents(rev.get("id"))),
+        },
+        empty="no entries",
+        prefix=kv_table(pal, kv),
+    )
+
+
+def _list_assigned(sess, long):
+    """The `assigned` folder: the BOM children of the current revision
+    (the tree's variant filter passes through)."""
+    pal, model, ctx = sess.pal, sess.model, sess.resolved
+    rev = model.revision_context(ctx)
+    parent_id = rev.get("id")
+    variant_id = ctx["variant_id"]
+    children = model.bom_children(parent_id, variant_id)
+    names = [_seg(c) for c in children]
+    rows = [
+        [
+            pal.for_kind("revision", _seg(c)),
+            qty_text(pal, c.get("quantity")),
+            c.get("designators") or "",
+            _cat_name(model, c.get("part_categoryId")),
+            ", ".join(model.variant_labels(c.get("variantIDs")))
+            or pal.dim("-  (all variants)"),
+        ]
+        for c in children
+    ]
+    footer = (
+        "%d children (variant-filtered: any-match of '%s')"
+        % (len(children), ctx["variant"].get("name"))
+        if variant_id is not None
+        else "%d children (unfiltered)" % len(children)
+    )
+    _emit_listing(
+        sess,
+        long,
+        names,
+        ["NAME", "QTY", "DESIGNATORS", "CATEGORY", "VARIANTS"],
+        rows,
+        {
+            "node": rev,
+            "children": children,
+            "variantId": variant_id,
+        },
+        footer=footer,
+        empty="no BOM children",
+        prefix=pal.bold(
+            "%s  (%s)" % (rev.get("part_ipn") or "?", rev.get("revisionTag") or "?")
+        ),
+    )
+
+
+def _list_candidates(sess, long):
+    """The `candidates` folder: the revisions assignable to the current
+    revision (the same candidate set `assign` resolves against — the
+    server excludes ancestors + self). Moved 1:1 from the old
+    `list assignable` special mode (cmd/list.py, folder renamed
+    2026-12-30); the output is byte-identical (`long` deliberately does
+    not change it)."""
+    pal, model, ctx = sess.pal, sess.model, sess.resolved
+    if not sess.location.in_revision:
+        raise UsageError(
+            "list candidates needs a revision context",
+            "cd into a revision first (/parts/<cat>/<ipn>/revs/<tag>, "
+            "/bom/<seg>, a product tree root, <rev>/assigned or "
+            "<rev>/used-in)",
+        )
+    parent_id = model.current_revision_id(ctx)
+    rows = model.assignable(parent_id)
+    table = [
+        [
+            pal.for_kind("revision", _seg(c)),
+            c.get("part_ipn") or "?",
+            c.get("revisionTag") or "?",
+            _cat_name(model, c.get("part_categoryId")),
+            qty_text(pal, c.get("quantity")) or pal.dim("-"),
+            c.get("designators") or pal.dim("-"),
+            ", ".join(model.variant_labels(c.get("variantIDs"))) or pal.dim("-  (all variants)"),
+        ]
+        for c in rows
+    ]
+    emit(
+        sess,
+        render_table(
+            pal,
+            ["SEGMENT", "IPN", "TAG", "CATEGORY", "QTY", "DESIGNATORS", "VARIANTS"],
+            table,
+        )
+        + "\n"
+        + pal.dim(
+            "%d assignable revision(s) (ancestors + this node are excluded "
+            "server-side); QTY/DESIGNATORS are set when already assigned; "
+            "empty VARIANTS = all variants"
+            % len(rows)
+        ),
+        json_data=rows,
+    )
+
+
+def _list_used_in(sess, long):
+    pal, model, ctx = sess.pal, sess.model, sess.resolved
+    rev_id = ctx["revision"].get("id")
+    parents = model.used_in(rev_id)
+    if not parents:
+        emit(
+            sess,
+            pal.dim("not used in any BOM"),
+            json_data=[],
+        )
+        return
+    # Sonderfall: die Zeilen sind Fremdknoten - der cd-Target ist zwingend
+    # der (kanonische, sanitisierte) Vollpfad, nicht ein lokaler Name.
+    targets = [_bom_target_path(model, p) for p in parents]
+    names = targets
+    rows = [
+        [
+            pal.for_kind("revision", targets[i]),
+            qty_text(pal, p.get("quantity")),
+            p.get("designators") or "",
+            ", ".join(model.variant_labels(p.get("variantIDs"))) or pal.dim("-"),
+        ]
+        for i, p in enumerate(parents)
+    ]
+    _emit_listing(
+        sess,
+        long,
+        names,
+        ["TARGET", "QTY", "DESIGNATORS", "VARIANTS"],
+        rows,
+        [
+            {
+                "target": targets[i],
+                "parent": p.get("part_ipn"),
+                "tag": p.get("revisionTag"),
+            }
+            for i, p in enumerate(parents)
+        ],
+        empty="not used in any BOM",
+        footer="the target paths are cd-able (canonical, sanitized); "
+        "'- ' in VARIANTS = all variants",
+    )
+
+
+def list_content(sess, long):
+    """The `list` hook: render the current revision-context location
+    (revision / edge node -> subfolders, assigned/ -> children,
+    candidates/ -> candidates, used-in/ -> parents)."""
+    kind = sess.location.kind
+    if kind == "revision":
+        _list_revision(sess, long)
+    elif kind == "assigned":
+        _list_assigned(sess, long)
+    elif kind == "candidates":
+        _list_candidates(sess, long)
+    elif kind == "used-in":
+        _list_used_in(sess, long)
+    else:
+        raise UsageError("list is not supported here")
+
+
+# -- get (cmd/get.py) -------------------------------------------------------------
+
+
+def current_json(sess):
+    """The `get` hook: the full JSON object of the current revision-context
+    location. cmd/get.py renders it (key-value table / count line)."""
+    model, loc, resolved = sess.model, sess.location, sess.resolved
+    kind = loc.kind
+    if kind in ("revision", "assigned", "candidates"):
+        # the same unified revision object in every tree (plan §2.4); on an
+        # edge node the link attributes ride along (plan §2.3)
+        rev = resolved["revision"]
+        manufs = model.part_manufacturers(rev.get("part_id"))
+        data = dict(rev)
+        data["manufacturers"] = manufs
+        data["suppliers"] = [
+            s for m in manufs for s in model.mpn_suppliers(m.get("id"))
+        ]
+        data["documents"] = model.documents(rev.get("id"))
+        data["logo"] = model.logo(rev.get("id"))
+        if resolved["edge"] is not None:
+            link = resolved["edge"]["link"]
+            data["quantity"] = link["quantity"]
+            data["designators"] = link["designators"]
+            data["variantIDs"] = link["variantIDs"]
+        return data
+    if kind == "used-in":
+        return model.used_in(resolved["revision"].get("id"))
+    raise UsageError("get is not supported here")
+
+
+# -- set (cmd/set.py) -------------------------------------------------------------
+
+
+def _rev_path_with_tag(sess, new_tag):
+    """The canonical path of the current revision after a tag change: the
+    tree base (the part's revs/ folder, /bom, /products/<name>/<variant>)
+    plus the revision's own segment with the new tag, plus the edge chain
+    below an edge node with its LAST step's segment carrying the new tag.
+    Segment forms: the parts tree addresses a revision by its BARE tag
+    (rev_ref); the bom/product trees and every edge step use the composite
+    <ipn> - <tag>. Below an edge chain the revision's own segment (root_seg
+    in the bom/product trees, rev_ref in the parts tree) sits between the
+    base and the chain — it belongs to an ancestor revision and is not
+    changed by the tag change."""
+    loc = sess.location
+    head = loc.segments[0] if loc.segments else ""
+    ipn = str(sess.resolved["revision"].get("part_ipn") or "")
+    if loc.edge_steps:
+        # every edge-step segment is the composite <ipn> - <tag> (in ALL
+        # trees); the replaced LAST one is the current revision's
+        new_seg = composite_segment(ipn, new_tag)
+    elif head == "parts":
+        # the revision's own segment in the parts tree is the BARE tag
+        new_seg = sanitize_segment(new_tag)
+    else:
+        # ... and a composite <ipn> - <tag> in the bom/product trees
+        new_seg = composite_segment(ipn, new_tag)
+    if head == "parts":
+        base = "/parts/%s/%s/revs" % (loc.category, loc.part_ipn)
+        own = loc.rev_ref
+    elif head == "bom":
+        base = "/bom"
+        own = loc.root_seg
+    else:
+        base = "/products/%s/%s" % (loc.product_name, loc.variant_name)
+        own = loc.root_seg
+    if loc.edge_steps:
+        chain = []
+        last = len(loc.edge_steps) - 1
+        for i, (direction, seg) in enumerate(loc.edge_steps):
+            chain.append(direction)
+            chain.append(new_seg if i == last else seg)
+        return "/".join([base, own] + chain)
+    return "/".join([base, new_seg])
+
+
+def _set_revision(sess, args):
+    model, pal = sess.model, sess.pal
+    sub, rest = _subcommand(_normalize(args, _REV_SUBS), _REV_SUBS, "a revision")
+    rev = sess.resolved["revision"]
+    payload = {}
+    new_tag = None
+
+    if sub in ("rohs", "reach"):
+        kv = _kv(rest, ("status", "comment"), sub)
+        if not kv:
+            raise UsageError(
+                "'set %s' needs at least one of status=, comment=" % sub,
+                "e.g. set %s status=reviewed_conform comment=checked" % sub,
+            )
+        status = kv.get("status")
+        if status is not None:
+            if status not in COMPLIANCE_STATUSES:
+                raise UsageError(
+                    "invalid status '%s'" % status,
+                    "valid: %s" % ", ".join(COMPLIANCE_STATUSES),
+                )
+            payload[sub + "Status"] = status
+        if "comment" in kv:
+            payload[sub + "Comment"] = kv["comment"]
+        # reviewed_conform/non_conform require a comment - the server
+        # enforces that (exit 4 with its message), no client pre-check.
+    elif sub == "tag":
+        value = _single_value(sub, rest)
+        if not value.strip():
+            raise UsageError("the revision tag must not be empty")
+        if "/" in value:
+            raise UsageError(
+                "the revision tag must not contain '/'",
+                "path-addressing convention (the server rejects it too)",
+            )
+        payload = {"revisionTag": value}
+        new_tag = value
+    else:  # status
+        value = _single_value(sub, rest)
+        if not value.strip():
+            raise UsageError("set status needs a name or id")
+        status = _find_status(model, value)  # NotFound -> exit 3
+        payload = {"statusId": status["id"]}
+
+    # The revision PUT is partial: only the changed keys are sent.
+    result = _put_with_confirm(
+        sess, "content/versions/%s" % rev.get("id"), payload
+    )
+    model.client.clear_caches()
+    _refresh_resolved(sess)
+
+    text = (
+        pal.green("updated ")
+        + pal.blue("%s/%s" % (rev.get("part_ipn"), rev.get("revisionTag")))
+        + ": "
+        + ", ".join("%s=%s" % (k, v) for k, v in payload.items())
+    )
+    if new_tag is not None:
+        new = None
+        try:
+            new = _rewrite_location(sess, _rev_path_with_tag(sess, new_tag))
+        except ModelError:
+            new = None
+        text = _announce_move(text, pal, new)
+    emit(sess, text, json_data=result)
+
+
+def _set_edge(sess, args):
+    """The edge subcommands (qty/designators/variants) edit the BOM link of
+    the unique edge the current location stands on
+    (`resolved["edge"]` — plan 2026-12-30 §2.5): the old "path parent" rule
+    is gone, the edge IS the link."""
+    model, pal = sess.model, sess.pal
+    sub, rest = _subcommand(_normalize(args, _BOM_SUBS), _BOM_SUBS, "a BOM edge")
+    edge = sess.resolved["edge"]
+    parent_id = edge["parent_id"]
+    child_id = edge["child_id"]
+
+    if sub == "qty":
+        value = _single_value(sub, rest)
+        if not value.strip().isdigit():
+            raise UsageError(
+                "qty must be an integer", "got '%s'" % value
+            )
+        qty = int(value)
+        if qty < 1:
+            raise UsageError(
+                "qty must be a positive integer (got %s)" % qty,
+                "qty=0 would DELETE the BOM row — use 'remove <node>' "
+                "instead",
+            )
+        # The server preserves the designators when the key is absent and
+        # skips the variant processing when variantIDs is null (the key
+        # itself must always be present — direct subscript; null, never
+        # [], an empty list would delete all variant assignments).
+        payload = {
+            "parentId": parent_id,
+            "quantity": qty,
+            "variantIDs": None,
+        }
+        changes = {"quantity": qty}
+    elif sub == "designators":
+        value = _single_value(sub, rest)
+        # Server semantics: an empty string explicitly clears the column;
+        # an absent key would preserve it — so the key is always sent.
+        payload = {
+            "parentId": parent_id,
+            "designators": value,
+            "variantIDs": None,
+        }
+        changes = {"designators": value if value else "(cleared)"}
+    else:  # variants
+        value = _single_value(sub, rest)
+        names = [n.strip() for n in value.split(",") if n.strip()]
+        if not names:
+            raise UsageError(
+                "set variants needs at least one variant name",
+                "e.g. set variants=Euro,US — clearing all variant "
+                "assignments is not a set operation",
+            )
+        # Name resolution as in 'assign --variants' (casefolded, global;
+        # ambiguity/miss -> exit 3 with candidates). Replace semantics on
+        # the server: all current assignments of the node are removed and
+        # the resolved ids are assigned.
+        payload = {
+            "parentId": parent_id,
+            "variantIDs": [_resolve_variant(model, n) for n in names],
+        }
+        changes = {"variantIDs": payload["variantIDs"]}
+
+    result = _put_with_confirm(sess, "content/bom/%s" % child_id, payload)
+    model.client.clear_caches()
+    _refresh_resolved(sess)
+
+    child = model.revision_by_id(child_id)
+    parent = model.revision_by_id(parent_id)
+    text = (
+        pal.green("updated ")
+        + pal.blue(_node_label(child))
+        + ": "
+        + ", ".join(
+            "%s=%s" % (k, ",".join(str(v) for v in val) if isinstance(val, list) else val)
+            for k, val in changes.items()
+        )
+        + pal.dim("  (link %s -> %s)"
+                 % (_node_label(parent), _node_label(child)))
+    )
+    emit(sess, text, json_data=result)
+
+
+def do_set(sess, args, flags):
+    """The `set` hook: the revision fields (rohs/reach/tag/status) work on
+    EVERY revision node (any tree, with or without an edge context); the
+    edge fields (qty/designators/variants) additionally only where the
+    current location resolves an edge (`resolved["edge"]` set)."""
+    kind = sess.location.kind
+    ctx = sess.resolved
+    if kind == "revision":
+        norm = _normalize(args, _ALL_SUBS)
+        first = norm[0] if norm else None
+        if first in _BOM_SUBS:
+            if ctx["edge"] is not None:
+                _set_edge(sess, norm)
+            else:
+                raise UsageError(
+                    "'set %s' needs an edge context" % first,
+                    "qty/designators/variants edit the BOM link — cd into "
+                    "<parent>/assigned/<child> (or <child>/used-in/<parent>) "
+                    "and set them there",
+                )
+        else:
+            _set_revision(sess, norm)
+        return
+    raise UsageError(
+        "'set' does not apply to the %s folder" % kind,
+        "cd into the revision itself or an edge node "
+        "(<rev>/assigned/<child>) to set attributes",
+    )
+
+
+# -- delete (cmd/delete.py) -------------------------------------------------------
+
+
+def delete_info(sess, loc, tctx):
+    """The `delete` hook (contract §3.2): build the Target for a revision.
+    The revision is deleted globally (it belongs to the part, not to a BOM
+    edge); when the current location references it the session lands on the
+    part (the revs folder is skipped — the old behaviour)."""
+    rev = tctx["revision"]
+    part = tctx["part"]
+    label = "%s/%s" % (part.get("ipn"), rev.get("revisionTag"))
+    fallback = None
+    if _current_refs_object(sess, rev, "revision"):
+        fallback = _part_path(sess.resolved or {})
+    suffix = ""
+    if (tctx or {}).get("edge") is not None:
+        # the TARGET stands on an edge: the whole revision goes, not just
+        # the link (the edge context belongs to the target resolution,
+        # not to the current location)
+        suffix = (
+            " (this target is an edge - the WHOLE revision is deleted, not "
+            "just the link; 'remove <node>' from the parent detaches the "
+            "link instead)"
+        )
+    return Target(
+        "revision",
+        "%s/%s" % (_DELETE_ROUTE["revision"], rev["id"]),
+        rev["id"],
+        label,
+        suffix,
+        None,
+        fallback,
+    )
+
+
+# -- create (cmd/create.py) ---------------------------------------------------------
+
+
+def _create_revision(sess, kind, name, ctx, kv):
+    model = sess.model
+    part = ctx.get("part")
+    if part is None:
+        raise UsageError(
+            "'create revision' needs a part context",
+            "create inside a part's revs/ folder "
+            "(/parts/<cat>/<ipn>/revs)",
+        )
+    # The tag IS the target's last segment: a quoted tag keeps its spaces
+    # verbatim (R3 Change 4 — `create "Rev. CLI"` stores 'Rev. CLI'); a
+    # clean tag follows the sanitized-segment convention ('Rev.-B'). A
+    # missing/empty tag is structurally impossible (the target must end
+    # with a name segment).
+    tag = name
+
+    # User decision 2026-12-28: status default = id 1 (In Progress), the
+    # same the plugin uses for its auto revision; status= overrides.
+    status_id = 1
+    if "status" in kv:
+        status = _find_status(model, kv["status"])  # NotFound -> exit 3
+        status_id = status["id"]
+
+    payload = {
+        "partId": part["id"],
+        "statusId": status_id,
+        "revisionTag": tag,
+    }
+    result = _post_json_with_confirm(sess, "content/versions", payload)
+    _finish(
+        sess,
+        "revision",
+        "%s/%s" % (part.get("ipn"), tag),
+        result,
+        rewrite_path="/parts/%s/%s/revs/%s"
+        % (
+            sanitize_segment(str((ctx.get("category") or {}).get("name"))),
+            sanitize_segment(str(part.get("ipn"))),
+            _target_segment(tag),
+        ),
+    )
+
+
+def do_create(sess, kind, name, ctx, kv):
+    """The create hook (dispatched by cmd/create.py): revision.py owns
+    the revision kind."""
+    if kind.name == "revision":
+        return _create_revision(sess, kind, name, ctx, kv)
+    raise UsageError(
+        "cannot create a %s here" % kind.name,
+        "the parent folder decides the kind - see 'create --help' "
+        "for the derivation table",
+    )

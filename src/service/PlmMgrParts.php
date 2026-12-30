@@ -66,7 +66,9 @@ class PlmMgrParts extends PlmMgrBase
         // create a new version object.
         try {
             $status = Status::byPk($db, 1); 
-            $version = Revision::createNew($part, $status, $part->ipn . ' / Rev. A', null);
+            // Auto-revision tag: plain "Rev. A" — no IPN prefix (tag convention
+// 2026-12-24: tags are IPN-free and slash-free, see Revision::save()).
+$version = Revision::createNew($part, $status, 'Rev. A', null);
             $version->save($db);
 
         } catch (Exception $e) {

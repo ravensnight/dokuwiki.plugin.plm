@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""plm - PLM console client (source entry script).
+
+Run directly from the source tree, or via `python3 -m plmcli` from
+tools/plm-cli/. Use `plm install` to create a small shim in
+~/.local/bin (or another directory) that points back at this tree.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from plmcli.cli import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -164,7 +164,7 @@ class Products {
                             // view is the "details" action in the Action
                             // column.
                             'select': false,
-                            "html": (item) => { return `<span>${item.part_description}</span><span class='small' >${item.revisionTag}</span>` }
+                            "html": (item) => { return `<span>${item.part_description}</span><span class='small' >${item.part_ipn} - ${item.revisionTag}</span>` }
                         },
                         {
                             'name': 'part_categoryId',

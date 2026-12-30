@@ -1,0 +1,557 @@
+# AGENTS.md — plm-cli (PLM console client)
+
+Agent-facing architecture and convention reference for `tools/plm-cli/`
+(the Python console client for the PLM DokuWiki plugin). User-facing
+documentation (usage, command reference, examples) lives in `README.md`;
+this file documents how the code is organized, which invariants must hold,
+and how changes are verified.
+
+Keep this file in sync with the code: when the architecture or a
+convention below changes, update the matching section in the same change.
+Rules marked **(frozen)** were verified against the plugin's actual API
+behavior — if one turns out wrong, fix the source plan and this section
+together.
+
+## 1. Stack & scope
+
+- Python >= 3.9, **standard library only** (no third-party dependencies,
+  no build step). Entry points: the `plm` source script and
+  `python3 -m plmcli` (both call `plmcli.cli.main()`).
+- Talks to the PLM plugin REST API only (`PlmClient` in `api.py`) — never
+  to SQLite or DokuWiki internals.
+- Two run modes share one command implementation:
+  - `plm` → interactive REPL (`shell.py`): persistent location, back
+    stack for `cd -`/`back`, state-changing commands are confirmed
+    (`Proceed? [y/N]`).
+  - `plm <command> [path] [flags]` → single-shot (`cli.py`): no state,
+    writes run directly (no confirmation).
+- The local commands (`install`/`uninstall`, `cmd/local.py`) are the only
+  ones that run before config/auth is touched — they are pure file
+  operations (`install.py`).
+- Global flags are parsed with `parse_known_args()` on purpose (an
+  argparse positional would drop tokens after a flag); everything not
+  recognized is the command line, in order.
+
+## 2. Layout
+
+| File | Responsibility |
+|---|---|
+| `plmcli/cli.py` | arg parsing, REPL bootstrap, single-shot dispatch, `path_first` path extraction |
+| `plmcli/shell.py` | interactive REPL: prompt (path rendered through `colorize_path`, abbreviated to the last 3 segments), readline tab-completion (the revision sub-path vocabulary below a revision node mirrors `REV_SUBPATHS`; `candidates` is a leaf — no child tokens; a later word carrying a `/` is completed at EVERY depth via `_absolute_candidates`/`_relative_candidates` — the prefix's own location, relative anchored at the current one, so `ls revs/R<tab>` → `revs/Rev.-A`), command loop, confirm wiring |
+| `plmcli/session.py` | `Session` dataclass, `parse_flags`, `emit`, shared render/confirm helpers, `COMPLIANCE_STATUSES`, REGISTRY assembly, `find_command`/`match_command`/`check_context`/`dispatch` |
+| `plmcli/api.py` | `PlmClient` (HTTP, `get`/`put_json`/`post_json`/`post_multipart`/`delete`/`fetch_file`, response cache + `clear_caches`) and `ApiError` |
+| `plmcli/config.py` | config resolution (flags > env `PLM_CLI_*` > config file), `Config`, `ConfigError`; `Config.colors` carries the raw optional `colors` override block (a non-object block is a `ConfigError`, per-key merges happen in `display.build_palette`) |
+| `plmcli/location.py` | `Location` (path → `kind` + segments + `root_seg`/`edge_steps`), `Location.seg_kinds()` (the per-segment object-kind color key, derived from the parse grammar + `REV_SUBPATHS` — kept next to `_classify` so grammar and colors change together), `sanitize_segment`, `composite_segment`, `join_path`, `REV_SUBPATHS`, `ModelError`/`NotFound` — the path grammar of plan 2026-12-30 (§7) |
+| `plmcli/model.py` | `Model`: cached API access + all lookups (`find_*`, `resolve`, `_walk_edges`, `revision_context`, `part_by_id`, `find_used_in_parent`, …) |
+| `plmcli/display.py` | `Palette` (ANSI, incl. `italic`; `for_kind(kind, text)`), the object-kind color system (plan 2026-12-30 object-colors): `KIND_COLORS` (the single source of truth — one color per object kind), `CHILD_COLOR_KEYS` (location kind → the entry kind below it), `build_kind_colors`/`build_palette` (config `colors` overrides merged over the defaults, invalid single specs warn instead of crashing), `colorize_path` (the prompt/pwd path renderer), plus `render_table`, `kv_table` (optional `italic_keys`), `render_tree`, `compliance_badge`, `qty_text`, … |
+| `plmcli/fields.py` | `EDITABLE_FIELDS` (Location-kind → the fields `set` can change); flat, no imports — `get` italicizes the keys outside it |
+| `plmcli/install.py` | install/uninstall of the tool shim (no API) |
+| `plmcli/cmd/` | one file per command: handler function(s) + a `COMMANDS` list (see §4) |
+| `plmcli/cmd/command.py` | the `Command` dataclass (self-contained, §3) |
+| `plmcli/cmd/errors.py` | the `CommandError` hierarchy + `raise_from_api` (self-contained, §3) |
+| `plmcli/contexts/` | one module per object type (root of the unification plan 2026-12-30): the per-kind logic (`list`/`get`/`set`/`create`/delete info, revision: upload/assign/remove/tree); `cmd/` keeps parsing + registry and dispatches via `contexts.for_kind(kind)` (see §3) |
+| `plmcli/contexts/shared.py` | helpers used by more than one context (listing emitter, segment builders, set parsing, location rewrite, resolvers, create finisher) plus the read-only listing-target helpers of plan `2026-12-30-plm-cli-ls-targets` (`_resolve_target`, `_entries`, `_list_star` — `ls <target>`/`get <target>`/`ls *`); the `_seg` collision is resolved (`_seg` = BOM-node builder, `_seg_or_none` = the old delete.py name builder) |
+
+### 2.1 The object-kind color system (plan 2026-12-30 object-colors)
+
+One color per object kind, the same everywhere — the REPL prompt path,
+`pwd` and every listing. Rules that must hold when touching display code:
+
+- `KIND_COLORS` in `display.py` is the **single source of truth** for the
+  defaults; every render site goes through `Palette.for_kind(kind, text)`
+  (or `colorize_path` for paths). All structure/virtual folders are the
+  `folder` group (dim gray) so the objects jump out.
+- **Plain listings** (`_emit_listing`) derive the entry kind from
+  `child_color_key(sess.location.kind, …)` — callers pass no color hint.
+  **`-l` tables** color the FIRST cell with the object's own kind.
+  Success/confirm messages keep the plain blue accent (deliberately out
+  of the kind system).
+- **Prompt/pwd** render through `colorize_path(pal, loc, last=…)`; the
+  per-segment kind comes from `Location.seg_kinds()`, which mirrors the
+  `_classify` grammar + `REV_SUBPATHS` vocabulary — when the path grammar
+  changes, `seg_kinds()` changes with it (they live side by side in
+  `location.py` for exactly that reason).
+- The config file's optional `colors` block (README "Colors") is a strict
+  override layer: missing block/file → silent defaults; a single invalid
+  spec → stderr warning + default kept; a non-object block → `ConfigError`.
+  `--no-color`, non-TTY stdout and `--json` stay color-free; completion
+  candidates are always plain.
+- `render_table` pads via `_visible_length` (strips ANSI), so pre-colored
+  cells never shift columns.
+
+## 3. Import rules (circular import — read before touching imports)
+
+`session.py` ends with `from .cmd import COMMANDS`, which starts the `cmd`
+package while `session.py` is still initializing. Therefore:
+
+1. Every name a `cmd/` module imports from `..session` must be defined in
+   `session.py` **above** that line (the "registry assembly" section marks
+   the boundary).
+2. `cmd/command.py` and `cmd/errors.py` are **self-contained**: they must
+   not import anything from `..session`.
+3. In `cli.py`/`shell.py`, `from .session import …` must come **before**
+   `from .cmd.errors import …` (importing `.cmd.errors` first would start
+   the `cmd` package while `session.py` has not run yet).
+4. Names defined in `session.py` **below** the `from .cmd import …` line
+   (REGISTRY, `find_command`, `match_command`, `check_context`, `dispatch`)
+   must not be imported at module level by `cmd/` modules — lazy-import
+   them inside the handler (pattern: `cmd/help.py`).
+
+`session.py` itself never imports `cmd.command`: it uses command objects
+from the REGISTRY without naming the class.
+
+### 3.1 The `contexts/` package (plan 2026-12-30 `plm-cli-unified-revision-contexts` Phase A)
+
+One module per object type (`workspaces`, `part`, `supplier`, `revision`,
+`product`, `document`, `masterdata`); a folder lives in the module of the
+object it lists (`revs` → `part.py`, `assigned` → `revision.py`, …).
+`cmd/<name>.py` keeps argument parsing + the `COMMANDS` registry and
+becomes a thin dispatch stub: `contexts.for_kind(sess.location.kind)` →
+call the hook the context offers. The kind → module table and the lazy
+`for_kind` (importlib, runtime lookup) live in `contexts/__init__.py`.
+
+**Hooks (the implemented contract):** each context module offers the
+hooks its object type supports — `list_content(sess, long)` (`list`),
+`current_json(sess)` (the `get` data; the human-readable rendering stays
+in `cmd/get.py::_human`), `do_set(sess, args, flags)` (`set`),
+`do_create(sess, kind, name, ctx, kv)` (`create`, added after Phase A —
+see below) and `delete_info(sess, loc, tctx)` (cascade counts + REPL
+prompt + fallback path for `delete`). Not every module offers all of
+them: `workspaces` is list+get only (pure collections/folders) and
+`supplier` has no `do_set` (supplier rows carry no editable fields — cf.
+`fields.py`). Which kinds a command accepts (the supported-kind set) is
+per-command gate logic and stays in the `cmd/` modules; an unsupported
+kind reaches the same `UsageError` text as before the refactor.
+
+**`create` moved into the contexts (2026-12-30, user decision after
+Phase A):** the per-kind POST handlers live in the context modules as a
+`do_create(sess, kind, name, ctx, kv)` hook; `cmd/create.py` keeps the
+argument parsing, the derivation table (`_derive_kind`), the mandatory
+checks, the keyword guards and the help text, and dispatches via
+`_CREATE_MODULE` (create kind → context module) →
+`contexts.module(...).do_create(...)`. `create` still does not fit the
+`for_kind(sess.location.kind)` shape — it is not `path_first` and the kind
+comes from the *parent* folder — so its dispatch table is keyed by the
+DERIVED kind name, not by the current location kind. The cross-kind
+helpers (`_finish`, `_target_segment`, `_find_company_type`,
+`_find_revision_ref`) live in `contexts/shared.py`; the enum-only
+`_ENUM_VIEWS`/`_flag01` live in `contexts/masterdata.py`. Verified with a
+create+delete round-trip per context module (the golden-output diff only
+covers the read-only paths). Known pre-existing server bug found by the
+smoke: creating a variant WITHOUT `root=` inserts the row but the
+response transform crashes (`Variant::fetchRevision` →
+`Revision::byPK(null)`, no null guard) — plugin-side, independent of the
+CLI (proven by a stash test with the pre-move code).
+
+Import rules (they extend the rules above — the contexts layer obeys the
+same circular-import law as `cmd/`, plus one extra):
+
+1. `contexts/` modules import from `..session` **only** names defined
+   *above* the registry-assembly line in `session.py` (the same law as
+   `cmd/`).
+2. `contexts/` modules import `..model`, `..location`, `..display`,
+   `..fields` and `cmd.errors` (self-contained) — **never**
+   `cmd.command` or cmd handlers.
+3. The direction is strictly `cmd/` → `contexts/`: a context module never
+   imports a cmd module except the self-contained `cmd.errors`.
+4. `contexts/__init__.py` binds **no** `..session` name at import time
+   (the lazy `for_kind` lookup is the reason: context modules load at
+   runtime via importlib, long after `session.py` finished
+   initializing).
+5. `cli.py`, `shell.py`, `session.py`, `api.py`, `config.py`,
+   `install.py`, `display.py`, `location.py`, `model.py`, `fields.py`
+   stay independent of `contexts/` (Phase A moves nothing into them;
+   Phase B touches `location.py`/`model.py`/`fields.py` only).
+
+Cross-context helpers live in `contexts/shared.py` (the former private
+helpers of `cmd/list.py`, `cmd/set.py`, `cmd/assign.py`, `cmd/delete.py`
+and `cmd/create.py`); cmd modules and context modules both import them
+from there — never from each other.
+
+## 4. Command conventions
+
+- A command = one `plmcli/cmd/<name>.py` with handler function(s)
+  `cmd_<name>(sess, args, flags)` and a `COMMANDS = [Command(...), …]`
+  list.
+- Registering a new command: add the module to `cmd/__init__.py`
+  (import alias `_NAME` + append to the `COMMANDS` tuple — that order is
+  the help/completion order).
+- `Command` fields (see `cmd/command.py`): `name`, `handler`,
+  `description` (help table), `aliases`, `usage`, `detail` (long help),
+  `example`, `context` (`any` | `revision` — enforced by
+  `check_context`; the old `bom` context is gone, tree/assign/remove/
+  upload all use `revision`),
+  `flags` (`((name, has_value, default) | (name, has_value, default,
+  short), …)` — the name carries **no leading dashes**: `("qty", True,
+  None)` is `--qty`; `parse_flags` strips `--` from the token before the
+  lookup, so a `"--qty"` spec silently becomes an "unknown flag" — found
+  by the live round-3 test. The optional 4th element `short` is a
+  single-letter alias **without** the dash (`"l"` for `-l`); `parse_flags`
+  resolves single-dash 2-char tokens through it, and `cli.py`
+  `_extract_path` skips such tokens so they are never mistaken for the
+  path_first location (a value-taking short flag skips flag AND value),
+  `path_first` (single-shot: the first positional is the location path),
+  `write` (state-changing → confirm in the REPL), `local` (no
+  config/auth), `repl_only`.
+- `<command> --help|-h` routes to that command's own detail help in BOTH
+  run modes: `session.dispatch` rewrites the tokens to `help <command>`
+  (no command defines its own `-h`/`--help` flag, so the rewrite is
+  conflict-free); `cli.py::_route_command_help` additionally pre-scans the
+  single-shot argv because argparse would otherwise swallow `--help`
+  before command parsing.
+- **`list`/`get` target mode + `ls *`** (plan
+  `~/AI/plans/02-working/2026-12-30-plm-cli-ls-targets.md`): a single
+  `list`/`get` argument is a TARGET — `contexts/shared.py::_resolve_target`
+  resolves it against the current location and the handler swaps
+  `sess.location`/`sess.resolved`, renders, and restores in `finally`
+  (Linux `ls` peek; a failing target leaves the session untouched).
+  `get` is fields-first: a field of the current object always wins over a
+  target of the same name. `list *` (and only `list`) runs
+  `_list_star` — one section per sub-directory via `_entries` (a
+  deliberately independent, read-only per-kind table, so the context
+  render paths stay untouched); `list **` is a hard-cut UsageError.
+  `cli.py::_extract_path` passes the positional tokens `*` and `**`
+  through as arguments (never as path_first paths), so single-shot
+  `plm list '*'` works (the shell must quote the star) and other
+  path_first commands receive the stars in args → their normal usage
+  errors.
+- Errors are **raised, not printed**: `UsageError` / `NotFoundError` /
+  `ApiFailure` (+ `raise_from_api`) from `cmd/errors.py`; both run modes
+  translate `CommandError.code` into the process exit code (§5).
+- Output goes through `emit(sess, text, json_data=…)` (JSON-mode aware) —
+  never raw `print` for command results.
+
+## 5. Exit codes (frozen)
+
+`0` ok · `1` usage · `2` auth (HTTP 401) · `3` not found (404 + `NotFound`)
+· `4` API error (403, 5xx, …). Mapped in `cmd/errors.py`
+(`raise_from_api`); `ExitRequested` is a `CommandError` with code 0 (clean
+REPL end).
+
+## 6. Write-command rules (frozen, verified against the plugin API)
+
+Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
+(verified 2026-12-26/27 against `PlmMgrParts::update`,
+`PlmMgrVersions::update`, `PlmMgrDocuments::update`, `PlmMgrBOM::update`).
+
+- **Confirm:** in the REPL every write goes through
+  `_put_with_confirm` / `_post_with_confirm` (`Proceed? [y/N]`);
+  single-shot runs directly.
+- **Cache invalidation:** after every successful write call
+  `sess.model.client.clear_caches()` **and** `_refresh_resolved(sess)`
+  (re-resolves the current location into `sess.resolved`) so the next
+  `list`/`get` shows the new state (same as `refresh`). `clear_caches()`
+  alone is not enough: `sess.resolved` is the snapshot taken when the
+  location was entered, and `get` renders from it.
+- **Full vs partial PUT (verified plugin semantics):**
+  - `PUT content/parts/<id>` is **not partial** — it always writes
+    `ipn`, `description`, `categoryId`. GET the part first, send the
+    full payload with the changed field.
+  - `PUT content/products/<id>` is **not partial** — it always writes
+    `name` (required, empty rejected) + `description`. GET the product
+    first, send the full payload with the changed field.
+  - `PUT content/versions/<id>`, `PUT documents/<revId>/<docId>` and
+    `PUT content/variants/<id>` **are partial** — send only the changed
+    keys (the variant service guards every key with `isset()`; `name`
+    must not be empty when present).
+  - `PUT content/partmanu/<id>` **is partial** (`description`/`url`/
+    `manufacturerId` are isset()-guarded) **but always requires `mpn`** —
+    the server reads it unguarded and rejects empty values; the client
+    therefore always sends the (possibly unchanged) live MPN number.
+    `url` blank → the server clears the column (`normalizeUrl`);
+    non-blank must be a valid http(s) URL. MPN uniqueness is global
+    (`assertMpnFree`, own row excluded) and a part may only carry one row
+    per manufacturer (`hasManufacturer` check) — both server-side,
+    duplicate → exit 4.
+- **BOM structure** `PUT content/bom/<childRevId>`: `quantity > 0` =
+  upsert (assign), `quantity = 0` = remove (never null). `variantIDs`
+  has **replace semantics** and the server reads it via direct subscript:
+  the key is always present — explicit `null` when there is nothing to
+  assign, **never `[]`** (an empty list is not null and would delete all
+  `plm_part_item_variant` rows of the node).
+- **`set` on a BOM edge** (`<parent>/assigned/<child>` or
+  `<child>/used-in/<parent>`, plan 2026-12-30 §2.5): the edge context
+  (`resolved["edge"]` — parent_id, child_id, link: quantity/designators/
+  variantIDs) is resolved by `Model._walk_edges` walking `loc.edge_steps`
+  (each `assigned` step resolves the child over the unique parent->child
+  link via `find_bom_node`, variant-filtered; each `used-in` step
+  resolves the parent over the reverse link via `used_in` +
+  `find_used_in_parent`; the LAST step's link is the edge context). The
+  edge fields (`qty`/`designators`/`variants`) are settable ONLY where an
+  edge resolves; the revision fields (rohs/reach/tag/status) work on
+  EVERY revision node with or without an edge (`contexts/revision.py
+  do_set` dispatches on the field, not the location). `set qty=0` is
+  rejected client-side (that is `remove`), `set designators=` with an
+  empty value clears the column (the key is always sent), `set
+  variants=` needs >= 1 name and reuses `assign._resolve_variant`. The
+  `variantIDs` key is always present (`null` = keep) so a
+  qty/designators PUT cannot touch the assignments. The old flat
+  `/bom/<root>/<child>` form and the "node with several parents → path
+  parent" rule are gone (hard cut).
+- **`set` on an MPN row** (`/parts/<cat>/<ipn>/mparts/<mpn>`): edits the
+  manufacturer part row itself (`desc`/`url`/`mpn`/`company`); the
+  supplier rows are the collection below (`…/sparts`), not an attribute.
+  The PUT always carries the (possibly unchanged) `mpn` number (server
+  requires it); `set url=` (empty) clears the URL, a non-blank URL must
+  use http(s) (client-side prefix check, exit 1; full validation server-
+  side, exit 4). `company=` resolves via `_find_company` from
+  `contexts/shared.py` (the MPN set handler lives in `contexts/part.py`).
+  The
+  current object of the `mpn` kind is the row itself (`get` returns
+  `resolved["mpn"]`, not the supplier list).
+- **Location rewrite:** `set tag=` / `set ipn=` / `set category=` (part) /
+  `set name=` (product/variant/master-data entry) / `set mpn=` (MPN row)
+  rewrite `sess.location`/`sess.resolved` to the new (sanitized) path —
+  validate first via `Location.parse` + `model.resolve` — and announce
+  `location now: …`. **No back-stack push** (it is not a `cd`; single-shot
+  has no stack).
+- **Resolver choice:** lookups in write commands use the `NotFound`-based
+  `Model.find_*` methods (unknown → exit 3 with candidates), never
+  `session._resolve_doc_category` (which exits 1 and passes numeric
+  strings through).
+- **Category fields cannot be cleared via the API (verified 2026-12-28):**
+  `PlmMgrParts::update` applies `categoryId ?? 1` (a missing/null value
+  silently becomes category 1), and `PlmMgrDocuments::update` treats a
+  missing/null/empty `categoryId` as "no change" (unknown values degrade to
+  the default category via `resolveCategoryId`). The client therefore
+  rejects empty `category=` values (exit 1) and always sends the explicitly
+  resolved id — there is no "clear category" operation.
+- **Create (round 4, plan
+  `~/AI/plans/02-working/2026-12-28-plm-cli-create-commands.md`; reworked
+  2026-12-29 by plan `~/AI/plans/02-working/2026-12-29-plm-cli-create-shortform.md`
+  R2 — strict mkdir semantics, verified live):** `create <target>
+  [key=value …]` — the target path's LAST SEGMENT is the new object's name
+  and its PARENT FOLDER decides the kind (`_derive_kind`, a pure table over
+  `parent.kind` + `parent.masterdata_sub`): `parts`/`category` → `part`,
+  `revs` → `revision`, `mparts` → `mpn`, `sparts` → `spn`, `products` →
+  `product`, `product` → `variant`, `masterdata-sub`
+  pcats/firms/ctypes/dcats/stats → `category`/`company`/`company-type`/
+  `doc-category`/`status`. **No kind parameter of any form** (no kind
+  token, no `-o`, no `-k` — the R1 `-o/--object` form was superseded the
+  same day and the old forms fail naturally). `create` is NOT
+  `path_first`: `cmd_create` joins the target onto the current location
+  itself (`join_path`), so REPL and single-shot behave identically (the
+  single-shot location is always `/`). Resolution order: bare `create` →
+  context overview for the CURRENT location only (K2); the first argument
+  must not contain `=` (usage error); the target must end with a name
+  segment (`.`/`..`/self-resolution → exit 1); no derivation → exit 1 with
+  a hint; keyword guards (exit 1, compared against the RAW name
+  casefolded): revision tags `bom`/`docs`/`used-in`/`assigned`/
+  `candidates`/`assignable`/`part` (2026-12-30: `assigned`/
+  `candidates` guard the sub-path vocabulary; `bom` stays guarded as a
+  historical name, `assignable` likewise — the folder was renamed to
+  `candidates` the same day), MPN number `sparts`; a parent of
+  kind `assigned`/`used-in`/`rev-part` gets the explicit out-of-scope
+  hint (create + assign in one step is not supported — create under
+  `.../revs`, then `assign`);
+  **verbatim quoted names (R3 Change 4):** the leading positional tokens
+  are joined into the target (a shell-quoted name with spaces is its own
+  token — `create /parts/MAN "CLI Test Part"`), the last one is the name
+  and is sent verbatim; the location rewrite uses `_target_segment`
+  (name with whitespace → verbatim segment, clean name →
+  `sanitize_segment`); `/bom` composite segments stay sanitized;
+  mandatory KVs the context cannot derive are checked
+  BEFORE any network round (exit 1): `category=` for a part outside
+  `/parts/<cat>`, `company=` for an MPN, `supplier=` for an SPN, `type=`
+  for a company. The parent must exist (`model.resolve` → exit 3 on a
+  miss). Contract defaults: enums create with `active=1` unless overridden
+  (the server defaults to inactive); revision defaults `status=` to
+  `In Progress` (id 1); `create part` reports the server-created `Rev. A`
+  auto-revision in the success message (the location stays on the part, no
+  rewrite to the auto-revision). `DELETE content/<view>/<id>` answers
+  `null` (`PlmClient.delete`).
+- **Delete (R3 target form, plan
+  `~/AI/plans/02-working/2026-12-29-plm-cli-delete-set-quoting.md`
+  Change 2; breaking hard cut 2026-12-30):** `delete <target> [--yes]` —
+  the target is a **single-object path**, joined onto the current location
+  (`join_path`, resolves `.`/`..`), parsed (`Location.parse`) and resolved
+  (`model.resolve`) exactly like a create target; the object kind follows
+  from the target location kind (`_delete_kind_for`: part, revision, mpn,
+  spn, product, variant, document, category (`/parts/<cat>` AND
+  `/masterdata/pcats/<name>`), doc-category (`…/docs/<doc-cat>` AND
+  `/masterdata/dcats/<name>`), company/company-type/status via the
+  `masterdata-entry` subfolder). Folder/collection targets → exit 1
+  ("only single objects can be deleted"). A revision is deleted
+  **globally in every tree** (plan 2026-12-30 §2.5): edge nodes
+  (`<rev>/assigned/<seg>`, `<rev>/used-in/<seg>`) are kind `revision`,
+  so `delete` on one deletes the whole revision — the confirm suffix
+  warns and points at `remove` (the suffix keys off the TARGET
+  resolution `tctx["edge"]`, not the current location). The
+  `assigned`/`used-in` folders and the `<rev>/part` hard link are not
+  deletable objects (folder reject / hard link). `delete` is NOT `path_first`
+  anymore (like `create`); the old kind-token forms are gone. Bare
+  `delete` → context overview (object you stand on + the target-shape
+  table). Resolution order: bare → overview; >1 positional → usage error
+  (quoting hint); `--yes` gate BEFORE the location resolution (exit 1);
+  parse error → usage error; resolve miss → exit 3. The kind handlers
+  (`_delete_*`) receive `(sess, loc, tctx)` and compute the cascade counts,
+  the REPL prompt suffix and the fallback path from the TARGET context
+  (`_current_refs_object` decides when the current location must be
+  rewritten — kind-aware id comparison). The per-kind delete-info
+  builders live in the context modules: product/variant via
+  `contexts.for_kind`, the five master-data enum kinds via
+  `contexts.module('masterdata').delete_info` (the enum kind follows
+  from the TARGET location — a category object is deletable through
+  `/parts/<cat>`, where that location kind lives in the workspaces
+  context). `delete.py` imports `_announce_move`/`_rewrite_location`/
+  `_MD_SUB_KIND` from `contexts/shared.py`.
+- **Delete semantics (verified 2026-12-29):** server-side cascades exist
+  only for part→revisions, mpn→spn rows and document→stored file (SQLite
+  FK enforcement is OFF — `PRAGMA foreign_keys=0` — so orphan rows, e.g.
+  MPN rows left behind by a part delete, are documented server behavior in
+  the delete help, not fixed by the CLI). After a successful delete: cache
+  invalidation + location rewrite — when the current location's object is
+  gone (or hangs below it), fall back to a sensible parent (announced like
+  every rewrite; `_current_refs_object` in `cmd/delete.py`).
+- **`--yes` (delete, single-shot):** `delete` **requires** `--yes` in
+  single-shot; the check runs before any network round (exit 1 with a hint
+  otherwise). In the REPL the confirm question carries the cascade note;
+  `--yes` skips the prompt there too.
+- **Master-data entry set (R3 Change 3, plan
+  `~/AI/plans/02-working/2026-12-29-plm-cli-delete-set-quoting.md`;
+  breaking hard cut 2026-12-30):** `set` works AT the entry location
+  (`/masterdata/<sub>/<name>` → kind `masterdata-entry`): `name=`/
+  `desc <text>`/`active=0|1`/`sortorder=<n>` on every enum; part
+  categories also `composite=0|1`/`rohsRequired=0|1`/`reachRequired=0|1`
+  (`_MD_ENTRY_FIELDS`, keyed by the resolved long sub — wrong flag on
+  wrong enum → exit 1 with a hint; companies have no active/sortorder
+  column → same). The old kind-token form (`set <kind> <name> …` at a
+  `masterdata-sub` folder, `_MD_KINDS`/`_resolve_md_entry`) is gone. The
+  enum PUTs are partial (the live `name` rides along — the category
+  service reads `$inputData['name']` unguarded; the others are
+  isset()-guarded); the COMPANY PUT is NOT partial
+  (`PlmMgrCompanies::update` always writes name (required) /
+  description / typeId — a missing key would CLEAR them — the full live
+  payload is sent). `set name=` renames: collision check against the
+  enum list (`match_name`, own id excluded → exit 3), then location
+  rewrite to the new sanitized segment (`_rewrite_location`/
+  `_announce_move`).
+
+## 7. Location model
+
+`Location.parse(path)` classifies the path into a `kind` (the single
+source of truth for context checks): `root`, `parts`, `category`, `part`,
+`mparts`, `mpn`, `sparts`, `spn`, `revs`, `revision`, `assigned`,
+`used-in`, `candidates`, `rev-part`, `docs`, `docs-cat`, `document`, `bom-root`,
+`products`, `product`, `variant`, `masterdata`, `masterdata-sub`,
+`masterdata-entry`. The old kinds `rev-bom` and `bom` are GONE (hard cut
+2026-12-30, plan `2026-12-30-plm-cli-unified-revision-contexts` §2).
+
+- **One revision object everywhere** (§2.4): a revision is the same
+  object in the parts tree (`/parts/<cat>/<ipn>/revs/<tag>`), under
+  `/bom/<seg>` (unfiltered) and under a product tree
+  (`/products/<name>/<variant>/<seg>`, variant-filtered) — all three are
+  kind `revision`. Below EVERY revision node the same sub-path vocabulary
+  applies (`REV_SUBPATHS`, §2.1): `assigned` (BOM children folder),
+  `candidates` (candidate-revisions folder, `content/bom?parentId=`,
+  a LEAF — children raise a ModelError; added 2026-12-30 by plan
+  `2026-12-30-plm-cli-ls-targets`), `used-in` (parent BOMs folder),
+  `docs`, `part` (hard link to
+  `/parts/<cat>/<ipn>`).
+- **Edge steps** (§2.5): `<seg>/assigned/<seg>` and
+  `<seg>/used-in/<seg>` nest arbitrarily; the chain lands in
+  `loc.edge_steps` as `(direction, composite segment)` pairs and
+  `root_seg` holds the segment directly below the tree root.
+  `Model._walk_edges` resolves each step (assigned → `find_bom_node`
+  over the unique parent->child link, variant-filtered; used-in →
+  `used_in` + `find_used_in_parent` over the reverse link) and puts the
+  LAST step's link into `resolved["edge"]` (parent_id, child_id,
+  quantity, designators, variantIDs). Edge nodes are kind `revision`
+  with non-empty `edge_steps`; the variant filter is a property of the
+  tree root and passes through every step.
+- **`rev-part`** (`<rev>/part`) is a hard link to a PART — kind
+  `rev-part`, in `model.REV_KINDS` but NOT in `Location.in_revision`;
+  `cd` normalizes it to `/parts/<cat>/<ipn>` (`cmd/cd.py::_go`).
+- Hard cut (2026-12-30, §2.7): the flat `/bom/<seg>/<seg>` chains, the
+  `<tag>/bom` hard link and the kinds `bom`/`rev-bom` raise a
+  ModelError/UsageError pointing at the new form.
+- Revisions live under the part's `revs/` folder:
+  `/parts/<cat>/<ipn>/revs/<tag>` (since 2026-12-29; the part is a pure
+  container like `/products`, the revision context is unambiguous).
+- A single supplier row is addressable since R3 Change 2 (2026-12-30):
+  `/parts/<cat>/<ipn>/mparts/<mpn>/sparts/<spn>` → kind `spn` (field
+  `spn`, resolved via `Model.find_spn` — `match_name` + id fallback,
+  mirrors `find_mpn`). It exists so `delete` can target one supplier row;
+  `get`/`list` render the row.
+- `/masterdata/<sub>/<name>` is a `masterdata-entry` — one enum row
+  (since 2026-12-30, R3 plan `2026-12-29-plm-cli-delete-set-quoting`
+  Change 1; the field `entry` carries the raw segment). `model.resolve`
+  fills `masterdata_sub` + `md_entry` (via `Model.find_md_entry`) for
+  it; unknown subs stay a hard ModelError, entries have no children.
+  `get` renders the entry row (key-value table; `EDITABLE_FIELDS`
+  `masterdata-entry`), `set` works at it since Change 3 of the same plan
+  (`name=`/`desc`/`active=`/`sortorder=`, categories also
+  `composite=`/`rohsRequired=`/`reachRequired=` — see §6).
+- `in_revision` = `kind ∈ {revision, assigned, candidates, used-in, docs,
+  docs-cat, document}` (a revision is the current object somewhere below —
+  edge nodes included; `rev-part` is a hard link to a PART, not a revision
+  context; `revs` is the folder, not the revision — it resolves `part`
+  only). `in_bom` is GONE (the `bom` kind does not exist anymore).
+- Path segments are sanitized (`sanitize_segment`); composite BOM-node
+  segments (tree root + every edge step) are `<ipn> - <tag>`
+  (`composite_segment`).
+- **Name matching (R3 Change 1):** `model.match_name(segment, display)`
+  is the single matching convention — a segment addresses a display name
+  when it equals it casefolded (raw: a shell-quoted name keeps its
+  spaces, e.g. `"CLI Test Part"`) **or** equals the display name's
+  sanitized segment (`Rev.-B` addresses `Rev. B`). Applied in every
+  `Model.find_*` name resolver (category, part, revision, product,
+  variant, doc category, document, MPN, md entry) and in the local
+  `_find_company`/`_find_company_type` copies (create.py) and
+  `_find_company`/`_find_status` in `contexts/shared.py` (the `set name=`
+  collision check on master-data entries uses it too). Composite BOM-node segments
+  stay sanitized-only (`find_bom_node`/`find_bom_root_node` untouched).
+  Tab-completion still offers sanitized segments only (known limitation,
+  no fix in R3).
+- `model.resolve(location)` returns the context dict `sess.resolved`
+  (keys per kind, e.g. `part`, `revision`, `edge`, `document`, …;
+  `bom_node` is GONE — a revision node is `revision`, its link context
+  is `edge`); `model.revision_context(ctx)` /
+  `model.current_revision_id(ctx)` give the revision object/id from any
+  revision-ish context (`revision_context`: revision/assigned/candidates/
+  used-in/rev-part; `current_revision_id` adds the folders below and
+  documents).
+
+## 8. Verification
+
+There is no test suite; verify every change with:
+
+1. Import-cycle check:
+   `python3 -c "import plmcli.cli, plmcli.shell, plmcli.session, plmcli.cmd.command, plmcli.cmd.errors"`
+2. Offline smoke (no network needed): `plm --help`, `plm help`,
+   `plm help <cmd>`.
+3. Live read-only smoke against the test wiki: `plm config`, `plm list`,
+   `plm get …`.
+4. Write commands: run in the REPL (confirm `y`) **and** single-shot,
+   verify the effect read-only right after, then **revert** it (full
+   Seq-4 test plan in the write-commands plan file).
+
+Test environment (recreated on demand; the password is never written into
+any file or the repo):
+
+```
+# config (write once)
+mkdir -p /tmp/opencode/plmcli-test
+echo '{"url": "http://wiki", "user": "syntheadSuper"}' > /tmp/opencode/plmcli-test/config.json
+
+# run (password = line 2 of the credential file)
+cd tools/plm-cli
+PLM_CLI_CONFIG=/tmp/opencode/plmcli-test/config.json \
+PLM_CLI_PASSWORD="$(sed -n '2p' ~/.config/dokuwiki/plm/credentials)" \
+python3 plm …
+```
+
+## 9. Git & change discipline
+
+- Commits for plm-cli changes touch `tools/plm-cli/` only; other dirty
+  files in the wiki repo stay uncommitted (they are someone else's
+  context).
+- No push without an explicit request; commit and push are separate
+  actions.
+- Commit messages: what + why, imperative subject with a `plm-cli: …`
+  prefix, one logical change per commit.
+- No new dependencies, no new frameworks; standard library only
+  (Python >= 3.9).
+- `README.md` = user documentation (usage, command reference) — update
+  it when the command surface changes; this file = the architecture
+  reference.

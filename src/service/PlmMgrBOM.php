@@ -6,6 +6,16 @@ class PlmMgrBOM extends PlmMgrBase {
     public function getData(array $params): ?array
     {
         $db = PlmDB::get();
+
+        // plm-cli round 2+3: reverse BOM (used-in). Query-parameter form —
+        // the path form content/bom/usedin/<id> is not addressable with the
+        // generic ContentApi grammar (nodePath[1] is always mapped to 'id').
+        // Checked before the id/parentId/variantId branches.
+        $usedin = $params['usedin'] ?? null;
+        if ($usedin !== null && $usedin !== '') {
+            return $this->getUsedIn($db, (int)$usedin);
+        }
+
         $key = $params['parentId'];
         $pid = $this->id($params);
         $variantId = $params['variantId'] ?? null;
@@ -132,6 +142,43 @@ class PlmMgrBOM extends PlmMgrBase {
 
         return NULL;
     }    
+    /**
+     * plm-cli round 2+3: reverse BOM — every BOM item row that uses the
+     * given revision as a child (GET content/bom?usedin=<revisionId>).
+     *
+     * One payload object per parent item row, built with
+     * WebObjectsFactory::buildBOMNodeData (no variant filter — the CLI
+     * wants every usage; product/variant names are resolved client-side
+     * from the variant/product caches, the variant payload carries the
+     * productId).
+     *
+     * @param int $childRevId plm_part_revision.id of the queried revision
+     * @return array list of BOM node objects (empty when the revision is
+     *               used by no parent BOM)
+     */
+    protected function getUsedIn(PlmDB $db, int $childRevId) : array {
+
+        /** @var PartItemRef[]|null */
+        $itemRefs = PartItemRef::byChildVersionId($db, $childRevId);
+        if ($itemRefs === null) {
+            return [];
+        }
+
+        $res = [];
+        foreach ($itemRefs as $itemRef) {
+
+            /** @var Revision|null */
+            $parent = Revision::byPk($db, $itemRef->parentVersionId);
+            if ($parent === null) {
+                continue;
+            }
+
+            $res[] = WebObjectsFactory::buildBOMNodeData($parent, $itemRef);
+        }
+
+        return $res;
+    }
+
     /**
      * Find all revisions that can be assigned to the given $parentKey
      */

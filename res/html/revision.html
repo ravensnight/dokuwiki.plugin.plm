@@ -5,7 +5,7 @@
 
     <template x-if="revision != null">
         <section class="details">
-            <h2 x-text="`Revision: ${revision.revisionTag}`" ></h2>
+            <h2 x-text="`Revision: ${revision.part_ipn} - ${revision.revisionTag}`" ></h2>
 
             <ul class="breadcrumbs" x-show="breadcrumbs">
                 <template x-for="b in breadcrumbs" >
