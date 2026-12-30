@@ -212,8 +212,15 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   context overview for the CURRENT location only (K2); the first argument
   must not contain `=` (usage error); the target must end with a name
   segment (`.`/`..`/self-resolution → exit 1); no derivation → exit 1 with
-  a hint; keyword guards (exit 1): revision tags `bom`/`docs`/`used-in`,
-  MPN number `sparts`; mandatory KVs the context cannot derive are checked
+  a hint; keyword guards (exit 1, compared against the RAW name
+  casefolded): revision tags `bom`/`docs`/`used-in`, MPN number `sparts`;
+  **verbatim quoted names (R3 Change 4):** the leading positional tokens
+  are joined into the target (a shell-quoted name with spaces is its own
+  token — `create /parts/MAN "CLI Test Part"`), the last one is the name
+  and is sent verbatim; the location rewrite uses `_target_segment`
+  (name with whitespace → verbatim segment, clean name →
+  `sanitize_segment`); `/bom` composite segments stay sanitized;
+  mandatory KVs the context cannot derive are checked
   BEFORE any network round (exit 1): `category=` for a part outside
   `/parts/<cat>`, `company=` for an MPN, `supplier=` for an SPN, `type=`
   for a company. The parent must exist (`model.resolve` → exit 3 on a

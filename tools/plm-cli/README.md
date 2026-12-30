@@ -174,15 +174,24 @@ Optional attributes per kind (from `plm help create`): `desc=`, `active=0|1`
 
 ```text
 plm:/parts/MAN$ create CLI-PART desc='10k 1%'
+plm:/parts/MAN$ create "CLI Test Part" desc='10k 1%'   (quoted → verbatim)
 plm:…/CLI-PART/revs$ create Rev.-B status=In Progress
 plm:…/CLI-PART/mparts$ create ABC-123 company=Murata Electronics
 plm:/products/MC1210F$ create variant-a root=ELP-R10k-0805-0.125W/'Rev. A'
 plm$ create /masterdata/pcats/RES desc='resistors'    (absolute, anywhere)
 ```
 
-A name is one path segment — no spaces: a revision tag is written `Rev.-B`
-(the sanitized form); the display form `Rev. B` can be set afterwards with
-`set tag="Rev. B"`. Reserved names are rejected (exit 1): revision tags
+A name is one path segment. Without spaces it follows the sanitized
+convention (a revision tag is written `Rev.-B`; the display form
+`Rev. B` can be set afterwards with `set tag="Rev. B"`). **Names with
+spaces are shell-quoted and taken verbatim** (R3, 2026-12-30):
+`create /parts/MAN "CLI Test Part"` stores the IPN exactly as typed
+(spaces included), `create "Rev. CLI"` in a `revs/` folder stores the
+tag `Rev. CLI` — the quoted segment may also be the whole path
+(`create "/parts/MAN/CLI Test Part"`), and leading tokens are joined
+into the target. Created objects stay addressable by that name
+(`get "/parts/MAN/CLI Test Part"`). Reserved names are rejected
+(exit 1): revision tags
 `bom`/`docs`/`used-in` and an MPN number `sparts` (they would collide with
 sub-paths). Locations without an implied kind (`/`, `/bom…`, a part or
 revision itself, `…/mparts/<mpn>`, …) reject a create with exit 1 and a

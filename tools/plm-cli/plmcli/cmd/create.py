@@ -25,7 +25,14 @@ Progress, like the plugin's auto revision).
 
 Keyword guards keep objects addressable: a revision tag `bom`/`docs`/
 `used-in` and an MPN number `sparts` would collide with sub-paths and
-are rejected (exit 1).
+are rejected (exit 1). The guards compare the RAW name (casefolded).
+
+Quoted names (R3 Change 4): a shell-quoted target segment carrying
+whitespace is taken VERBATIM as the name (IPN, tag, product/variant/
+company/enum/MPN/SPN name include the spaces) — `create /parts/MAN
+"CLI Test Part"` and `create "/parts/MAN/CLI Test Part"` both work; the
+leading positional tokens are joined into the target, the last one is
+the name. A clean name keeps the sanitized-segment convention.
 
 After a successful create: caches are cleared, the context is refreshed
 and — where the new object has a path — the location is rewritten to it
@@ -80,7 +87,8 @@ KINDS = (
         name="revision",
         syntax="create <tag> [status=<name|id>]",
         where="inside a part's revs/ folder (/parts/<cat>/<ipn>/revs) — "
-        "the tag is the target's last segment (sanitized form)",
+        "the tag is the target's last segment (a quoted tag keeps its "
+        "spaces verbatim)",
         defaults="status=1 (In Progress)",
     ),
     Kind(
@@ -374,6 +382,16 @@ def _finish(sess, kind_name, label, result, note=None, rewrite_path=None):
 # -- the kind handlers (name from the target, ctx = resolved parent, kv) -------
 
 
+def _target_segment(name):
+    """The path segment for a location rewrite after create (R3 Change 4):
+    a name carrying whitespace stays VERBATIM (the quoted-name convention -
+    the resolver matches the raw display form, `model.match_name`); a clean
+    name keeps the sanitized-segment convention."""
+    if any(c.isspace() for c in name):
+        return name
+    return sanitize_segment(name)
+
+
 def _create_part(sess, kind, name, ctx, kv):
     model = sess.model
     cat_ref = (kv.get("category") or "").strip()
@@ -411,7 +429,7 @@ def _create_part(sess, kind, name, ctx, kv):
         rewrite_path="/parts/%s/%s"
         % (
             sanitize_segment(str(category.get("name"))),
-            name,
+            _target_segment(name),
         ),
     )
 
@@ -425,10 +443,11 @@ def _create_revision(sess, kind, name, ctx, kv):
             "create inside a part's revs/ folder "
             "(/parts/<cat>/<ipn>/revs)",
         )
-    # The tag IS the target's last segment (sanitized form, C1); the
-    # display form (e.g. 'Rev. B') can be set afterwards with
-    # set tag="Rev. B". A missing/empty tag is structurally impossible
-    # (the target must end with a name segment).
+    # The tag IS the target's last segment: a quoted tag keeps its spaces
+    # verbatim (R3 Change 4 — `create "Rev. CLI"` stores 'Rev. CLI'); a
+    # clean tag follows the sanitized-segment convention ('Rev.-B'). A
+    # missing/empty tag is structurally impossible (the target must end
+    # with a name segment).
     tag = name
 
     # User decision 2026-12-28: status default = id 1 (In Progress), the
@@ -453,7 +472,7 @@ def _create_revision(sess, kind, name, ctx, kv):
         % (
             sanitize_segment(str((ctx.get("category") or {}).get("name"))),
             sanitize_segment(str(part.get("ipn"))),
-            tag,
+            _target_segment(tag),
         ),
     )
 
@@ -466,7 +485,7 @@ def _create_product(sess, kind, name, ctx, kv):
         "product",
         name,
         result,
-        rewrite_path="/products/%s" % sanitize_segment(name),
+        rewrite_path="/products/%s" % _target_segment(name),
     )
 
 
@@ -501,7 +520,7 @@ def _create_variant(sess, kind, name, ctx, kv):
         rewrite_path="/products/%s/%s"
         % (
             sanitize_segment(str(product.get("name"))),
-            sanitize_segment(name),
+            _target_segment(name),
         ),
     )
 
@@ -547,7 +566,7 @@ def _create_mpn(sess, kind, name, ctx, kv):
         % (
             sanitize_segment(str((ctx.get("category") or {}).get("name"))),
             sanitize_segment(str(part.get("ipn"))),
-            sanitize_segment(name),
+            _target_segment(name),
         ),
     )
 
@@ -725,9 +744,11 @@ def _help_detail():
         "    a single-shot run starts at / (use absolute targets there)",
         "  - the target must end with a name segment: '.', '..' and a bare",
         "    'create' are rejected (exit 1)",
-        "  - a name is one path segment - no spaces (a revision tag",
-        "    'Rev.-B'; the display form 'Rev. B' can be set afterwards",
-        '    with set tag="Rev. B")',
+        "  - a name is one path segment: 'Rev.-B' (sanitized form) - or",
+        "    shell-quoted with spaces, which is then taken VERBATIM:",
+        '    create /parts/MAN "CLI Test Part" stores the IPN exactly as',
+        "    typed (spaces included); the leading tokens are joined into",
+        "    the target, the last one is the name",
         "  - KEY=VALUE tokens follow the target; unknown keys are rejected",
         "",
         "Derivation table (parent folder -> kind, last segment, required):",
@@ -738,6 +759,7 @@ def _help_detail():
         )
     lines.append("")
     lines.append("Examples:")
+    lines.append('  in /parts/MAN:        create "CLI Test Part" desc=\'10k 1%\'')
     lines.append("  in /parts/MAN:        create CLI-PART desc='10k 1%'")
     lines.append("  in .../revs:          create Rev.-B status=In Progress")
     lines.append("  in .../mparts:        create ABC-123 company=Acme")
@@ -774,15 +796,24 @@ def cmd_create(sess, args, flags):
         _show_context_overview(sess)
         return
 
-    # 2. the first argument is the target path; KEY=VALUE tokens follow
-    target = args[0]
-    if "=" in target:
+    # 2. the leading positional tokens form the target path; the first
+    #    KEY=VALUE token starts the attribute section. A shell-quoted name
+    #    with spaces is its own token (R3 Change 4): `create /parts/MAN
+    #    "CLI Test Part"` joins to the target /parts/MAN/CLI Test Part and
+    #    the name segment is taken verbatim (spaces included).
+    tparts = []
+    i = 0
+    while i < len(args) and "=" not in args[i]:
+        tparts.append(args[i])
+        i += 1
+    rest = args[i:]
+    if not tparts:
         raise UsageError(
             "the first argument is the target path",
             "KEY=VALUE tokens come after the target, e.g. "
             "'create <path> desc=…'",
         )
-    rest = args[1:]
+    target = tparts[0] if len(tparts) == 1 else "/".join(tparts)
 
     # 3. the target must end with a name segment: '.', '..' and bare
     #    targets add no name (mkdir has nothing to create)
