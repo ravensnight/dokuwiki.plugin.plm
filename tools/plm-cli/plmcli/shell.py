@@ -4,8 +4,11 @@ Prompt: `plm:<path>$` with the path abbreviated to its last 3 segments
 (prefixed by `…`) when it has more than 3 segments; `pwd` always shows the
 full path. Tab-completion is driven by the command registry (first word)
 and the entries of the current location (later words); a later word
-starting with `/` is completed as an absolute path against the prefix's
-own location. `cd -` / `back` use a location stack. State-changing
+carrying a `/` is completed at EVERY depth against the location its own
+prefix implies — absolute (`/…`) against the prefix from `/`, relative
+against the prefix joined onto the current location (so `ls revs/R<tab>`
+completes to `revs/Rev.-A` from a part, tab-tab descends level by level).
+`cd -` / `back` use a location stack. State-changing
 commands are confirmed by the handlers (`Proceed? [y/N]`).
 """
 
@@ -281,6 +284,25 @@ class Shell:
         prefix = dir_part + "/" if dir_part else "/"
         return [prefix + tok for tok in self._entry_tokens_for(loc, resolved)]
 
+    def _relative_candidates(self, text):
+        """Candidates for a relative-path word (a later word carrying a
+        '/'): complete the last segment against the entries of the location
+        its own prefix implies — the prefix joined onto the CURRENT location
+        (`join_path` resolves '.'/'..'). Mirrors `_absolute_candidates`, but
+        anchored at the session location instead of '/'. Returns full words
+        (prefix + token) so readline replaces the whole word; tab-tab
+        descends level by level because each tab splits at the new last
+        '/'. A dead prefix offers nothing, never crashes."""
+        idx = text.rfind("/")
+        dir_part, base = text[:idx], text[idx + 1:]
+        try:
+            loc = Location.parse(join_path(self.sess.location.path, dir_part))
+            resolved = self.model.resolve(loc)
+        except Exception:
+            return []
+        prefix = dir_part + "/"
+        return [prefix + tok for tok in self._entry_tokens_for(loc, resolved)]
+
     def _complete(self, text, state):
         line = readline.get_line_buffer()
         # the current word is the line's suffix; something non-blank before
@@ -291,9 +313,14 @@ class Shell:
                 # later word, absolute path: complete against the prefix's
                 # location (any depth, independent of the current one)
                 candidates = self._absolute_candidates(text)
+            elif "/" in text:
+                # later word, relative path with depth: complete against
+                # the location the prefix implies from the current one
+                # (so `ls revs/R<tab>` finds `revs/Rev.-A` from a part)
+                candidates = self._relative_candidates(text)
             else:
-                # later word: path-segment completion against the current
-                # location
+                # later word, single segment: path-segment completion
+                # against the current location
                 candidates = list(self._entry_tokens())
         else:
             # first word: command names + aliases (prefix match)

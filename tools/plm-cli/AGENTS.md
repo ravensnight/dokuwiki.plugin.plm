@@ -37,7 +37,7 @@ together.
 | File | Responsibility |
 |---|---|
 | `plmcli/cli.py` | arg parsing, REPL bootstrap, single-shot dispatch, `path_first` path extraction |
-| `plmcli/shell.py` | interactive REPL: prompt, readline tab-completion (the revision sub-path vocabulary below a revision node mirrors `REV_SUBPATHS`; `assignable` is a leaf — no child tokens), command loop, confirm wiring |
+| `plmcli/shell.py` | interactive REPL: prompt, readline tab-completion (the revision sub-path vocabulary below a revision node mirrors `REV_SUBPATHS`; `assignable` is a leaf — no child tokens; a later word carrying a `/` is completed at EVERY depth via `_absolute_candidates`/`_relative_candidates` — the prefix's own location, relative anchored at the current one, so `ls revs/R<tab>` → `revs/Rev.-A`), command loop, confirm wiring |
 | `plmcli/session.py` | `Session` dataclass, `parse_flags`, `emit`, shared render/confirm helpers, `COMPLIANCE_STATUSES`, REGISTRY assembly, `find_command`/`match_command`/`check_context`/`dispatch` |
 | `plmcli/api.py` | `PlmClient` (HTTP, `get`/`put_json`/`post_json`/`post_multipart`/`delete`/`fetch_file`, response cache + `clear_caches`) and `ApiError` |
 | `plmcli/config.py` | config resolution (flags > env `PLM_CLI_*` > config file), `Config`, `ConfigError` |
