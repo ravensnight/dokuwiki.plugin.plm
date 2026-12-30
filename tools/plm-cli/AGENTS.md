@@ -37,7 +37,7 @@ together.
 | File | Responsibility |
 |---|---|
 | `plmcli/cli.py` | arg parsing, REPL bootstrap, single-shot dispatch, `path_first` path extraction |
-| `plmcli/shell.py` | interactive REPL: prompt, readline tab-completion, command loop, confirm wiring |
+| `plmcli/shell.py` | interactive REPL: prompt, readline tab-completion (the revision sub-path vocabulary below a revision node mirrors `REV_SUBPATHS`; `assignable` is a leaf — no child tokens), command loop, confirm wiring |
 | `plmcli/session.py` | `Session` dataclass, `parse_flags`, `emit`, shared render/confirm helpers, `COMPLIANCE_STATUSES`, REGISTRY assembly, `find_command`/`match_command`/`check_context`/`dispatch` |
 | `plmcli/api.py` | `PlmClient` (HTTP, `get`/`put_json`/`post_json`/`post_multipart`/`delete`/`fetch_file`, response cache + `clear_caches`) and `ApiError` |
 | `plmcli/config.py` | config resolution (flags > env `PLM_CLI_*` > config file), `Config`, `ConfigError` |
@@ -50,7 +50,7 @@ together.
 | `plmcli/cmd/command.py` | the `Command` dataclass (self-contained, §3) |
 | `plmcli/cmd/errors.py` | the `CommandError` hierarchy + `raise_from_api` (self-contained, §3) |
 | `plmcli/contexts/` | one module per object type (root of the unification plan 2026-12-30): the per-kind logic (`list`/`get`/`set`/`create`/delete info, revision: upload/assign/remove/tree); `cmd/` keeps parsing + registry and dispatches via `contexts.for_kind(kind)` (see §3) |
-| `plmcli/contexts/shared.py` | helpers used by more than one context (listing emitter, segment builders, set parsing, location rewrite, resolvers, create finisher); the `_seg` collision is resolved (`_seg` = BOM-node builder, `_seg_or_none` = the old delete.py name builder) |
+| `plmcli/contexts/shared.py` | helpers used by more than one context (listing emitter, segment builders, set parsing, location rewrite, resolvers, create finisher) plus the read-only listing-target helpers of plan `2026-12-30-plm-cli-ls-targets` (`_resolve_target`, `_entries`, `_list_star` — `ls <target>`/`get <target>`/`ls *`); the `_seg` collision is resolved (`_seg` = BOM-node builder, `_seg_or_none` = the old delete.py name builder) |
 
 ## 3. Import rules (circular import — read before touching imports)
 
@@ -172,6 +172,22 @@ from there — never from each other.
   conflict-free); `cli.py::_route_command_help` additionally pre-scans the
   single-shot argv because argparse would otherwise swallow `--help`
   before command parsing.
+- **`list`/`get` target mode + `ls *`** (plan
+  `~/AI/plans/02-working/2026-12-30-plm-cli-ls-targets.md`): a single
+  `list`/`get` argument is a TARGET — `contexts/shared.py::_resolve_target`
+  resolves it against the current location and the handler swaps
+  `sess.location`/`sess.resolved`, renders, and restores in `finally`
+  (Linux `ls` peek; a failing target leaves the session untouched).
+  `get` is fields-first: a field of the current object always wins over a
+  target of the same name. `list *` (and only `list`) runs
+  `_list_star` — one section per sub-directory via `_entries` (a
+  deliberately independent, read-only per-kind table, so the context
+  render paths stay untouched); `list **` is a hard-cut UsageError.
+  `cli.py::_extract_path` passes the positional tokens `*` and `**`
+  through as arguments (never as path_first paths), so single-shot
+  `plm list '*'` works (the shell must quote the star) and other
+  path_first commands receive the stars in args → their normal usage
+  errors.
 - Errors are **raised, not printed**: `UsageError` / `NotFoundError` /
   `ApiFailure` (+ `raise_from_api`) from `cmd/errors.py`; both run modes
   translate `CommandError.code` into the process exit code (§5).
@@ -387,7 +403,7 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
 `Location.parse(path)` classifies the path into a `kind` (the single
 source of truth for context checks): `root`, `parts`, `category`, `part`,
 `mparts`, `mpn`, `sparts`, `spn`, `revs`, `revision`, `assigned`,
-`used-in`, `rev-part`, `docs`, `docs-cat`, `document`, `bom-root`,
+`used-in`, `assignable`, `rev-part`, `docs`, `docs-cat`, `document`, `bom-root`,
 `products`, `product`, `variant`, `masterdata`, `masterdata-sub`,
 `masterdata-entry`. The old kinds `rev-bom` and `bom` are GONE (hard cut
 2026-12-30, plan `2026-12-30-plm-cli-unified-revision-contexts` §2).
@@ -398,7 +414,10 @@ source of truth for context checks): `root`, `parts`, `category`, `part`,
   (`/products/<name>/<variant>/<seg>`, variant-filtered) — all three are
   kind `revision`. Below EVERY revision node the same sub-path vocabulary
   applies (`REV_SUBPATHS`, §2.1): `assigned` (BOM children folder),
-  `used-in` (parent BOMs folder), `docs`, `part` (hard link to
+  `assignable` (assignable-candidates folder, `content/bom?parentId=`,
+  a LEAF — children raise a ModelError; added 2026-12-30 by plan
+  `2026-12-30-plm-cli-ls-targets`), `used-in` (parent BOMs folder),
+  `docs`, `part` (hard link to
   `/parts/<cat>/<ipn>`).
 - **Edge steps** (§2.5): `<seg>/assigned/<seg>` and
   `<seg>/used-in/<seg>` nest arbitrarily; the chain lands in
@@ -434,9 +453,9 @@ source of truth for context checks): `root`, `parts`, `category`, `part`,
   `masterdata-entry`), `set` works at it since Change 3 of the same plan
   (`name=`/`desc`/`active=`/`sortorder=`, categories also
   `composite=`/`rohsRequired=`/`reachRequired=` — see §6).
-- `in_revision` = `kind ∈ {revision, assigned, used-in, docs, docs-cat,
-  document}` (a revision is the current object somewhere below — edge
-  nodes included; `rev-part` is a hard link to a PART, not a revision
+- `in_revision` = `kind ∈ {revision, assigned, assignable, used-in, docs,
+  docs-cat, document}` (a revision is the current object somewhere below —
+  edge nodes included; `rev-part` is a hard link to a PART, not a revision
   context; `revs` is the folder, not the revision — it resolves `part`
   only). `in_bom` is GONE (the `bom` kind does not exist anymore).
 - Path segments are sanitized (`sanitize_segment`); composite BOM-node
@@ -460,8 +479,9 @@ source of truth for context checks): `root`, `parts`, `category`, `part`,
   `bom_node` is GONE — a revision node is `revision`, its link context
   is `edge`); `model.revision_context(ctx)` /
   `model.current_revision_id(ctx)` give the revision object/id from any
-  revision-ish context (`revision_context`: revision/assigned/used-in/
-  rev-part; `current_revision_id` adds the folders below and documents).
+  revision-ish context (`revision_context`: revision/assigned/assignable/
+  used-in/rev-part; `current_revision_id` adds the folders below and
+  documents).
 
 ## 8. Verification
 

@@ -99,6 +99,9 @@ interactive shell.
 <rev>/assigned                          #   its BOM children (folder)
 <rev>/assigned/<seg>                    #   one child — you stand on the
                                         #   BOM edge (qty/designators/variants)
+<rev>/assignable                        #   the revisions you could assign
+                                        #   here (folder; ancestors + self
+                                        #   excluded server-side)
 <rev>/used-in                           #   the BOMs that use it (folder)
 <rev>/used-in/<seg>                     #   one parent — edge context again
 <rev>/docs                              #   its documents
@@ -125,11 +128,27 @@ are addressed by file name (numeric doc ID fallback), MPN rows by MPN
 number.
 
 Every revision looks and behaves the same in all three trees: the
-sub-folders `assigned`/`used-in`/`docs` and the `part` hard link exist
-below EVERY revision, in the parts tree, the `/bom` tree and the
-product tree alike. The variant filter is a property of the tree root —
-the same `assigned` step is unfiltered under `/bom`, variant-filtered
-under a product tree.
+sub-folders `assigned`/`assignable`/`used-in`/`docs` and the `part`
+hard link exist below EVERY revision, in the parts tree, the `/bom`
+tree and the product tree alike. The variant filter is a property of
+the tree root — the same `assigned` step is unfiltered under `/bom`,
+variant-filtered under a product tree.
+
+The sub-folders are also `list`/`get` **targets** without moving
+(Linux `ls` peek semantics), and `list *` shows one level of every
+sub-directory of the current location:
+
+```
+plm:/parts/ASY/ASY-MC1210F/revs/Rev. A$ ls assigned     # the BOM children
+plm:/parts/ASY/ASY-MC1210F/revs/Rev. A$ ls assignable   # the candidates
+plm:/parts/ASY/ASY-MC1210F/revs/Rev. A$ ls part         # the part's contents
+plm:/parts/ASY/ASY-MC1210F/revs/Rev. A$ ls *            # one level per sub-dir
+plm:/parts/ASY/ASY-MC1210F/revs/Rev. A$ get assigned    # data of the target
+```
+
+`pwd` never changes from a peek. In single-shot mode the star must be
+quoted (`plm list '*'`), or the shell expands it; `list **` (the old
+recursive mode) is gone — use `list *`.
 
 `cd` only changes the location when the target exists; a dead path is an
 error listing candidates. `cd bom` jumps from a revision (or variant) into
@@ -143,11 +162,11 @@ segments; `pwd` always shows the full canonical path.
 
 | Command | What it does |
 |---|---|
-| `list` (`ls`, `dir`) | list the cd-able targets at the current location (one name per line); `list -l`/`--long` adds the detail table (first column = the cd-able name, no full paths); `list **` recurses, `list assignable` shows the BOM-assignable revisions |
+| `list` (`ls`, `dir`) | list the cd-able targets at the current location (one name per line); `list -l`/`--long` adds the detail table (first column = the cd-able name, no full paths); `list <target>` peeks into a target location without moving (`list assigned`, `list assignable`, `list part`, `list used-in`, `list docs`, absolute paths); `list *` lists one level per sub-directory (replaces the old `list **`) |
 | `cd <path>` / `cd -` / `cd bom` / `cd part` | change location (`-` and bare `back` return) |
 | `back` | return to the previously visited location |
 | `pwd` | print the full canonical path |
-| `get [field ...]` (`attrs`) | the current location's object (human-readable per field, full JSON with `--json`); in the key-value table *italic* fields are inherited/read-only, normal fields are the ones `set` can change |
+| `get [field ...]` (`attrs`) | the current location's object (human-readable per field, full JSON with `--json`); field names select fields; a single non-field argument is a target (`get assigned`, `get part` — same peek as `list <target>`, fields win over targets); in the key-value table *italic* fields are inherited/read-only, normal fields are the ones `set` can change |
 | `tree [--depth N]` | recursive BOM tree below the current revision (any tree; the product tree applies the variant filter) |
 | `search <text>` | substring search over part IPNs/descriptions + product names |
 | `create <target> [key=value …]` | create an object mkdir-style: the target's last segment is the name, the parent folder decides the kind (write) |
