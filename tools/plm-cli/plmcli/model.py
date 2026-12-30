@@ -444,6 +444,31 @@ class Model:
             % (ref, ", ".join(str(m.get("mpn")) for m in rows) or "-")
         )
 
+    def find_spn(self, rows, ref):
+        """Resolve an SPN row of an MPN: the SPN number (raw or sanitized
+        segment form, casefolded) is primary, the numeric row ID the
+        fallback (mirrors find_mpn)."""
+        hits = [s for s in rows if match_name(ref, s.get("spn"))]
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            raise NotFound(
+                "SPN '%s' is ambiguous (candidates: %s)"
+                % (
+                    ref,
+                    ", ".join("%s (id %s)" % (s.get("spn"), s.get("id")) for s in hits),
+                )
+            )
+        if ref.isdigit():
+            for s in rows:
+                if str(s.get("id")) == ref:
+                    return s
+            raise NotFound("no SPN row with id %s" % ref)
+        raise NotFound(
+            "no SPN '%s' (known: %s)"
+            % (ref, ", ".join(str(s.get("spn")) for s in rows) or "-")
+        )
+
     def find_md_entry(self, sub, ref):
         """Resolve one master-data enum entry (the /masterdata/<sub>/<name>
         location): the display name (raw or sanitized segment form,
@@ -496,6 +521,7 @@ class Model:
             "doc_category": None,
             "document": None,
             "mpn": None,
+            "spn": None,
             "masterdata_sub": None,
             "md_entry": None,
         }
@@ -505,6 +531,7 @@ class Model:
             "mparts",
             "mpn",
             "sparts",
+            "spn",
             "revs",
             "revision",
             "rev-bom",
@@ -531,12 +558,16 @@ class Model:
                 or (cat is not None and d.get("categoryId") == cat.get("id"))
             ]
             ctx["document"] = self.find_document(in_cat, loc.doc)
-        if loc.kind in ("mparts", "mpn", "sparts"):
+        if loc.kind in ("mparts", "mpn", "sparts", "spn"):
             rows = self.part_manufacturers(ctx["part"]["id"])
         else:
             rows = None
-        if loc.kind in ("mpn", "sparts"):
+        if loc.kind in ("mpn", "sparts", "spn"):
             ctx["mpn"] = self.find_mpn(rows, loc.mpn)
+        if loc.kind == "spn":
+            ctx["spn"] = self.find_spn(
+                self.mpn_suppliers(ctx["mpn"].get("id")), loc.spn
+            )
         if loc.kind in ("product", "variant") or (loc.kind == "bom" and loc.product_name):
             ctx["product"] = self.find_product(loc.product_name)
         if loc.kind == "variant" or (loc.kind == "bom" and loc.product_name):

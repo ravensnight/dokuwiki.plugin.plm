@@ -1,16 +1,29 @@
-"""The 'delete' command: removes created objects (round 4, plan
-2026-12-28 §3.4).
+"""The 'delete' command: removes an object at a target path (round 3 R3,
+plan 2026-12-29 Change 2 — the delete target form).
 
-Mirrors `create` 1:1 — the same kind table shape, the same context
-derivation, the same resolver conventions (exit 1 with the syntax for
-missing attributes, exit 3 with candidates on a name miss). The target is
-always resolved to its numeric id first; the delete itself is
-`DELETE content/<view>/<id>` (the server answers null).
+    delete <target> [--yes]
+
+The target is a **single-object path**, resolved exactly like a create
+target (`join_path` onto the current location, `Location.parse`,
+`model.resolve`): the object kind follows from the location kind —
+`/parts/<cat>` IS the category, `/parts/<cat>/<ipn>` is the part,
+`…/revs/<tag>` the revision, `/masterdata/pcats/<name>` the category
+entry, and so on (see the KINDS table). Folder and collection targets are
+rejected ('only single objects can be deleted'). A relative target
+resolves against the current location; a single-shot run starts at `/`.
+Names with spaces are shell-quoted (`delete "/parts/MAN/CLI Test Part"`).
+
+The old kind-token forms (`delete part <ipn>`, `delete [path] <kind>
+<segment>`) are gone — the target path carries the kind (hard cut, the
+same breaking change as `create` R2). The target is always resolved to
+its numeric id first; the delete itself is `DELETE <route>` (the server
+answers null).
 
 Because a delete is destructive and irreversible, single-shot runs
-require the `--yes` flag (exit 1 with a hint otherwise); in the REPL the
-command confirms with a question naming the object and any cascade
-(`Proceed? [y/N]`), which `--yes` also skips.
+require the `--yes` flag (exit 1 with a hint otherwise, checked before
+any network round); in the REPL the command confirms with a question
+naming the object and any cascade (`Proceed? [y/N]`), which `--yes` also
+skips. Bare `delete` (no target) shows the context overview.
 
 Server-side cascade behaviour (verified 2026-12-29 against the plugin
 source; SQLite foreign-key enforcement is OFF, so only the explicit PHP
@@ -19,6 +32,7 @@ cascades apply):
   revisions that root a variant leave a rootless variant row (server
   behaviour, not a CLI fix).
 - mpn   → its SPN rows are deleted first (PlmMgrPartManufacturer::delete).
+- document → the stored file is removed with the row (PlmMgrDocuments).
 - product / company / category / enums → the server does NOT cascade:
   variant rows of a deleted product, MPN/SPN rows referencing a deleted
   company and parts in a deleted category are left behind (server
@@ -26,22 +40,21 @@ cascades apply):
 
 After a successful delete: caches are cleared; when the current location
 pointed at the deleted object (or below it) the location is rewritten to
-the parent ('location now: …', validated, no back-stack push — frozen
-§6 AGENTS.md), otherwise the context is refreshed in place.
+a sensible parent ('location now: …', validated, no back-stack push —
+frozen §6 AGENTS.md), otherwise the context is refreshed in place.
 """
 
 from dataclasses import dataclass
 
-from ..location import ModelError, NotFound, sanitize_segment
+from ..location import Location, ModelError, join_path, sanitize_segment
 from ..session import (
     _delete_with_confirm,
     _refresh_resolved,
     emit,
 )
 from .command import Command
-from .create import _find_company, _find_company_type
 from .errors import UsageError
-from .set import _announce_move, _find_status, _rewrite_location
+from .set import _announce_move, _rewrite_location
 
 
 # -- the kind table (single source of truth: handlers + help) ------------------
@@ -50,181 +63,197 @@ from .set import _announce_move, _find_status, _rewrite_location
 @dataclass(frozen=True)
 class Kind:
     name: str
-    syntax: str  # exact command syntax (help + bare-delete overview)
-    where: str  # preferred context (help)
+    target: str  # target-path shape (help + bare-delete overview)
     note: str  # cascade / limitation (help)
 
 
 KINDS = (
     Kind(
         name="part",
-        syntax="delete part <ipn> [category=<name|id>]",
-        where="/parts/<category> (category auto) — or anywhere with "
-        "category=<name|id>",
+        target="/parts/<category>/<ipn>",
         note="deletes all of the part's revisions; a revision that roots a "
         "variant leaves a rootless variant row (server behaviour)",
     ),
     Kind(
         name="revision",
-        syntax="delete revision [tag]",
-        where="inside a part or revision — partId auto; [tag] defaults to "
-        "the current revision",
+        target="/parts/<category>/<ipn>/revs/<tag>",
         note="deletes only the revision",
     ),
     Kind(
+        name="mpn",
+        target="/parts/<category>/<ipn>/mparts/<mpn>",
+        note="deletes the MPN row and its SPN rows",
+    ),
+    Kind(
+        name="spn",
+        target="/parts/<category>/<ipn>/mparts/<mpn>/sparts/<spn>",
+        note="deletes only the SPN row",
+    ),
+    Kind(
         name="product",
-        syntax="delete product <name>",
-        where="anywhere (e.g. / or /products)",
+        target="/products/<name>",
         note="the server does NOT delete the product's variant rows "
         "(they become orphans)",
     ),
     Kind(
         name="variant",
-        syntax="delete variant [name]",
-        where="inside a product (/products/<name>) — productId auto; "
-        "[name] defaults to the current variant",
+        target="/products/<name>/<variant>",
         note="deletes only the variant",
     ),
     Kind(
         name="company",
-        syntax="delete company <name>",
-        where="anywhere (e.g. /masterdata/firms)",
+        target="/masterdata/firms/<name>",
         note="the server does NOT delete the MPN/SPN rows referencing the "
         "company",
     ),
     Kind(
-        name="mpn",
-        syntax="delete mpn <mpn>",
-        where="inside a part (/parts/<cat>/<ipn> or …/mparts) — partId auto",
-        note="deletes the MPN row and its SPN rows",
-    ),
-    Kind(
-        name="spn",
-        syntax="delete spn <spn>",
-        where="inside an MPN (…/mparts/<mpn>) — mpnId auto",
-        note="deletes only the SPN row",
+        name="company-type",
+        target="/masterdata/ctypes/<name>",
+        note="the server does NOT re-type the companies of this type",
     ),
     Kind(
         name="category",
-        syntax="delete category <name>",
-        where="anywhere (e.g. /masterdata/pcats)",
+        target="/parts/<category>   (also /masterdata/pcats/<name>)",
         note="the server does NOT re-categorise the parts in the category",
     ),
     Kind(
         name="status",
-        syntax="delete status <name>",
-        where="anywhere (e.g. /masterdata/stats)",
+        target="/masterdata/stats/<name>",
         note="deletes the enum row",
-    ),
-    Kind(
-        name="company-type",
-        syntax="delete company-type <name>",
-        where="anywhere (e.g. /masterdata/firms)",
-        note="the server does NOT re-type the companies of this type",
     ),
     Kind(
         name="doc-category",
-        syntax="delete doc-category <name>",
-        where="anywhere (e.g. /masterdata/dcats)",
+        target="/masterdata/dcats/<name>   (also …/docs/<doc-category>)",
         note="deletes the enum row",
+    ),
+    Kind(
+        name="document",
+        target="/parts/<category>/<ipn>/revs/<tag>/docs/<doc-category>/<doc>",
+        note="deletes the document row and its stored file",
     ),
 )
 
-# The enum kinds share one DELETE view.
-_ENUM_VIEWS = {
+_KIND_BY_NAME = {k.name: k for k in KINDS}
+
+# The DELETE route per object kind (the documents route is not under
+# content/ and carries the revision id as well).
+_DELETE_ROUTE = {
+    "part": "content/parts",
+    "revision": "content/versions",
+    "mpn": "content/partmanu",
+    "spn": "content/partsup",
+    "product": "content/products",
+    "variant": "content/variants",
+    "company": "content/companies",
+    "company-type": "content/companytypes",
     "category": "content/categories",
     "status": "content/status",
-    "company-type": "content/companytypes",
     "doc-category": "content/documentcategories",
 }
 
+# masterdata-entry subfolder -> the object kind it addresses.
+_MD_SUB_KIND = {
+    "pcats": "category",
+    "firms": "company",
+    "ctypes": "company-type",
+    "dcats": "doc-category",
+    "stats": "status",
+}
 
-# -- parsing helpers (delete wording; create's are verb-bound) -----------------
+# Location kinds whose resolved object is a single deletable object.
+_OBJECT_LOCATION_KINDS = frozenset(
+    [
+        "part",
+        "revision",
+        "mpn",
+        "spn",
+        "product",
+        "variant",
+        "category",
+        "docs-cat",
+        "document",
+    ]
+)
 
-
-def _one_positional(tokens, kind, required):
-    """Take at most one positional value; everything after the first KEY=
-    token is `rest`. Returns (positional_or_None, rest)."""
-    pos = []
-    rest = []
-    done = False
-    for tok in tokens:
-        if not done and "=" not in tok:
-            pos.append(tok)
-            continue
-        done = True
-        rest.append(tok)
-    if len(pos) > 1:
-        raise UsageError(
-            "delete %s takes at most one positional value" % kind.name,
-            "syntax: %s" % kind.syntax,
-        )
-    if not pos and required:
-        raise UsageError(
-            "delete %s is missing a positional value" % kind.name,
-            "syntax: %s" % kind.syntax,
-        )
-    return (pos[0] if pos else None), rest
-
-
-def _parse_kv(tokens, allowed, kind):
-    """Parse KEY=VALUE tokens; unknown/duplicate keys and bare tokens are
-    usage errors (exit 1)."""
-    out = {}
-    for tok in tokens:
-        if "=" not in tok:
-            raise UsageError(
-                "expected KEY=VALUE, got '%s'" % tok,
-                "delete %s takes: %s"
-                % (kind.name, ", ".join("%s=…" % k for k in allowed) or "nothing"),
-            )
-        key, value = tok.split("=", 1)
-        if key not in allowed:
-            raise UsageError(
-                "unknown key '%s' for 'delete %s'" % (key, kind.name),
-                "valid keys: %s" % ", ".join(allowed),
-            )
-        if key in out:
-            raise UsageError("duplicate key '%s'" % key)
-        out[key] = value
-    return out
+# Location kinds that are folders / collections (never deletable). Their
+# presence here is documentation; the reject is the default (anything not
+# resolved to an object kind).
 
 
-def _reject_kv(tokens, kind):
-    if tokens:
-        raise UsageError(
-            "delete %s takes no KEY=VALUE arguments" % kind.name,
-            "syntax: %s" % kind.syntax,
-        )
+# -- small helpers -------------------------------------------------------------
 
 
-# -- name resolvers -------------------------------------------------------------
+def _seg(name):
+    """Sanitized path segment for a display name (None when not derivable —
+    e.g. a name of only whitespace or '/')."""
+    try:
+        return sanitize_segment(str(name))
+    except ModelError:
+        return None
 
 
-def _find_spn(rows, ref):
-    """Resolve an SPN row of an MPN: the SPN number is primary, the numeric
-    row ID the fallback (mirrors Model.find_mpn, which matches the 'mpn'
-    field)."""
-    hits = [s for s in rows if str(s.get("spn") or "").casefold() == ref.casefold()]
-    if len(hits) == 1:
-        return hits[0]
-    if len(hits) > 1:
-        raise NotFound(
-            "SPN '%s' is ambiguous (candidates: %s)"
-            % (
-                ref,
-                ", ".join("%s (id %s)" % (s.get("spn"), s.get("id")) for s in hits),
-            )
-        )
-    if ref.isdigit():
-        for s in rows:
-            if str(s.get("id")) == ref:
-                return s
-        raise NotFound("no SPN row with id %s" % ref)
-    raise NotFound(
-        "no SPN '%s' (known: %s)"
-        % (ref, ", ".join(str(s.get("spn")) for s in rows) or "-")
+def _refs(obj, target):
+    """True when two resolved payloads are the same object (by id)."""
+    return (
+        obj is not None
+        and target is not None
+        and obj.get("id") is not None
+        and obj.get("id") == target.get("id")
     )
+
+
+def _current_refs_object(sess, obj, kind_name):
+    """True when the CURRENT location references the object being deleted —
+    it IS the object or hangs below it (so its location must be rewritten
+    after the delete). Kind-aware to avoid cross-kind id collisions."""
+    cur = sess.resolved or {}
+    loc = sess.location
+    direct = {
+        "part": "part",
+        "revision": "revision",
+        "mpn": "mpn",
+        "spn": "spn",
+        "product": "product",
+        "variant": "variant",
+        "document": "document",
+    }
+    if kind_name in direct:
+        return _refs(cur.get(direct[kind_name]), obj)
+    if kind_name == "category":
+        if _refs(cur.get("category"), obj):
+            return True
+        return (
+            loc.kind == "masterdata-entry"
+            and loc.masterdata_sub == "pcats"
+            and _refs(cur.get("md_entry"), obj)
+        )
+    if kind_name == "doc-category":
+        if _refs(cur.get("doc_category"), obj):
+            return True
+        return (
+            loc.kind == "masterdata-entry"
+            and loc.masterdata_sub == "dcats"
+            and _refs(cur.get("md_entry"), obj)
+        )
+    # company / company-type / status: an md-entry of the matching subfolder
+    sub_for = {"company": "firms", "company-type": "ctypes", "status": "stats"}
+    return (
+        loc.kind == "masterdata-entry"
+        and loc.masterdata_sub == sub_for[kind_name]
+        and _refs(cur.get("md_entry"), obj)
+    )
+
+
+def _part_path(cur):
+    """'/parts/<cat>/<ipn>' from a resolved context (None when the context
+    carries no category/part)."""
+    cat, part = cur.get("category"), cur.get("part")
+    if cat is None or part is None:
+        return None
+    c, i = _seg(cat.get("name")), _seg(part.get("ipn"))
+    if not c or not i:
+        return None
+    return "/parts/%s/%s" % (c, i)
 
 
 # -- the delete target ----------------------------------------------------------
@@ -232,7 +261,8 @@ def _find_spn(rows, ref):
 
 @dataclass
 class Target:
-    view: str  # content view for the DELETE route (content/<view>/<id>)
+    kind_name: str  # object kind (messages / json)
+    delete_path: str  # the DELETE route (content/<view>/<id> or documents/<rev>/<doc>)
     id: object
     label: str
     prompt_suffix: str = ""  # appended to the REPL question (cascade note)
@@ -241,35 +271,16 @@ class Target:
 
 
 # -- the kind handlers ----------------------------------------------------------
+# Each handler receives the resolved target location + context and builds the
+# Target. The object comes from the target context (model.resolve already
+# resolved it, NotFound -> exit 3); the cascade counts and the fallback
+# rewrite are computed here.
 
 
-def _delete_part(sess, kind, rest):
+def _delete_part(sess, loc, tctx):
     model = sess.model
-    ipn, rest = _one_positional(rest, kind, required=True)
-    kv = _parse_kv(rest, ("category",), kind)
-    ipn = ipn.strip()
-    if not ipn:
-        raise UsageError("delete part needs an IPN", "syntax: %s" % kind.syntax)
-
-    # Same category derivation as create: explicit category= or the context
-    # (/parts/<cat>); nowhere else — a part is always found by (cat, ipn).
-    cat_ref = kv.get("category")
-    if cat_ref is not None:
-        category = model.find_category(cat_ref)  # NotFound -> exit 3
-        if category is None:
-            raise UsageError(
-                "delete part needs a real category",
-                "empty values are rejected",
-            )
-    else:
-        category = (sess.resolved or {}).get("category")
-    if category is None:
-        raise UsageError(
-            "delete part needs a category",
-            "cd into /parts/<category> or pass category=<name|id>",
-        )
-
-    part = model.find_part_in_category(category["id"], ipn)  # NotFound -> 3
+    part = tctx["part"]
+    cat = tctx["category"]
     revs = [r for r in model.versions() if r.get("part_id") == part["id"]]
     suffix = ""
     note = None
@@ -278,66 +289,89 @@ def _delete_part(sess, kind, rest):
         note = "all %d revision(s) were deleted with it" % len(revs)
 
     fallback = None
-    ctx_part = (sess.resolved or {}).get("part")
-    if ctx_part is not None and ctx_part.get("id") == part["id"]:
-        fallback = "/parts/%s" % sanitize_segment(str(category.get("name")))
+    cur = sess.resolved or {}
+    if _current_refs_object(sess, part, "part"):
+        c = _seg(cat.get("name"))
+        fallback = "/parts/%s" % c if c else None
 
     return Target(
-        "content/parts",
+        "part",
+        "%s/%s" % (_DELETE_ROUTE["part"], part["id"]),
         part["id"],
-        str(part.get("ipn") or ipn),
+        str(part.get("ipn") or ""),
         suffix,
         note,
         fallback,
     )
 
 
-def _delete_revision(sess, kind, rest):
+def _delete_revision(sess, loc, tctx):
     model = sess.model
-    ctx = sess.resolved or {}
-    part = ctx.get("part")
-    if part is None:
-        raise UsageError(
-            "'delete revision' needs a part context",
-            "cd into a part (/parts/<category>/<ipn>) or the revision "
-            "first",
-        )
-    tag, rest = _one_positional(rest, kind, required=False)
-    _reject_kv(rest, kind)
-
-    revision = ctx.get("revision")
-    if tag is not None:
-        tag = tag.strip()
-        if not tag:
-            raise UsageError("the revision tag must not be empty")
-        if "/" in tag:
-            raise UsageError(
-                "the revision tag must not contain '/'",
-                "path-addressing convention (the server rejects it too)",
-            )
-        # find_revision matches against the sanitized tag (the same
-        # convention model.resolve uses), so the display form ("Rev. A")
-        # and the segment form both work.
-        revision = model.find_revision(part["id"], sanitize_segment(tag))
-    elif revision is None:
-        raise UsageError(
-            "delete revision needs a tag",
-            "syntax: delete revision <tag> — or cd into the revision first",
-        )
-
-    label = "%s/%s" % (part.get("ipn"), revision.get("revisionTag"))
+    rev = tctx["revision"]
+    part = tctx["part"]
+    label = "%s/%s" % (part.get("ipn"), rev.get("revisionTag"))
     fallback = None
-    if ctx.get("revision") is not None and ctx["revision"].get("id") == revision["id"]:
-        fallback = "/parts/%s/%s" % (sess.location.category, sess.location.part_ipn)
-    return Target("content/versions", revision["id"], label, "", None, fallback)
+    if _current_refs_object(sess, rev, "revision"):
+        # land on the part (skip the revs folder — the old behaviour)
+        fallback = _part_path(sess.resolved or {})
+    return Target(
+        "revision",
+        "%s/%s" % (_DELETE_ROUTE["revision"], rev["id"]),
+        rev["id"],
+        label,
+        "",
+        None,
+        fallback,
+    )
 
 
-def _delete_product(sess, kind, rest):
+def _delete_mpn(sess, loc, tctx):
     model = sess.model
-    name, rest = _one_positional(rest, kind, required=True)
-    _reject_kv(rest, kind)
-    product = model.find_product(name.strip())  # NotFound -> exit 3
+    row = tctx["mpn"]
+    spn_count = len(model.mpn_suppliers(row["id"]))
+    suffix = ""
+    note = None
+    if spn_count:
+        suffix = " — this also deletes its %d supplier row(s)" % spn_count
+        note = "its %d supplier row(s) were deleted with it" % spn_count
 
+    fallback = None
+    if _current_refs_object(sess, row, "mpn"):
+        # land on the part (skip the mparts folder — the old behaviour)
+        fallback = _part_path(sess.resolved or {})
+
+    return Target(
+        "mpn",
+        "%s/%s" % (_DELETE_ROUTE["mpn"], row["id"]),
+        row["id"],
+        str(row.get("mpn") or ""),
+        suffix,
+        note,
+        fallback,
+    )
+
+
+def _delete_spn(sess, loc, tctx):
+    row = tctx["spn"]
+    fallback = None
+    if _current_refs_object(sess, row, "spn"):
+        # A supplier row has no children: the current location IS the row,
+        # so its parent (the MPN) is the landing spot.
+        fallback = sess.location.parent().path
+    return Target(
+        "spn",
+        "%s/%s" % (_DELETE_ROUTE["spn"], row["id"]),
+        row["id"],
+        str(row.get("spn") or ""),
+        "",
+        None,
+        fallback,
+    )
+
+
+def _delete_product(sess, loc, tctx):
+    model = sess.model
+    product = tctx["product"]
     vcount = len(model.variants_for_product(product["id"]))
     suffix = ""
     note = None
@@ -347,134 +381,99 @@ def _delete_product(sess, kind, rest):
         note = "%d variant row(s) were left behind (server behaviour)" % vcount
 
     fallback = None
-    ctx_product = (sess.resolved or {}).get("product")
-    if ctx_product is not None and ctx_product.get("id") == product["id"]:
+    if _current_refs_object(sess, product, "product"):
         fallback = "/products"
     return Target(
-        "content/products", product["id"], str(product.get("name") or name),
-        suffix, note, fallback,
+        "product",
+        "%s/%s" % (_DELETE_ROUTE["product"], product["id"]),
+        product["id"],
+        str(product.get("name") or ""),
+        suffix,
+        note,
+        fallback,
     )
 
 
-def _delete_variant(sess, kind, rest):
-    model = sess.model
-    ctx = sess.resolved or {}
-    product = ctx.get("product")
-    if product is None:
-        raise UsageError(
-            "'delete variant' needs a product context",
-            "cd into a product (/products/<name>) first",
-        )
-    name, rest = _one_positional(rest, kind, required=False)
-    _reject_kv(rest, kind)
-
-    variant = ctx.get("variant")
-    if name is not None:
-        variant = model.find_variant(product["id"], name.strip())  # NotFound -> 3
-    elif variant is None:
-        raise UsageError(
-            "delete variant needs a name",
-            "syntax: delete variant <name> — or cd into the variant first",
-        )
-
-    label = "%s/%s" % (product.get("name"), variant.get("name"))
+def _delete_variant(sess, loc, tctx):
+    variant = tctx["variant"]
+    product = tctx["product"]
     fallback = None
-    if ctx.get("variant") is not None and ctx["variant"].get("id") == variant["id"]:
-        fallback = "/products/%s" % sanitize_segment(str(product.get("name")))
-    return Target("content/variants", variant["id"], label, "", None, fallback)
-
-
-def _delete_company(sess, kind, rest):
-    model = sess.model
-    name, rest = _one_positional(rest, kind, required=True)
-    _reject_kv(rest, kind)
-    company = _find_company(model, name.strip())  # NotFound -> exit 3
-    # No location rewrite: companies live in the flat /masterdata/firms
-    # listing. The MPN/SPN rows referencing the company are NOT deleted by
-    # the server (see the kind note).
-    return Target("content/companies", company["id"], str(company.get("name") or name))
-
-
-def _delete_mpn(sess, kind, rest):
-    model = sess.model
-    ctx = sess.resolved or {}
-    part = ctx.get("part")
-    if part is None:
-        raise UsageError(
-            "'delete mpn' needs a part context",
-            "cd into a part (/parts/<category>/<ipn>) or its /mparts "
-            "folder first",
-        )
-    mpn_ref, rest = _one_positional(rest, kind, required=True)
-    _reject_kv(rest, kind)
-
-    rows = model.part_manufacturers(part["id"])
-    row = model.find_mpn(rows, mpn_ref.strip())  # NotFound -> exit 3
-    spn_count = len(model.mpn_suppliers(row["id"]))
-    suffix = ""
-    note = None
-    if spn_count:
-        suffix = " — this also deletes its %d supplier row(s)" % spn_count
-        note = "its %d supplier row(s) were deleted with it" % spn_count
-
-    fallback = None
-    if ctx.get("mpn") is not None and ctx["mpn"].get("id") == row["id"]:
-        fallback = "/parts/%s/%s" % (sess.location.category, sess.location.part_ipn)
+    if _current_refs_object(sess, variant, "variant"):
+        p = _seg(product.get("name"))
+        fallback = "/products/%s" % p if p else None
     return Target(
-        "content/partmanu", row["id"], str(row.get("mpn") or mpn_ref),
-        suffix, note, fallback,
+        "variant",
+        "%s/%s" % (_DELETE_ROUTE["variant"], variant["id"]),
+        variant["id"],
+        "%s/%s" % (product.get("name"), variant.get("name")),
+        "",
+        None,
+        fallback,
     )
 
 
-def _delete_spn(sess, kind, rest):
-    model = sess.model
-    mpn = (sess.resolved or {}).get("mpn")
-    if mpn is None:
-        raise UsageError(
-            "'delete spn' needs an MPN context",
-            "cd into /parts/<category>/<ipn>/mparts/<mpn> first",
-        )
-    spn_ref, rest = _one_positional(rest, kind, required=True)
-    _reject_kv(rest, kind)
+def _delete_document(sess, loc, tctx):
+    doc = tctx["document"]
+    rev = tctx["revision"]
+    # the documents route carries the revision id and is not under content/
+    delete_path = "documents/%s/%s" % (rev["id"], doc["id"])
+    fallback = None
+    if _current_refs_object(sess, doc, "document"):
+        # a document has no children: the current location IS the document,
+        # its parent is the docs-cat folder.
+        fallback = sess.location.parent().path
+    return Target(
+        "document",
+        delete_path,
+        doc["id"],
+        str(doc.get("fileName") or ""),
+        "",
+        None,
+        fallback,
+    )
 
-    rows = model.mpn_suppliers(mpn["id"])
-    row = _find_spn(rows, spn_ref.strip())  # NotFound -> exit 3
-    # No location rewrite: SPN rows have no location of their own (the
-    # sparts listing shows them under the MPN).
-    return Target("content/partsup", row["id"], str(row.get("spn") or spn_ref))
 
-
-def _delete_enum(sess, kind, rest):
-    """The four master-data enums (category, status, company-type,
-    doc-category) share one builder."""
-    model = sess.model
-    name, rest = _one_positional(rest, kind, required=True)
-    _reject_kv(rest, kind)
-    name = name.strip()
-    if not name:
-        raise UsageError("delete %s needs a name" % kind.name, "syntax: %s" % kind.syntax)
-
-    if kind.name == "category":
-        obj = model.find_category(name)
-        if obj is None:
-            raise NotFound("no category named '%s'" % name)
-    elif kind.name == "status":
-        obj = _find_status(model, name)  # NotFound -> exit 3
-    elif kind.name == "company-type":
-        obj = _find_company_type(model, name)  # NotFound -> exit 3
-    else:  # doc-category
-        obj = model.find_doc_category(name)  # NotFound -> exit 3
+def _delete_enum(sess, loc, tctx, kind_name):
+    """The master-data enums (category, company, company-type, status,
+    doc-category): the object is the resolved md-entry (or the category /
+    doc-category payload when addressed through the parts tree)."""
+    if kind_name == "category" and loc.kind == "category":
+        obj = tctx["category"]
+    elif kind_name == "doc-category" and loc.kind == "docs-cat":
+        obj = tctx["doc_category"]
+    else:
+        obj = tctx["md_entry"]
 
     fallback = None
-    if kind.name == "category":
-        # Deleting the category the current location hangs under invalidates
-        # the path (parts are NOT re-categorised by the server).
-        ctx_cat = (sess.resolved or {}).get("category")
-        if ctx_cat is not None and ctx_cat.get("id") == obj["id"]:
-            fallback = "/parts"
-    # The other enums live in flat listings (no rewrite).
-    return Target(_ENUM_VIEWS[kind.name], obj["id"], str(obj.get("name") or name),
-                  "", None, fallback)
+    if _current_refs_object(sess, obj, kind_name):
+        if kind_name == "category":
+            fallback = (
+                "/masterdata/pcats"
+                if sess.location.kind == "masterdata-entry"
+                else "/parts"
+            )
+        elif kind_name == "doc-category":
+            if sess.location.kind == "masterdata-entry":
+                fallback = "/masterdata/dcats"
+            elif sess.location.kind == "document":
+                # the docs-cat folder dies with the category too - move up
+                # to the revision's docs folder (the grandparent).
+                fallback = sess.location.parent().parent().path
+            else:  # the docs-cat folder itself
+                fallback = sess.location.parent().path
+        else:
+            # company / company-type / status: back to the subfolder
+            fallback = "/masterdata/%s" % sess.location.masterdata_sub
+
+    return Target(
+        kind_name,
+        "%s/%s" % (_DELETE_ROUTE[kind_name], obj["id"]),
+        obj["id"],
+        str(obj.get("name") or ""),
+        "",
+        None,
+        fallback,
+    )
 
 
 # -- dispatch ------------------------------------------------------------------
@@ -483,81 +482,83 @@ def _delete_enum(sess, kind, rest):
 _HANDLERS = {
     "part": _delete_part,
     "revision": _delete_revision,
-    "product": _delete_product,
-    "variant": _delete_variant,
-    "company": _delete_company,
     "mpn": _delete_mpn,
     "spn": _delete_spn,
-    "category": _delete_enum,
-    "status": _delete_enum,
-    "company-type": _delete_enum,
-    "doc-category": _delete_enum,
+    "product": _delete_product,
+    "variant": _delete_variant,
+    "document": _delete_document,
 }
 
 
-def _available(sess):
-    """(kind, note) pairs deletable at the current location; note marks
-    what the context derives automatically. Mirrors create's availability
-    (the same contexts derive the same ids)."""
-    ctx = sess.resolved or {}
-    part = ctx.get("part")
-    out = []
-    for kind in KINDS:
-        if kind.name == "part":
-            cat = ctx.get("category")
-            note = (
-                "category auto: %s" % cat.get("name")
-                if cat
-                else "category= required outside /parts/<category>"
-            )
-            out.append((kind, note))
-        elif kind.name == "revision":
-            if part is not None:
-                out.append((kind, "part auto: %s" % part.get("ipn")))
-        elif kind.name == "product":
-            out.append((kind, None))
-        elif kind.name == "variant":
-            product = ctx.get("product")
-            if product is not None:
-                out.append((kind, "product auto: %s" % product.get("name")))
-        elif kind.name == "company":
-            out.append((kind, None))
-        elif kind.name == "mpn":
-            if part is not None:
-                out.append((kind, "part auto: %s" % part.get("ipn")))
-        elif kind.name == "spn":
-            mpn = ctx.get("mpn")
-            if mpn is not None:
-                out.append((kind, "mpn auto: %s" % mpn.get("mpn")))
-        else:  # the enum kinds: context-free
-            out.append((kind, None))
-    return out
+def _delete_kind_for(loc):
+    """The deletable object kind a resolved target location addresses, or
+    None when it is a folder / collection."""
+    kind = loc.kind
+    if kind in _OBJECT_LOCATION_KINDS:
+        if kind == "category":
+            return "category"
+        if kind == "docs-cat":
+            return "doc-category"
+        return kind  # part, revision, mpn, spn, product, variant, document
+    if kind == "masterdata-entry":
+        return _MD_SUB_KIND.get(loc.masterdata_sub)
+    return None
+
+
+def _enum_handler(kind_name):
+    """Build a handler closure for an enum kind (the signature differs from
+    the object handlers: it needs the kind name)."""
+
+    def handler(sess, loc, tctx):
+        return _delete_enum(sess, loc, tctx, kind_name)
+
+    return handler
+
+
+_HANDLERS.update(
+    {
+        name: _enum_handler(name)
+        for name in ("category", "company", "company-type", "status", "doc-category")
+    }
+)
 
 
 def _show_context_overview(sess):
-    """Bare `delete`: the kinds deletable at the current location with
-    their exact syntax (mirrors bare `create`)."""
+    """Bare `delete`: what is deletable from the current location — the
+    object you stand on (when it is one) plus the full target-shape table
+    (mirrors bare `create`)."""
     pal = sess.pal
-    available = _available(sess)
-    lines = [pal.bold("delete - available kinds here:")]
-    for kind, note in available:
-        lines.append("  " + pal.blue(kind.syntax))
-        if note:
-            lines.append("      " + pal.dim("(%s)" % note))
+    loc = sess.location
+    lines = []
+    cur_kind = _delete_kind_for(loc) if loc.kind != "root" else None
+    if cur_kind is not None and sess.resolved:
+        # the current location is itself a deletable object
+        kind = _KIND_BY_NAME[cur_kind]
+        lines.append(pal.bold("delete at %s:" % loc.path))
+        lines.append("  " + pal.blue("delete %s" % loc.path))
+        lines.append("      " + pal.dim("(%s)" % kind.note))
+        lines.append("")
+    lines.append(pal.bold("deletable object kinds (targets resolve against here):"))
+    for kind in KINDS:
+        lines.append("  %-13s %s" % (kind.name, kind.target))
     lines.append("")
     lines.append(
         pal.dim(
-            "delete <kind> … — or 'help delete' for every kind "
-            "(single-shot needs --yes)"
+            "delete <target> — quote names with spaces; single-shot needs "
+            "--yes; 'help delete' for the cascade notes"
         )
     )
     emit(
         sess,
         "\n".join(lines),
-        json_data=[
-            {"kind": k.name, "syntax": k.syntax, "note": note}
-            for k, note in available
-        ],
+        json_data={
+            "location": loc.path,
+            "current_kind": cur_kind,
+            "kinds": [
+                {"kind": k.name, "target": k.target, "note": k.note}
+                for k in KINDS
+            ],
+        },
     )
 
 
@@ -565,82 +566,103 @@ def _help_detail():
     """Static `help delete` detail, generated from the KINDS table (it can
     never drift from the implementation)."""
     lines = [
-        "Deletes an existing object. The target is resolved first (exit 1 "
-        "with the syntax for a missing attribute, exit 3 with candidates on "
-        "a name miss); single-shot runs require --yes (a delete is "
-        "irreversible), the REPL confirms with 'Proceed? [y/N]'.",
+        "Deletes the single object at <target> — a path resolved like a "
+        "create target (relative to the current location; a single-shot "
+        "run starts at /). The object kind follows from the path; folder "
+        "and collection targets are rejected ('only single objects can be "
+        "deleted'). Quote names with spaces: delete \"/parts/MAN/CLI Test "
+        "Part\". The target is resolved first (exit 3 with candidates on a "
+        "name miss); single-shot runs require --yes (a delete is "
+        "irreversible), the REPL confirms with 'Proceed? [y/N]'. Bare "
+        "'delete' shows the context overview.",
     ]
     for kind in KINDS:
         lines.append("")
-        lines.append("  " + kind.syntax)
-        lines.append("    context: " + kind.where)
+        lines.append("  " + kind.name)
+        lines.append("    target: " + kind.target)
         lines.append("    note: " + kind.note)
     lines.append("")
     lines.append(
         "Server cascades (verified): a part delete removes all of its "
-        "revisions; an MPN delete removes its SPN rows. The server does "
-        "NOT cascade otherwise (SQLite FK enforcement is off): variant "
-        "rows of a deleted product, MPN/SPN rows referencing a deleted "
-        "company and parts in a deleted category are left behind. "
-        "Deleting the object of the current location moves you to its "
-        "parent ('location now: …')."
+        "revisions; an MPN delete removes its SPN rows; a document delete "
+        "removes the stored file. The server does NOT cascade otherwise "
+        "(SQLite FK enforcement is off): variant rows of a deleted product, "
+        "MPN/SPN rows referencing a deleted company and parts in a deleted "
+        "category are left behind. Deleting the object of the current "
+        "location (or one below it) moves you to a parent ('location now: …')."
     )
     return "\n".join(lines)
 
 
 def cmd_delete(sess, args, flags):
+    # 1. bare delete -> context overview (like bare create)
     if not args:
         _show_context_overview(sess)
         return
-    name = args[0]
-    kind = None
-    for k in KINDS:
-        if k.name == name:
-            kind = k
-            break
-    # --yes gate BEFORE the location resolution: a single-shot delete without
-    # --yes fails on the flag, never on the (possibly unreachable) server.
-    # (An unknown kind surfaces through the location error first — the kind
-    # is only parsed once the path is known, same as every other write
-    # command.)
+
+    # 2. exactly one target path (names with spaces are shell-quoted)
+    if len(args) > 1:
+        raise UsageError(
+            "delete takes exactly one target path",
+            "quote names with spaces, e.g. "
+            "delete \"/parts/MAN/CLI Test Part\" --yes",
+        )
+    target = args[0]
+
+    # 3. --yes gate BEFORE the location resolution: a single-shot delete
+    #    without --yes fails on the flag, never on the (possibly
+    #    unreachable) server.
     confirmed = bool(flags.get("yes"))
     if sess.confirm is None and not confirmed:
         raise UsageError(
             "delete is destructive — single-shot needs --yes",
-            "e.g. plm delete /parts/<category> part <ipn> --yes",
+            "e.g. plm delete /parts/<category>/<ipn> --yes",
         )
 
-    if kind is None:
+    # 4. join onto the current location; the target must parse to a location
+    joined = join_path(sess.location.path, target)
+    try:
+        tloc = Location.parse(joined)
+    except ModelError as exc:
+        raise UsageError(str(exc))
+
+    # 5. resolve the target (NotFound -> exit 3); a folder / collection is
+    #    not deletable
+    tctx = sess.model.resolve(tloc)
+    kind_name = _delete_kind_for(tloc)
+    if kind_name is None:
         raise UsageError(
-            "unknown delete kind '%s'" % name,
-            "kinds: %s" % ", ".join(k.name for k in KINDS),
+            "only single objects can be deleted",
+            "'%s' is a folder or collection (kind '%s') — target one object "
+            "(see 'help delete' for the target shapes)" % (tloc.path, tloc.kind),
         )
 
-    target = _HANDLERS[name](sess, kind, args[1:])
+    # 6. build the Target and delete
+    tgt = _HANDLERS[kind_name](sess, tloc, tctx)
 
     prompt = None
     if sess.confirm is not None and not confirmed:
         prompt = "delete %s '%s' (id %s)%s?" % (
-            kind.name,
-            target.label,
-            target.id,
-            target.prompt_suffix,
+            kind_name,
+            tgt.label,
+            tgt.id,
+            tgt.prompt_suffix,
         )
 
-    _delete_with_confirm(sess, "%s/%s" % (target.view, target.id), prompt)
+    _delete_with_confirm(sess, tgt.delete_path, prompt)
 
     # -- post-delete finish (frozen §6: caches + context/rewrite + output) --
     model, pal = sess.model, sess.pal
     model.client.clear_caches()
 
-    text = pal.green("deleted %s " % kind.name) + pal.blue("'%s'" % target.label)
-    text += pal.dim(" (id %s)" % target.id)
-    if target.note:
-        text += "\n" + pal.dim(target.note)
+    text = pal.green("deleted %s " % kind_name) + pal.blue("'%s'" % tgt.label)
+    text += pal.dim(" (id %s)" % tgt.id)
+    if tgt.note:
+        text += "\n" + pal.dim(tgt.note)
 
-    if target.fallback_path is not None:
+    if tgt.fallback_path is not None:
         try:
-            new = _rewrite_location(sess, target.fallback_path)
+            new = _rewrite_location(sess, tgt.fallback_path)
         except ModelError:
             new = None
         text = _announce_move(text, pal, new)
@@ -651,10 +673,10 @@ def cmd_delete(sess, args, flags):
         sess,
         text,
         json_data={
-            "kind": kind.name,
-            "id": target.id,
-            "label": target.label,
-            "note": target.note,
+            "kind": kind_name,
+            "id": tgt.id,
+            "label": tgt.label,
+            "note": tgt.note,
         },
     )
 
@@ -663,16 +685,17 @@ COMMANDS = [
     Command(
         name="delete",
         handler=cmd_delete,
-        description="delete a part, revision, product, variant, company, "
-        "MPN/SPN link or master-data entry (single-shot: --yes)",
-        usage="delete [path] <kind> [<segment>]",
+        description="delete the single object at a target path - part, "
+        "revision, product, variant, company, MPN/SPN, master-data entry "
+        "or document (single-shot: --yes)",
+        usage="delete <target> [--yes]",
         write=True,
-        path_first=True,
         context="any",
         flags=(("yes", False, False),),
         example=(
-            "delete /parts/ELP part ELP-R10k-0805-0.125W --yes  ·  "
-            "delete revision Rev. B  ·  delete category ELP --yes"
+            "delete /parts/ELP/ELP-R10k-0805-0.125W --yes  ·  "
+            "delete '/parts/MAN/CLI Test Part'  ·  "
+            "delete /masterdata/pcats/RES --yes"
         ),
         detail=_help_detail(),
     ),

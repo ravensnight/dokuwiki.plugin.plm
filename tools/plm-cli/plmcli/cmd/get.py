@@ -74,6 +74,9 @@ def _current_json(sess):
         return resolved["mpn"]
     if kind == "sparts":
         return model.mpn_suppliers(resolved["mpn"].get("id"))
+    if kind == "spn":
+        # the current object is the supplier row itself
+        return resolved["spn"]
     if kind == "docs":
         return model.documents(resolved["revision"].get("id"))
     if kind == "docs-cat":

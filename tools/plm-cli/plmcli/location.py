@@ -9,6 +9,7 @@ Path grammar (canonical):
     /parts/<category>/<ipn>/mparts               MPN rows (manufacturer, MPN, URL)
     /parts/<category>/<ipn>/mparts/<mpn>         MPN object (details)
     /parts/<category>/<ipn>/mparts/<mpn>/sparts  SPN rows (supplier, SPN, URL)
+    /parts/<category>/<ipn>/mparts/<mpn>/sparts/<spn>  SPN object (one supplier row)
     /parts/<category>/<ipn>/revs                 the part's revisions
     /parts/<category>/<ipn>/revs/<tag>           revision (tag primary, numeric ID fallback)
     /parts/<category>/<ipn>/revs/<tag>/bom       hard link -> /bom/<seg> (the canonical path)
@@ -114,6 +115,7 @@ class Location:
     part_ipn: str = ""
     rev_ref: str = ""  # sanitized tag (primary) or numeric revision ID
     mpn: str = ""
+    spn: str = ""  # SPN number (raw segment) of a single supplier row
     doc_cat: str = ""  # sanitized doc-category name, numeric ID or _uncategorized
     doc: str = ""  # sanitized file name or numeric docId
     # BOM (both /bom and the product trees)
@@ -158,10 +160,16 @@ class Location:
                 if len(segs) == 5:
                     self.kind = "mpn"
                     return
-                if len(segs) != 6 or segs[5] != "sparts":
+                if segs[5] != "sparts":
                     raise ModelError("unknown path segment: %s" % "/".join(segs[5:]))
-                self.kind = "sparts"
-                return
+                if len(segs) == 6:
+                    self.kind = "sparts"
+                    return
+                self.spn = segs[6]
+                if len(segs) == 7:
+                    self.kind = "spn"
+                    return
+                raise ModelError("an SPN row has no children: %s" % "/".join(segs[7:]))
             if segs[3] != "revs":
                 raise ModelError(
                     "unknown path segment: %s (expected 'mparts' or 'revs')" % segs[3]

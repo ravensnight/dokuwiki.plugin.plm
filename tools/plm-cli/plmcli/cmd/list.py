@@ -395,6 +395,17 @@ def _list_sparts(sess, long):
     )
 
 
+def _list_spn(sess):
+    pal, ctx = sess.pal, sess.resolved
+    row = ctx["spn"]
+    kv = [
+        ("supplier", row.get("supplierName") or ""),
+        ("SPN", row.get("spn") or ""),
+        ("url", row.get("url") or ""),
+    ]
+    emit(sess, kv_table(pal, kv), json_data=row)
+
+
 def _list_bom(sess, long):
     pal, model, ctx = sess.pal, sess.model, sess.resolved
     node = ctx["bom_node"] if ctx["bom_node"] is not None else ctx["bom_root_node"]
@@ -959,6 +970,9 @@ def cmd_list(sess, args, flags):
         return
     if kind == "sparts":
         _list_sparts(sess, long)
+        return
+    if kind == "spn":
+        _list_spn(sess)
         return
     if kind == "bom-root":
         _list_bom_root(sess, long)

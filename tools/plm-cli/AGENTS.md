@@ -223,23 +223,38 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   auto-revision in the success message (the location stays on the part, no
   rewrite to the auto-revision). `DELETE content/<view>/<id>` answers
   `null` (`PlmClient.delete`).
-- **Delete (unchanged by the R2 rework):** `delete [path] <kind> [<segment>]`
-  keeps the explicit kind token and `path_first=True` (single-shot: the
-  path prefix is extracted by `cli.py::_extract_path`, so a single-shot
-  delete ALWAYS carries the path — `plm delete /masterdata/pcats category X
-  --yes`; without a path the kind token would be eaten as the location).
-  Its 11-kind table (`cmd/delete.py KINDS`) mirrors the create kinds; the
-  kind handlers receive `(sess, kind, args)` and resolve context from the
-  location. `delete.py` imports `_find_company`/`_find_company_type` from
-  `create.py` (one direction only — `set.py` must not import `create.py`;
-  `create.py` imports `set.py`).
+- **Delete (R3 target form, plan
+  `~/AI/plans/02-working/2026-12-29-plm-cli-delete-set-quoting.md`
+  Change 2; breaking hard cut 2026-12-30):** `delete <target> [--yes]` —
+  the target is a **single-object path**, joined onto the current location
+  (`join_path`, resolves `.`/`..`), parsed (`Location.parse`) and resolved
+  (`model.resolve`) exactly like a create target; the object kind follows
+  from the target location kind (`_delete_kind_for`: part, revision, mpn,
+  spn, product, variant, document, category (`/parts/<cat>` AND
+  `/masterdata/pcats/<name>`), doc-category (`…/docs/<doc-cat>` AND
+  `/masterdata/dcats/<name>`), company/company-type/status via the
+  `masterdata-entry` subfolder). Folder/collection targets → exit 1
+  ("only single objects can be deleted"). `delete` is NOT `path_first`
+  anymore (like `create`); the old kind-token forms are gone. Bare
+  `delete` → context overview (object you stand on + the target-shape
+  table). Resolution order: bare → overview; >1 positional → usage error
+  (quoting hint); `--yes` gate BEFORE the location resolution (exit 1);
+  parse error → usage error; resolve miss → exit 3. The kind handlers
+  (`_delete_*`) receive `(sess, loc, tctx)` and compute the cascade counts,
+  the REPL prompt suffix and the fallback path from the TARGET context
+  (`_current_refs_object` decides when the current location must be
+  rewritten — kind-aware id comparison). `delete.py` imports
+  `_announce_move`/`_rewrite_location` from `set.py`; it no longer imports
+  from `create.py` (the `_find_company`/`_find_company_type` copies moved
+  into the md-entry resolution of Change 3).
 - **Delete semantics (verified 2026-12-29):** server-side cascades exist
-  only for part→revisions and mpn→spn rows (SQLite FK enforcement is OFF —
-  `PRAGMA foreign_keys=0` — so orphan rows, e.g. MPN rows left behind by a
-  part delete, are documented server behavior in the delete help, not
-  fixed by the CLI). After a successful delete: cache invalidation +
-  location rewrite — when the current location's object is gone, fall back
-  to the parent location (announced like every rewrite).
+  only for part→revisions, mpn→spn rows and document→stored file (SQLite
+  FK enforcement is OFF — `PRAGMA foreign_keys=0` — so orphan rows, e.g.
+  MPN rows left behind by a part delete, are documented server behavior in
+  the delete help, not fixed by the CLI). After a successful delete: cache
+  invalidation + location rewrite — when the current location's object is
+  gone (or hangs below it), fall back to a sensible parent (announced like
+  every rewrite; `_current_refs_object` in `cmd/delete.py`).
 - **`--yes` (delete, single-shot):** `delete` **requires** `--yes` in
   single-shot; the check runs before any network round (exit 1 with a hint
   otherwise). In the REPL the confirm question carries the cascade note;
@@ -258,13 +273,18 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
 
 `Location.parse(path)` classifies the path into a `kind` (the single
 source of truth for context checks): `root`, `parts`, `category`, `part`,
-`mparts`, `mpn`, `sparts`, `revs`, `revision`, `rev-bom`, `docs`,
+`mparts`, `mpn`, `sparts`, `spn`, `revs`, `revision`, `rev-bom`, `docs`,
 `docs-cat`, `document`, `used-in`, `bom-root`, `bom`, `products`,
 `product`, `variant`, `masterdata`, `masterdata-sub`, `masterdata-entry`.
 
 - Revisions live under the part's `revs/` folder:
   `/parts/<cat>/<ipn>/revs/<tag>` (since 2026-12-29; the part is a pure
   container like `/products`, the revision context is unambiguous).
+- A single supplier row is addressable since R3 Change 2 (2026-12-30):
+  `/parts/<cat>/<ipn>/mparts/<mpn>/sparts/<spn>` → kind `spn` (field
+  `spn`, resolved via `Model.find_spn` — `match_name` + id fallback,
+  mirrors `find_mpn`). It exists so `delete` can target one supplier row;
+  `get`/`list` render the row.
 - `/masterdata/<sub>/<name>` is a `masterdata-entry` — one enum row
   (since 2026-12-30, R3 plan `2026-12-29-plm-cli-delete-set-quoting`
   Change 1; the field `entry` carries the raw segment). `model.resolve`

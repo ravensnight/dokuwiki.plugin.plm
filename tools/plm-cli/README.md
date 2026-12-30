@@ -129,7 +129,7 @@ path.
 | `tree [--depth N]` | recursive BOM tree (BOM context) |
 | `search <text>` | substring search over part IPNs/descriptions + product names |
 | `create <target> [key=value …]` | create an object mkdir-style: the target's last segment is the name, the parent folder decides the kind (write) |
-| `delete [path] <kind> [<segment>] [--yes]` | delete an object of the same kinds as `create` (write) |
+| `delete <target> [--yes]` | delete the single object at a target path, resolved like a `create` target (write) |
 | `set <subcommand> [KEY=VALUE ...]` | change one attribute of the current part/revision/document/product/variant/BOM node/MPN row/master-data entry (write) |
 | `upload [category=<name\|id>] <src>...` | import local files or http(s) URLs as documents of the current revision (write) |
 | `assign <node> [--qty N] [--des D1,D2,...] [--variants NAME,...]` | upsert a BOM child of the current revision (write) |
@@ -192,14 +192,31 @@ server-created initial revision `Rev. A` reported in the success message
 (the location stays on the part). After a successful create the location is
 rewritten to the new object's path where it has one (`location now: …`).
 
-`delete [path] <kind> [<segment>]` deletes an object — the same kind table
-and context rules as `create`; the segment defaults to the current
-location's object (e.g. `cd` into the part and run plain `delete part`).
+`delete <target>` deletes the single object at a target path — resolved
+exactly like a `create` target (relative to the current location; a
+single-shot run starts at `/`). The object kind follows from the path:
+`/parts/<cat>` **is** the category, `/parts/<cat>/<ipn>` the part,
+`…/revs/<tag>` the revision, `…/mparts/<mpn>` the MPN row,
+`…/sparts/<spn>` a supplier row, `/products/<name>` the product,
+`/products/<name>/<variant>` the variant, `/masterdata/<sub>/<name>` the
+master-data entry, `…/docs/<doc-cat>/<doc>` a document. Folder and
+collection targets are rejected (exit 1, "only single objects can be
+deleted"). The old kind-token forms (`delete part <ipn>`,
+`delete [path] <kind> <segment>`) no longer work (breaking change
+2026-12-30). Names with spaces are shell-quoted:
+`delete "/parts/MAN/CLI Test Part"`. Bare `delete` shows what is
+deletable from the current location.
+
 Deleting a **part** also deletes all its revisions; deleting an **MPN**
-also deletes its supplier (SP) rows. In the interactive shell a
-confirmation is asked (`Proceed? [y/N]`, cascade note included);
-single-shot requires `--yes` (checked before any request — a `delete`
-without `--yes` exits 1 with a hint).
+also deletes its supplier rows; deleting a **document** removes the
+stored file. The server does **not** cascade otherwise (variant rows of
+a deleted product, MPN rows referencing a deleted company and parts in a
+deleted category are left behind — the CLI warns where the count is
+known). In the interactive shell a confirmation is asked
+(`Proceed? [y/N]`, cascade note included); single-shot requires `--yes`
+(checked before any request — a `delete` without `--yes` exits 1 with a
+hint). Deleting the object of the current location (or one below it)
+moves you to a parent (`location now: …`).
 
 `set` adapts its subcommands to what you are standing on:
 
