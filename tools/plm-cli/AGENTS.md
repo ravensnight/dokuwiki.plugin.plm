@@ -41,8 +41,8 @@ together.
 | `plmcli/session.py` | `Session` dataclass, `parse_flags`, `emit`, shared render/confirm helpers, `COMPLIANCE_STATUSES`, REGISTRY assembly, `find_command`/`match_command`/`check_context`/`dispatch` |
 | `plmcli/api.py` | `PlmClient` (HTTP, `get`/`put_json`/`post_json`/`post_multipart`/`delete`/`fetch_file`, response cache + `clear_caches`) and `ApiError` |
 | `plmcli/config.py` | config resolution (flags > env `PLM_CLI_*` > config file), `Config`, `ConfigError` |
-| `plmcli/location.py` | `Location` (path → `kind` + segments), `sanitize_segment`, `composite_segment`, `join_path`, `ModelError`/`NotFound` |
-| `plmcli/model.py` | `Model`: cached API access + all lookups (`find_*`, `resolve`, `revision_context`, …) |
+| `plmcli/location.py` | `Location` (path → `kind` + segments + `root_seg`/`edge_steps`), `sanitize_segment`, `composite_segment`, `join_path`, `REV_SUBPATHS`, `ModelError`/`NotFound` — the path grammar of plan 2026-12-30 (§7) |
+| `plmcli/model.py` | `Model`: cached API access + all lookups (`find_*`, `resolve`, `_walk_edges`, `revision_context`, `part_by_id`, `find_used_in_parent`, …) |
 | `plmcli/display.py` | `Palette` (ANSI, incl. `italic`), `render_table`, `kv_table` (optional `italic_keys`), `render_tree`, `compliance_badge`, `qty_text`, … |
 | `plmcli/fields.py` | `EDITABLE_FIELDS` (Location-kind → the fields `set` can change); flat, no imports — `get` italicizes the keys outside it |
 | `plmcli/install.py` | install/uninstall of the tool shim (no API) |
@@ -151,8 +151,9 @@ from there — never from each other.
   the help/completion order).
 - `Command` fields (see `cmd/command.py`): `name`, `handler`,
   `description` (help table), `aliases`, `usage`, `detail` (long help),
-  `example`, `context` (`any` | `revision` | `bom` — enforced by
-  `check_context`),
+  `example`, `context` (`any` | `revision` — enforced by
+  `check_context`; the old `bom` context is gone, tree/assign/remove/
+  upload all use `revision`),
   `flags` (`((name, has_value, default) | (name, has_value, default,
   short), …)` — the name carries **no leading dashes**: `("qty", True,
   None)` is `--qty`; `parse_flags` strips `--` from the token before the
@@ -225,17 +226,25 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   the key is always present — explicit `null` when there is nothing to
   assign, **never `[]`** (an empty list is not null and would delete all
   `plm_part_item_variant` rows of the node).
-- **`set` on a BOM node** (`/bom/<root>/<child>`): edits the link
-  attributes (qty/designators/variants). The parent is resolved by
-  walking `loc.bom_path[1:-1]` from `bom_root_node` via
-  `find_bom_node` — a node with several parents is edited on the link to
-  the PATH parent. `set qty=0` is rejected client-side (that is
-  `remove`), `set designators=` with an empty value clears the column
-  (the key is always sent), `set variants=` needs >= 1 name and
-  reuses `assign._resolve_variant`. At the BOM root (`bom_node is
-  None`) `set` is a UsageError — the current object there is the
-  revision itself. The `variantIDs` key is always present (`null` =
-  keep) so a qty/designators PUT cannot touch the assignments.
+- **`set` on a BOM edge** (`<parent>/assigned/<child>` or
+  `<child>/used-in/<parent>`, plan 2026-12-30 §2.5): the edge context
+  (`resolved["edge"]` — parent_id, child_id, link: quantity/designators/
+  variantIDs) is resolved by `Model._walk_edges` walking `loc.edge_steps`
+  (each `assigned` step resolves the child over the unique parent->child
+  link via `find_bom_node`, variant-filtered; each `used-in` step
+  resolves the parent over the reverse link via `used_in` +
+  `find_used_in_parent`; the LAST step's link is the edge context). The
+  edge fields (`qty`/`designators`/`variants`) are settable ONLY where an
+  edge resolves; the revision fields (rohs/reach/tag/status) work on
+  EVERY revision node with or without an edge (`contexts/revision.py
+  do_set` dispatches on the field, not the location). `set qty=0` is
+  rejected client-side (that is `remove`), `set designators=` with an
+  empty value clears the column (the key is always sent), `set
+  variants=` needs >= 1 name and reuses `assign._resolve_variant`. The
+  `variantIDs` key is always present (`null` = keep) so a
+  qty/designators PUT cannot touch the assignments. The old flat
+  `/bom/<root>/<child>` form and the "node with several parents → path
+  parent" rule are gone (hard cut).
 - **`set` on an MPN row** (`/parts/<cat>/<ipn>/mparts/<mpn>`): edits the
   manufacturer part row itself (`desc`/`url`/`mpn`/`company`); the
   supplier rows are the collection below (`…/sparts`), not an attribute.
@@ -284,7 +293,12 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   must not contain `=` (usage error); the target must end with a name
   segment (`.`/`..`/self-resolution → exit 1); no derivation → exit 1 with
   a hint; keyword guards (exit 1, compared against the RAW name
-  casefolded): revision tags `bom`/`docs`/`used-in`, MPN number `sparts`;
+  casefolded): revision tags `bom`/`docs`/`used-in`/`assigned`/`part`
+  (2026-12-30: the last two guard the new sub-path vocabulary; `bom`
+  stays guarded as a historical name), MPN number `sparts`; a parent of
+  kind `assigned`/`used-in`/`rev-part` gets the explicit out-of-scope
+  hint (create + assign in one step is not supported — create under
+  `.../revs`, then `assign`);
   **verbatim quoted names (R3 Change 4):** the leading positional tokens
   are joined into the target (a shell-quoted name with spaces is its own
   token — `create /parts/MAN "CLI Test Part"`), the last one is the name
@@ -312,7 +326,14 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   `/masterdata/pcats/<name>`), doc-category (`…/docs/<doc-cat>` AND
   `/masterdata/dcats/<name>`), company/company-type/status via the
   `masterdata-entry` subfolder). Folder/collection targets → exit 1
-  ("only single objects can be deleted"). `delete` is NOT `path_first`
+  ("only single objects can be deleted"). A revision is deleted
+  **globally in every tree** (plan 2026-12-30 §2.5): edge nodes
+  (`<rev>/assigned/<seg>`, `<rev>/used-in/<seg>`) are kind `revision`,
+  so `delete` on one deletes the whole revision — the confirm suffix
+  warns and points at `remove` (the suffix keys off the TARGET
+  resolution `tctx["edge"]`, not the current location). The
+  `assigned`/`used-in` folders and the `<rev>/part` hard link are not
+  deletable objects (folder reject / hard link). `delete` is NOT `path_first`
   anymore (like `create`); the old kind-token forms are gone. Bare
   `delete` → context overview (object you stand on + the target-shape
   table). Resolution order: bare → overview; >1 positional → usage error
@@ -365,10 +386,37 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
 
 `Location.parse(path)` classifies the path into a `kind` (the single
 source of truth for context checks): `root`, `parts`, `category`, `part`,
-`mparts`, `mpn`, `sparts`, `spn`, `revs`, `revision`, `rev-bom`, `docs`,
-`docs-cat`, `document`, `used-in`, `bom-root`, `bom`, `products`,
-`product`, `variant`, `masterdata`, `masterdata-sub`, `masterdata-entry`.
+`mparts`, `mpn`, `sparts`, `spn`, `revs`, `revision`, `assigned`,
+`used-in`, `rev-part`, `docs`, `docs-cat`, `document`, `bom-root`,
+`products`, `product`, `variant`, `masterdata`, `masterdata-sub`,
+`masterdata-entry`. The old kinds `rev-bom` and `bom` are GONE (hard cut
+2026-12-30, plan `2026-12-30-plm-cli-unified-revision-contexts` §2).
 
+- **One revision object everywhere** (§2.4): a revision is the same
+  object in the parts tree (`/parts/<cat>/<ipn>/revs/<tag>`), under
+  `/bom/<seg>` (unfiltered) and under a product tree
+  (`/products/<name>/<variant>/<seg>`, variant-filtered) — all three are
+  kind `revision`. Below EVERY revision node the same sub-path vocabulary
+  applies (`REV_SUBPATHS`, §2.1): `assigned` (BOM children folder),
+  `used-in` (parent BOMs folder), `docs`, `part` (hard link to
+  `/parts/<cat>/<ipn>`).
+- **Edge steps** (§2.5): `<seg>/assigned/<seg>` and
+  `<seg>/used-in/<seg>` nest arbitrarily; the chain lands in
+  `loc.edge_steps` as `(direction, composite segment)` pairs and
+  `root_seg` holds the segment directly below the tree root.
+  `Model._walk_edges` resolves each step (assigned → `find_bom_node`
+  over the unique parent->child link, variant-filtered; used-in →
+  `used_in` + `find_used_in_parent` over the reverse link) and puts the
+  LAST step's link into `resolved["edge"]` (parent_id, child_id,
+  quantity, designators, variantIDs). Edge nodes are kind `revision`
+  with non-empty `edge_steps`; the variant filter is a property of the
+  tree root and passes through every step.
+- **`rev-part`** (`<rev>/part`) is a hard link to a PART — kind
+  `rev-part`, in `model.REV_KINDS` but NOT in `Location.in_revision`;
+  `cd` normalizes it to `/parts/<cat>/<ipn>` (`cmd/cd.py::_go`).
+- Hard cut (2026-12-30, §2.7): the flat `/bom/<seg>/<seg>` chains, the
+  `<tag>/bom` hard link and the kinds `bom`/`rev-bom` raise a
+  ModelError/UsageError pointing at the new form.
 - Revisions live under the part's `revs/` folder:
   `/parts/<cat>/<ipn>/revs/<tag>` (since 2026-12-29; the part is a pure
   container like `/products`, the revision context is unambiguous).
@@ -386,12 +434,14 @@ source of truth for context checks): `root`, `parts`, `category`, `part`,
   `masterdata-entry`), `set` works at it since Change 3 of the same plan
   (`name=`/`desc`/`active=`/`sortorder=`, categories also
   `composite=`/`rohsRequired=`/`reachRequired=` — see §6).
-- `in_revision` = `kind ∈ {revision, rev-bom, docs, docs-cat, document,
-  used-in, bom}` (a revision is the current object somewhere below;
-  `revs` is the folder, not the revision — it resolves `part` only).
-- `in_bom` = `kind ∈ {bom, rev-bom}`.
+- `in_revision` = `kind ∈ {revision, assigned, used-in, docs, docs-cat,
+  document}` (a revision is the current object somewhere below — edge
+  nodes included; `rev-part` is a hard link to a PART, not a revision
+  context; `revs` is the folder, not the revision — it resolves `part`
+  only). `in_bom` is GONE (the `bom` kind does not exist anymore).
 - Path segments are sanitized (`sanitize_segment`); composite BOM-node
-  segments are `<ipn> - <tag>` (`composite_segment`).
+  segments (tree root + every edge step) are `<ipn> - <tag>`
+  (`composite_segment`).
 - **Name matching (R3 Change 1):** `model.match_name(segment, display)`
   is the single matching convention — a segment addresses a display name
   when it equals it casefolded (raw: a shell-quoted name keeps its
@@ -406,9 +456,12 @@ source of truth for context checks): `root`, `parts`, `category`, `part`,
   Tab-completion still offers sanitized segments only (known limitation,
   no fix in R3).
 - `model.resolve(location)` returns the context dict `sess.resolved`
-  (keys per kind, e.g. `part`, `revision`, `bom_node`, `document`, …);
-  `model.revision_context(ctx)` / `model.current_revision_id(ctx)` give
-  the revision object/id from any `in_revision` context.
+  (keys per kind, e.g. `part`, `revision`, `edge`, `document`, …;
+  `bom_node` is GONE — a revision node is `revision`, its link context
+  is `edge`); `model.revision_context(ctx)` /
+  `model.current_revision_id(ctx)` give the revision object/id from any
+  revision-ish context (`revision_context`: revision/assigned/used-in/
+  rev-part; `current_revision_id` adds the folders below and documents).
 
 ## 8. Verification
 

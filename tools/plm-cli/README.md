@@ -94,29 +94,50 @@ interactive shell.
 /parts/<category>/<ipn>                 # one part (children: mparts/, revs/)
 /parts/<category>/<ipn>/mparts/<mpn>    # one manufacturer part row (+ /sparts)
 /parts/<category>/<ipn>/revs/<tag>      # one revision (attributes, compliance,
-                                        #   documents, logo; `bom/` link,
-                                        #   `docs/`, `used-in` subfolders)
+                                        #   documents, logo) — the revision is
+                                        #   the SAME object in every tree:
+<rev>/assigned                          #   its BOM children (folder)
+<rev>/assigned/<seg>                    #   one child — you stand on the
+                                        #   BOM edge (qty/designators/variants)
+<rev>/used-in                           #   the BOMs that use it (folder)
+<rev>/used-in/<seg>                     #   one parent — edge context again
+<rev>/docs                              #   its documents
+<rev>/part                              #   hard link to the part itself
 /bom                                    # discovery: every revision with a BOM
-/bom/<seg>[/<seg>...]                   # a standalone part BOM, drilled down
-                                        #   (always unfiltered)
+/bom/<seg>                              # a standalone BOM tree (always
+                                        #   unfiltered), drilled down with
+                                        #   the same <seg>/assigned/<seg>...
+                                        #   steps
 /products                               # all products
 /products/<name>/<variant>              # a variant (root-revision entry)
 /products/<name>/<variant>/<seg>...     # the variant-filtered BOM tree
+                                        #   (same <seg>/assigned/<seg>... steps)
 /masterdata/<sub>                       # pcats, firms, ctypes, dcats, stats
 /masterdata/<sub>/<name>                # one master-data entry (enum row)
 ```
 
-`<seg>` is the one composite BOM-node segment `<IPN> - <tag>`, sanitized
-(`/` and whitespace become `-`). Revisions are addressed by their **tag**
-(e.g. `Rev.-A`); the numeric revision ID is a fallback. Documents are
-addressed by file name (numeric doc ID fallback), MPN rows by MPN number.
+`<rev>` is any revision path (the three forms above are interchangeable —
+`cd /bom/<seg>` and `cd /parts/<cat>/<ipn>/revs/<tag>` land on the same
+revision); `<seg>` is the one composite BOM-node segment `<IPN> - <tag>`,
+sanitized (`/` and whitespace become `-`). Revisions are addressed by their
+**tag** (e.g. `Rev.-A`); the numeric revision ID is a fallback. Documents
+are addressed by file name (numeric doc ID fallback), MPN rows by MPN
+number.
+
+Every revision looks and behaves the same in all three trees: the
+sub-folders `assigned`/`used-in`/`docs` and the `part` hard link exist
+below EVERY revision, in the parts tree, the `/bom` tree and the
+product tree alike. The variant filter is a property of the tree root —
+the same `assigned` step is unfiltered under `/bom`, variant-filtered
+under a product tree.
 
 `cd` only changes the location when the target exists; a dead path is an
 error listing candidates. `cd bom` jumps from a revision (or variant) into
-its BOM; `cd part` jumps from a BOM node back to its part. `cd -` / `back`
-returns to the previous location (stack, like bash). The prompt abbreviates
-long paths to the last three segments; `pwd` always shows the full canonical
-path.
+its BOM; `cd part` jumps from a revision back to its part's workspace path
+(`cd <rev>/part` does the same via the hard link — it is normalized to
+`/parts/<cat>/<ipn>`). `cd -` / `back` returns to the previous location
+(stack, like bash). The prompt abbreviates long paths to the last three
+segments; `pwd` always shows the full canonical path.
 
 ## Commands
 
@@ -127,11 +148,11 @@ path.
 | `back` | return to the previously visited location |
 | `pwd` | print the full canonical path |
 | `get [field ...]` (`attrs`) | the current location's object (human-readable per field, full JSON with `--json`); in the key-value table *italic* fields are inherited/read-only, normal fields are the ones `set` can change |
-| `tree [--depth N]` | recursive BOM tree (BOM context) |
+| `tree [--depth N]` | recursive BOM tree below the current revision (any tree; the product tree applies the variant filter) |
 | `search <text>` | substring search over part IPNs/descriptions + product names |
 | `create <target> [key=value …]` | create an object mkdir-style: the target's last segment is the name, the parent folder decides the kind (write) |
 | `delete <target> [--yes]` | delete the single object at a target path, resolved like a `create` target (write) |
-| `set <subcommand> [KEY=VALUE ...]` | change one attribute of the current part/revision/document/product/variant/BOM node/MPN row/master-data entry (write) |
+| `set <subcommand> [KEY=VALUE ...]` | change one attribute of the current part/revision/document/product/variant/BOM edge/MPN row/master-data entry (write) |
 | `upload [category=<name\|id>] <src>...` | import local files or http(s) URLs as documents of the current revision (write) |
 | `assign <node> [--qty N] [--des D1,D2,...] [--variants NAME,...]` | upsert a BOM child of the current revision (write) |
 | `remove <node>` | remove a BOM child from the current revision (write) |
@@ -192,10 +213,13 @@ tag `Rev. CLI` — the quoted segment may also be the whole path
 into the target. Created objects stay addressable by that name
 (`get "/parts/MAN/CLI Test Part"`). Reserved names are rejected
 (exit 1): revision tags
-`bom`/`docs`/`used-in` and an MPN number `sparts` (they would collide with
-sub-paths). Locations without an implied kind (`/`, `/bom…`, a part or
-revision itself, `…/mparts/<mpn>`, …) reject a create with exit 1 and a
-hint pointing at the derivation table.
+`bom`/`docs`/`used-in`/`assigned`/`part` and an MPN number `sparts` (they
+would collide with sub-paths). Locations without an implied kind (`/`,
+`/bom…`, a part or revision itself, `…/mparts/<mpn>`, an `assigned` or
+`used-in` folder, …) reject a create with exit 1 and a hint pointing at
+the derivation table — below an `assigned` folder the hint explains that
+creating AND assigning a revision in one step is not supported (create it
+under `…/revs` first, then `assign` it from the parent).
 
 Created enums are active by default (`active=1`). A created part gets its
 server-created initial revision `Rev. A` reported in the success message
@@ -217,6 +241,13 @@ deleted"). The old kind-token forms (`delete part <ipn>`,
 `delete "/parts/MAN/CLI Test Part"`. Bare `delete` shows what is
 deletable from the current location.
 
+A revision is deleted **globally in every tree** — it belongs to the part,
+not to a BOM edge. `delete` on an edge node (`<rev>/assigned/<seg>` or
+`<rev>/used-in/<seg>`) removes the whole revision (the confirmation warns;
+`remove <node>` from the parent detaches the link instead). The
+`assigned`/`used-in` folders and the `<rev>/part` hard link are not
+deletable objects.
+
 Deleting a **part** also deletes all its revisions; deleting an **MPN**
 also deletes its supplier rows; deleting a **document** removes the
 stored file. The server does **not** cascade otherwise (variant rows of
@@ -233,11 +264,11 @@ moves you to a parent (`location now: …`).
 | Context | Subcommands |
 |---|---|
 | part (`/parts/<cat>/<ipn>`) | `set desc <text>` · `set ipn=<new>` · `set category=<name\|id>` |
-| revision (`…/<tag>`) | `set rohs status=<s> [comment=<c>]` · `set reach status=<s> [comment=<c>]` · `set tag=<tag>` · `set status=<name\|id>` |
+| revision (ANY tree: `…/revs/<tag>`, `/bom/<seg>`, `/products/<name>/<variant>/<seg>`) | `set rohs status=<s> [comment=<c>]` · `set reach status=<s> [comment=<c>]` · `set tag=<tag>` · `set status=<name\|id>` |
 | document (`…/docs/<cat>/<doc>`) | `set category=<name\|id>` · `set fileName=<name>` |
 | product (`/products/<name>`) | `set desc <text>` · `set name=<new>` |
 | variant (`/products/<prod>/<var>`) | `set desc <text>` · `set name=<new>` |
-| BOM node (`/bom/<root>/<child>`) | `set qty=<n>` · `set designators=<D1,D2,...>` · `set variants=<NAME,...>` |
+| BOM edge (`<parent>/assigned/<child>` or `<child>/used-in/<parent>`) | the revision fields **plus** `set qty=<n>` · `set designators=<D1,D2,...>` · `set variants=<NAME,...>` (the attributes of the unique link you stand on) |
 | MPN row (`…/mparts/<mpn>`) | `set desc <text>` · `set url=<url>` · `set mpn=<new>` · `set company=<name\|id>` |
 | master-data entry (`/masterdata/<sub>/<name>`) | `set desc <text>` · `set name=<new>` · `active=0\|1` · `sortorder=<n>` (part categories also: `composite=0\|1` · `rohsRequired=0\|1` · `reachRequired=0\|1`; companies: `name`/`desc` only) |
 
@@ -264,13 +295,15 @@ are excluded server-side — cycle guard, exit 3 on a miss); `--qty` defaults
 to 1, `--des` replaces the designator list and `--variants` replaces the
 variant assignments (omit both to keep the current ones).
 
-Standing *on* a BOM node (`/bom/<root>/<child>`) you can change its link
-attributes with `set` instead: `set qty=<n>` (must be >= 1 — `qty=0` would
-delete the row, use `remove` for that), `set designators=<D1,D2,...>` (an
-empty value clears the column) and `set variants=<NAME,...>` (replaces the
-node's variant assignments, at least one name). The attributes are edited
-on the link to the parent above it in the path (a node with several
-parents shows the same values per link).
+Standing *on* a BOM edge (`<parent>/assigned/<child>` or
+`<child>/used-in/<parent>` — the edge context is the unique link you
+stand on) you can change the link attributes with `set` on top of the
+revision fields: `set qty=<n>` (must be >= 1 — `qty=0` would delete the
+row, use `remove` for that), `set designators=<D1,D2,...>` (an empty
+value clears the column) and `set variants=<NAME,...>` (replaces the
+node's variant assignments, at least one name). The old flat
+`/bom/<root>/<child>` form is gone (breaking change 2026-12-30) — drill
+down with `<seg>/assigned/<seg>` steps instead.
 
 Standing *on* an MPN row (`/parts/<cat>/<ipn>/mparts/<mpn>`) you can
 change the row itself with `set`: `set desc <text>`, `set url=<url>` (a
