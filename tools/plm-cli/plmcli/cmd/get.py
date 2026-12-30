@@ -30,8 +30,9 @@ def _current_json(sess):
             if (cat_id is None and p.get("categoryId") is None)
             or p.get("categoryId") == cat_id
         ]
-    if kind == "part":
-        return resolved["part"]
+    if kind in ("part", "mparts", "mpn"):
+        # the part context owns these (contexts/part.py current_json)
+        return contexts.for_kind(kind).current_json(sess)
     if kind in ("revision", "rev-bom"):
         return contexts.for_kind(kind).current_json(sess)
     if kind == "products":
@@ -51,32 +52,12 @@ def _current_json(sess):
         )
     if kind == "bom":
         return contexts.for_kind(kind).current_json(sess)
-    if kind == "mparts":
-        return model.part_manufacturers(resolved["part"].get("id"))
-    if kind == "mpn":
-        # the current object is the MPN row itself; its supplier rows are
-        # the collection below it (…/sparts)
-        return resolved["mpn"]
-    if kind == "sparts":
-        return model.mpn_suppliers(resolved["mpn"].get("id"))
-    if kind == "spn":
-        # the current object is the supplier row itself
-        return resolved["spn"]
-    if kind == "docs":
-        return model.documents(resolved["revision"].get("id"))
-    if kind == "docs-cat":
-        cat = resolved["doc_category"]
-        docs = model.documents(resolved["revision"].get("id"))
-        return [
-            d
-            for d in docs
-            if (cat is None and d.get("categoryId") is None)
-            or (cat is not None and str(d.get("categoryId")) == str(cat.get("id")))
-        ]
-    if kind == "document":
-        docs = model.documents(resolved["revision"].get("id"))
-        doc = resolved["document"]
-        return next((d for d in docs if d.get("id") == doc.get("id")), doc)
+    if kind in ("sparts", "spn"):
+        # the supplier context owns these (contexts/supplier.py current_json)
+        return contexts.for_kind(kind).current_json(sess)
+    if kind in ("docs", "docs-cat", "document"):
+        # the document context owns these (contexts/document.py current_json)
+        return contexts.for_kind(kind).current_json(sess)
     if kind == "used-in":
         return contexts.for_kind(kind).current_json(sess)
     if kind == "masterdata-entry":

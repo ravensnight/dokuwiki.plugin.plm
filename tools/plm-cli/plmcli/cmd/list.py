@@ -11,21 +11,17 @@ one. `list **` (recursive, the only supported wildcard) and
 
 from .. import contexts
 from ..session import (
-    COMPLIANCE_STATUSES,
     _cat_name,
-    _compliance_table,
     _root_label,
     _size,
-    _status_name,
     emit,
 )
-from ..display import compliance_badge, kv_table, qty_text, render_table
+from ..display import kv_table, qty_text, render_table
 from .command import Command
-from .errors import NotFoundError, UsageError
+from .errors import UsageError
 from ..location import (
     ROOT_ENTRIES,
     UNCAT,
-    ModelError,
     composite_segment,
     sanitize_segment,
 )
@@ -147,189 +143,6 @@ def _list_category(sess, long):
         ],
         empty="no parts in this category",
     )
-
-
-def _list_part(sess, long):
-    pal, model, ctx = sess.pal, sess.model, sess.resolved
-    part = ctx["part"]
-    rev_count = len(
-        [r for r in model.versions() if r.get("part_id") == part.get("id")]
-    )
-    cat = ctx["category"]
-    cat_name = (cat or {}).get("name") or UNCAT
-    kv = [
-        ("IPN", part.get("ipn") or ""),
-        ("description", part.get("description") or ""),
-        ("category", cat_name),
-    ]
-    mpn_count = len(model.part_manufacturers(part.get("id")))
-    names = ["mparts/", "revs/"]
-    rows = [
-        ["mparts/", "%d row(s)" % mpn_count],
-        ["revs/", "%d revision(s)" % rev_count],
-    ]
-    _emit_listing(
-        sess,
-        long,
-        names,
-        ["NAME", "CONTENTS"],
-        rows,
-        {
-            "part": part,
-            "mpnCount": mpn_count,
-            "revCount": rev_count,
-        },
-        empty="no entries",
-        prefix=kv_table(pal, kv),
-    )
-
-
-def _list_revs(sess, long):
-    pal, model, ctx = sess.pal, sess.model, sess.resolved
-    part = ctx["part"]
-    revs = sorted(
-        (r for r in model.versions() if r.get("part_id") == part.get("id")),
-        key=lambda r: str(r.get("revisionTag") or "").casefold(),
-    )
-    cat = ctx["category"]
-    cat_name = (cat or {}).get("name") or UNCAT
-    kv = [
-        ("IPN", part.get("ipn") or ""),
-        ("category", cat_name),
-    ]
-    names = []
-    rows = []
-    for r in revs:
-        try:
-            ref = sanitize_segment(str(r.get("revisionTag") or ""))
-        except ModelError:
-            ref = str(r.get("id"))
-        names.append(ref)
-        rows.append(
-            [
-                pal.blue(ref),
-                r.get("revisionTag") or "?",
-                _status_name(model, r.get("statusId")),
-            ]
-        )
-    _emit_listing(
-        sess,
-        long,
-        names,
-        ["NAME", "TAG", "STATUS"],
-        rows,
-        {
-            "revisions": revs,
-        },
-        empty="no revisions",
-        prefix=kv_table(pal, kv),
-    )
-
-
-def _mpn_seg(m):
-    """The MPN path segment: sanitized MPN, numeric row ID as fallback."""
-    try:
-        return sanitize_segment(str(m.get("mpn") or ""))
-    except ModelError:
-        return str(m.get("id"))
-
-
-def _spn_seg(s):
-    """The SPN path segment (display-only, rows are not addressable):
-    sanitized SPN or '-'."""
-    try:
-        return sanitize_segment(str(s.get("spn") or ""))
-    except ModelError:
-        return "-"
-
-
-def _parts_prefix(ctx):
-    """The '/parts/<category>/<ipn>' prefix of the current part (the
-    _uncategorized form when the part has no category)."""
-    cat_name = (ctx.get("category") or {}).get("name") or UNCAT
-    return "/parts/%s/%s" % (sanitize_segment(str(cat_name)), ctx["part"].get("ipn"))
-
-
-def _list_mparts(sess, long):
-    pal, model, ctx = sess.pal, sess.model, sess.resolved
-    rows = model.part_manufacturers(ctx["part"]["id"])
-    names = [_mpn_seg(m) for m in rows]
-    table = [
-        [
-            pal.blue(_mpn_seg(m)),
-            m.get("manufacturerName") or "?",
-            m.get("mpn") or "",
-            m.get("url") or pal.dim("-"),
-        ]
-        for m in rows
-    ]
-    _emit_listing(
-        sess,
-        long,
-        names,
-        ["NAME", "MANUFACTURER", "MPN", "URL"],
-        table,
-        rows,
-        empty="no MPN rows (manufacturer rows) for this part",
-    )
-
-
-def _list_mpn(sess, long):
-    pal, ctx = sess.pal, sess.resolved
-    mpn = ctx["mpn"]
-    sparts = sess.model.mpn_suppliers(mpn.get("id"))
-    kv = [
-        ("manufacturer", mpn.get("manufacturerName") or ""),
-        ("MPN", mpn.get("mpn") or ""),
-        ("description", mpn.get("description") or ""),
-        ("url", mpn.get("url") or ""),
-        ("spn rows", "%d row(s)" % len(sparts)),
-    ]
-    _emit_listing(
-        sess,
-        long,
-        ["sparts/"],
-        ["NAME", "CONTENTS"],
-        [[pal.blue("sparts/"), "%d row(s)" % len(sparts)]],
-        {"mpn": mpn, "supplierCount": len(sparts)},
-        empty="no entries",
-        prefix=kv_table(pal, kv),
-    )
-
-
-def _list_sparts(sess, long):
-    pal, ctx, model = sess.pal, sess.resolved, sess.model
-    rows = model.mpn_suppliers(ctx["mpn"]["id"])
-    names = [_spn_seg(s) for s in rows]
-    table = [
-        [
-            pal.blue(_spn_seg(s)),
-            s.get("supplierName") or "?",
-            s.get("spn") or "",
-            s.get("url") or pal.dim("-"),
-        ]
-        for s in rows
-    ]
-    _emit_listing(
-        sess,
-        long,
-        names,
-        ["NAME", "SUPPLIER", "SPN", "URL"],
-        table,
-        rows,
-        empty="no SPN rows (supplier rows) for this MPN",
-    )
-
-
-def _list_spn(sess):
-    pal, ctx = sess.pal, sess.resolved
-    row = ctx["spn"]
-    kv = [
-        ("supplier", row.get("supplierName") or ""),
-        ("SPN", row.get("spn") or ""),
-        ("url", row.get("url") or ""),
-    ]
-    emit(sess, kv_table(pal, kv), json_data=row)
 
 
 def _list_bom_root(sess, long):
@@ -537,93 +350,6 @@ def _list_masterdata_sub(sess, sub, rows, long):
     )
 
 
-def _list_docs(sess, long):
-    pal, model, ctx = sess.pal, sess.model, sess.resolved
-    rev_id = ctx["revision"].get("id")
-    docs = model.documents(rev_id)
-    by_cat = {}
-    for d in docs:
-        by_cat.setdefault(d.get("categoryId"), []).append(d)
-    ordered = sorted(by_cat, key=lambda c: (c is None, str(c)))
-    names = []
-    rows = []
-    json_data = []
-    for cat_id in ordered:
-        cat = model.find_doc_category(
-            UNCAT if cat_id is None else str(cat_id)
-        )
-        name = cat.get("name") if cat else UNCAT
-        seg = UNCAT if cat is None else sanitize_segment(str(name or ""))
-        names.append(seg)
-        rows.append([pal.blue(seg), str(len(by_cat[cat_id]))])
-        json_data.append({"name": name or UNCAT, "count": len(by_cat[cat_id])})
-    _emit_listing(
-        sess,
-        long,
-        names,
-        ["NAME", "DOCS"],
-        rows,
-        json_data,
-        empty="no documents for this revision",
-    )
-
-
-def _list_docs_cat(sess, long):
-    pal, model, ctx = sess.pal, sess.model, sess.resolved
-    rev_id = ctx["revision"].get("id")
-    cat = ctx["doc_category"]
-    docs = model.documents(rev_id)
-    in_cat = [
-        d
-        for d in docs
-        if (cat is None and d.get("categoryId") is None)
-        or (cat is not None and d.get("categoryId") == cat.get("id"))
-    ]
-    names = [sanitize_segment(str(d.get("fileName") or "")) for d in in_cat]
-    rows = [
-        [
-            pal.blue(sanitize_segment(str(d.get("fileName") or ""))),
-            d.get("mimeType") or "?",
-            _size(d.get("size")),
-        ]
-        for d in in_cat
-    ]
-    _emit_listing(
-        sess,
-        long,
-        names,
-        ["NAME", "MIME", "SIZE"],
-        rows,
-        [
-            {
-                "fileName": d.get("fileName"),
-                "mimeType": d.get("mimeType"),
-                "size": d.get("size"),
-            }
-            for d in in_cat
-        ],
-        empty="no documents in this category",
-    )
-
-
-def _list_document(sess):
-    pal, ctx = sess.pal, sess.resolved
-    doc = ctx["document"]
-    rev_id = ctx["revision"].get("id")
-    cat = ctx["doc_category"]
-    kv = [
-        ("file", doc.get("fileName") or ""),
-        ("category", cat.get("name") if cat else UNCAT),
-        ("mime", doc.get("mimeType") or ""),
-        ("size", _size(doc.get("size"))),
-        ("uploaded by", doc.get("uploadedBy") or ""),
-        ("uploaded", str(doc.get("created") or "")[:10]),
-    ]
-    url = "documents/%s/%s/download" % (rev_id, doc.get("id"))
-    text = kv_table(pal, kv) + "\n" + pal.dim("download (authed): %s" % url)
-    emit(sess, text, json_data=dict(doc, downloadUrl=url))
-
-
 # -- special modes -------------------------------------------------------------
 
 
@@ -792,27 +518,17 @@ def cmd_list(sess, args, flags):
     if kind == "category":
         _list_category(sess, long)
         return
-    if kind == "part":
-        _list_part(sess, long)
-        return
-    if kind == "revs":
-        _list_revs(sess, long)
+    if kind in ("part", "revs", "mparts", "mpn"):
+        # the part context owns these (contexts/part.py list_content)
+        contexts.for_kind(kind).list_content(sess, long)
         return
     if kind in ("revision", "bom", "used-in"):
         # the revision context owns these (contexts/revision.py list_content)
         contexts.for_kind(kind).list_content(sess, long)
         return
-    if kind == "mparts":
-        _list_mparts(sess, long)
-        return
-    if kind == "mpn":
-        _list_mpn(sess, long)
-        return
-    if kind == "sparts":
-        _list_sparts(sess, long)
-        return
-    if kind == "spn":
-        _list_spn(sess)
+    if kind in ("sparts", "spn"):
+        # the supplier context owns these (contexts/supplier.py list_content)
+        contexts.for_kind(kind).list_content(sess, long)
         return
     if kind == "bom-root":
         _list_bom_root(sess, long)
@@ -840,14 +556,9 @@ def cmd_list(sess, args, flags):
         }[sub]
         _list_masterdata_sub(sess, sub, rows, long)
         return
-    if kind == "docs":
-        _list_docs(sess, long)
-        return
-    if kind == "docs-cat":
-        _list_docs_cat(sess, long)
-        return
-    if kind == "document":
-        _list_document(sess)
+    if kind in ("docs", "docs-cat", "document"):
+        # the document context owns these (contexts/document.py list_content)
+        contexts.for_kind(kind).list_content(sess, long)
         return
     raise UsageError("list is not supported here")
 

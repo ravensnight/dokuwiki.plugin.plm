@@ -41,7 +41,6 @@ from .. import contexts
 from ..api import ApiError
 from ..location import (
     MASTERDATA_SUBS,
-    UNCAT,
     Location,
     ModelError,
     NotFound,
@@ -57,12 +56,11 @@ from .command import Command
 from .errors import UsageError
 
 # The valid subcommands per context (named in the usage errors).
-# (The revision and BOM-node subs live in contexts/revision.py.)
-_PART_SUBS = ("desc", "ipn", "category")
-_DOC_SUBS = ("category", "fileName")
+# (The part/MPN/document subs live in contexts/part.py and
+# contexts/document.py; the revision and BOM-node subs in
+# contexts/revision.py.)
 _PROD_SUBS = ("desc", "name")
 _VAR_SUBS = ("desc", "name")
-_MPN_SUBS = ("desc", "url", "mpn", "company")
 
 # R3 Change 3 (plan 2026-12-29-plm-cli-delete-set-quoting): master-data
 # entries are set AT their entry location (/masterdata/<sub>/<name>, kind
@@ -136,28 +134,6 @@ def _single_value(sub, rest):
     return rest[0].split("=", 1)[1]
 
 
-def _kv(tokens, allowed, sub):
-    """Parse KEY=VALUE tokens (the set rohs/reach syntax)."""
-    out = {}
-    for tok in tokens:
-        if "=" not in tok:
-            raise UsageError(
-                "expected KEY=VALUE, got '%s'" % tok,
-                "set %s takes: %s"
-                % (sub, ", ".join("%s=<value>" % k for k in allowed)),
-            )
-        key, value = tok.split("=", 1)
-        if key not in allowed:
-            raise UsageError(
-                "unknown key '%s' for 'set %s'" % (key, sub),
-                "valid keys: %s" % ", ".join(allowed),
-            )
-        if key in out:
-            raise UsageError("duplicate key '%s'" % key)
-        out[key] = value
-    return out
-
-
 def _find_status(model, ref):
     """Resolve a revision status: name (raw or sanitized segment form,
     casefolded) or numeric ID."""
@@ -208,114 +184,8 @@ def _announce_move(text, pal, new):
     )
 
 
-# -- the three context handlers ------------------------------------------------
-
-
-def _set_part(sess, args):
-    model, pal = sess.model, sess.pal
-    sub, rest = _subcommand(_normalize(args, _PART_SUBS), _PART_SUBS, "a part")
-    part = sess.resolved["part"]
-    part_id = part.get("id")
-
-    if sub == "desc":
-        text = " ".join(rest).strip()
-        if not text:
-            raise UsageError("set desc needs text", "e.g. set desc 10k resistor 1%")
-        changes = {"description": text}
-    else:
-        value = _single_value(sub, rest)
-        if not value.strip():
-            raise UsageError("set %s needs a value" % sub)
-        if sub == "ipn":
-            changes = {"ipn": value}
-        else:  # category
-            if value == UNCAT or not value.strip():
-                raise UsageError(
-                    "the category cannot be cleared via the API",
-                    "set it to an existing category instead "
-                    "(empty values are rejected)",
-                )
-            cat = model.find_category(value)  # NotFound -> exit 3
-            changes = {"categoryId": cat["id"]}
-
-    # The part PUT is NOT partial (PlmMgrParts::update always writes ipn,
-    # description and categoryId): GET the live part and send the full
-    # payload with the changed field.
-    live = model.client.get("content/parts/%s" % part_id)
-    payload = {
-        "id": part_id,
-        "ipn": live.get("ipn"),
-        "description": live.get("description") or "",
-        "categoryId": live.get("categoryId"),
-    }
-    payload.update(changes)
-    result = _put_with_confirm(sess, "content/parts/%s" % part_id, payload)
-    model.client.clear_caches()
-    _refresh_resolved(sess)
-
-    text = (
-        pal.green("updated ")
-        + pal.blue(str(payload["ipn"]))
-        + ": "
-        + ", ".join("%s=%s" % (k, v) for k, v in changes.items())
-    )
-    if "ipn" in changes or "categoryId" in changes:
-        new = None
-        cat = model.category_by_id(payload["categoryId"])
-        cat_name = (cat or {}).get("name")
-        if cat_name:
-            try:
-                new = _rewrite_location(
-                    sess,
-                    "/parts/%s/%s"
-                    % (
-                        sanitize_segment(cat_name),
-                        sanitize_segment(str(payload["ipn"])),
-                    ),
-                )
-            except ModelError:
-                new = None
-        text = _announce_move(text, pal, new)
-    emit(sess, text, json_data=result)
-
-
-def _set_document(sess, args):
-    model, pal = sess.model, sess.pal
-    sub, rest = _subcommand(_normalize(args, _DOC_SUBS), _DOC_SUBS, "a document")
-    rev = sess.resolved["revision"]
-    doc = sess.resolved["document"]
-    value = _single_value(sub, rest)
-
-    if sub == "category":
-        if value == UNCAT or not value.strip():
-            raise UsageError(
-                "the category cannot be cleared via the API",
-                "set it to an existing category instead "
-                "(empty values are rejected)",
-            )
-        cat = model.find_doc_category(value)  # NotFound -> exit 3
-        payload = {"categoryId": cat["id"]}
-    else:  # fileName
-        if not value.strip():
-            raise UsageError("fileName must not be empty")
-        payload = {"fileName": value}
-
-    # The document PUT is partial: only the changed keys are sent.
-    result = _put_with_confirm(
-        sess,
-        "documents/%s/%s" % (rev.get("id"), doc.get("id")),
-        payload,
-    )
-    model.client.clear_caches()
-    _refresh_resolved(sess)
-    emit(
-        sess,
-        pal.green("updated ")
-        + pal.blue(str(doc.get("fileName")))
-        + ": "
-        + ", ".join("%s=%s" % (k, v) for k, v in payload.items()),
-        json_data=result,
-    )
+# -- the context handlers (product/variant/masterdata; part/mpn/document and
+# revision/bom live in contexts/) -------------------------------------------------
 
 
 def _set_product(sess, args):
@@ -417,83 +287,6 @@ def _set_variant(sess, args):
             )
         except ModelError:
             new = None
-        text = _announce_move(text, pal, new)
-    emit(sess, text, json_data=result)
-
-
-def _set_mpn(sess, args):
-    model, pal = sess.model, sess.pal
-    sub, rest = _subcommand(_normalize(args, _MPN_SUBS), _MPN_SUBS, "an MPN row")
-    mpn = sess.resolved["mpn"]
-    mpn_id = mpn.get("id")
-    live_mpn = str(mpn.get("mpn") or "")
-
-    if sub == "desc":
-        text = " ".join(rest).strip()
-        if not text:
-            raise UsageError(
-                "set desc needs text",
-                "e.g. set desc order code, suffix per package size",
-            )
-        payload = {"description": text}
-        changes = ["desc=%s" % text]
-    elif sub == "url":
-        url = _single_value(sub, rest).strip()
-        if url and not url.lower().startswith(("http://", "https://")):
-            raise UsageError(
-                "URL must use the http or https scheme",
-                "e.g. set url=https://example.com/part/123 — "
-                "set url= (empty) clears the URL",
-            )
-        # The server normalizes a blank URL to null (clears the column)
-        # and validates a non-blank one (invalid -> server error, exit 4).
-        payload = {"url": url}
-        changes = ["url=%s" % (url or "(cleared)")]
-    elif sub == "mpn":
-        value = _single_value(sub, rest).strip()
-        if not value:
-            raise UsageError(
-                "set mpn needs a value",
-                "the MPN number cannot be cleared (it identifies the row)",
-            )
-        payload = {"mpn": value}
-        changes = ["mpn=%s" % value]
-    else:  # company
-        value = _single_value(sub, rest).strip()
-        if not value:
-            raise UsageError("set company needs a value")
-        company = _find_company(model, value)  # NotFound -> exit 3
-        payload = {"manufacturerId": company["id"]}
-        changes = ["company=%s" % company.get("name")]
-
-    # The MPN PUT requires id + mpn (the server reads mpn unguarded and
-    # rejects empty values; the id rides in from the URL path); the other
-    # keys are isset()-guarded, so only the changed key rides along with
-    # the live MPN number.
-    payload.setdefault("mpn", live_mpn)
-    result = _put_with_confirm(
-        sess, "content/partmanu/%s" % mpn_id, payload
-    )
-    model.client.clear_caches()
-    _refresh_resolved(sess)
-
-    text = (
-        pal.green("updated MPN ")
-        + pal.blue(live_mpn)
-        + ": "
-        + ", ".join(changes)
-    )
-    if sub == "mpn":
-        loc = sess.location
-        new = _rewrite_location(
-            sess,
-            "/parts/%s/%s/mparts/%s"
-            % (
-                loc.category,
-                loc.part_ipn,
-                sanitize_segment(str(payload["mpn"])),
-            ),
-        )
         text = _announce_move(text, pal, new)
     emit(sess, text, json_data=result)
 
@@ -666,19 +459,19 @@ def _set_masterdata_entry(sess, args):
 
 def cmd_set(sess, args, flags):
     kind = sess.location.kind
-    if kind == "part":
-        _set_part(sess, args)
+    if kind in ("part", "mpn"):
+        # the part context owns these (contexts/part.py do_set)
+        contexts.for_kind(kind).do_set(sess, args, flags)
     elif kind in ("revision", "bom", "rev-bom"):
         # the revision context owns these (contexts/revision.py do_set)
         contexts.for_kind(kind).do_set(sess, args, flags)
     elif kind == "document":
-        _set_document(sess, args)
+        # the document context owns this (contexts/document.py do_set)
+        contexts.for_kind(kind).do_set(sess, args, flags)
     elif kind == "product":
         _set_product(sess, args)
     elif kind == "variant":
         _set_variant(sess, args)
-    elif kind == "mpn":
-        _set_mpn(sess, args)
     elif kind == "masterdata-entry":
         _set_masterdata_entry(sess, args)
     else:

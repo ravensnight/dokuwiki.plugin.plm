@@ -232,95 +232,15 @@ def _current_refs_object(sess, obj, kind_name):
     )
 
 
-def _part_path(cur):
-    """'/parts/<cat>/<ipn>' from a resolved context (None when the context
-    carries no category/part)."""
-    cat, part = cur.get("category"), cur.get("part")
-    if cat is None or part is None:
-        return None
-    c, i = _seg(cat.get("name")), _seg(part.get("ipn"))
-    if not c or not i:
-        return None
-    return "/parts/%s/%s" % (c, i)
-
-
 # -- the kind handlers ----------------------------------------------------------
 # Each handler receives the resolved target location + context and builds the
 # Target. The object comes from the target context (model.resolve already
 # resolved it, NotFound -> exit 3); the cascade counts and the fallback
-# rewrite are computed here.
-
-
-def _delete_part(sess, loc, tctx):
-    model = sess.model
-    part = tctx["part"]
-    cat = tctx["category"]
-    revs = [r for r in model.versions() if r.get("part_id") == part["id"]]
-    suffix = ""
-    note = None
-    if revs:
-        suffix = " — this also deletes its %d revision(s)" % len(revs)
-        note = "all %d revision(s) were deleted with it" % len(revs)
-
-    fallback = None
-    cur = sess.resolved or {}
-    if _current_refs_object(sess, part, "part"):
-        c = _seg(cat.get("name"))
-        fallback = "/parts/%s" % c if c else None
-
-    return Target(
-        "part",
-        "%s/%s" % (_DELETE_ROUTE["part"], part["id"]),
-        part["id"],
-        str(part.get("ipn") or ""),
-        suffix,
-        note,
-        fallback,
-    )
-
-
-def _delete_mpn(sess, loc, tctx):
-    model = sess.model
-    row = tctx["mpn"]
-    spn_count = len(model.mpn_suppliers(row["id"]))
-    suffix = ""
-    note = None
-    if spn_count:
-        suffix = " — this also deletes its %d supplier row(s)" % spn_count
-        note = "its %d supplier row(s) were deleted with it" % spn_count
-
-    fallback = None
-    if _current_refs_object(sess, row, "mpn"):
-        # land on the part (skip the mparts folder — the old behaviour)
-        fallback = _part_path(sess.resolved or {})
-
-    return Target(
-        "mpn",
-        "%s/%s" % (_DELETE_ROUTE["mpn"], row["id"]),
-        row["id"],
-        str(row.get("mpn") or ""),
-        suffix,
-        note,
-        fallback,
-    )
-
-
-def _delete_spn(sess, loc, tctx):
-    row = tctx["spn"]
-    fallback = None
-    if _current_refs_object(sess, row, "spn"):
-        # A supplier row has no children: the current location IS the row,
-        # so its parent (the MPN) is the landing spot.
-        fallback = sess.location.parent().path
-    return Target(
-        "spn",
-        "%s/%s" % (_DELETE_ROUTE["spn"], row["id"]),
-        row["id"],
-        str(row.get("spn") or ""),
-        "",
-        None,
-        fallback,
-    )
+# rewrite are computed here. The part / MPN / SPN / document / revision
+# handlers live in their context modules (contexts/part.py,
+# contexts/supplier.py, contexts/document.py, contexts/revision.py — Phase
+# A of plan 2026-12-30); product/variant stay here until the product
+# context module lands (Phase A, commit 4).
 
 
 def _delete_product(sess, loc, tctx):
@@ -360,27 +280,6 @@ def _delete_variant(sess, loc, tctx):
         "%s/%s" % (_DELETE_ROUTE["variant"], variant["id"]),
         variant["id"],
         "%s/%s" % (product.get("name"), variant.get("name")),
-        "",
-        None,
-        fallback,
-    )
-
-
-def _delete_document(sess, loc, tctx):
-    doc = tctx["document"]
-    rev = tctx["revision"]
-    # the documents route carries the revision id and is not under content/
-    delete_path = "documents/%s/%s" % (rev["id"], doc["id"])
-    fallback = None
-    if _current_refs_object(sess, doc, "document"):
-        # a document has no children: the current location IS the document,
-        # its parent is the docs-cat folder.
-        fallback = sess.location.parent().path
-    return Target(
-        "document",
-        delete_path,
-        doc["id"],
-        str(doc.get("fileName") or ""),
         "",
         None,
         fallback,
@@ -433,22 +332,24 @@ def _delete_enum(sess, loc, tctx, kind_name):
 # -- dispatch ------------------------------------------------------------------
 
 
+# The part / MPN / SPN / document / revision delete-info builders live in
+# their context modules (contexts/part.py, contexts/supplier.py,
+# contexts/document.py, contexts/revision.py — Phase A of plan 2026-12-30):
+# lazy lookup, because the context modules load at runtime
+# (contexts/__init__.for_kind).
 _HANDLERS = {
-    "part": _delete_part,
-    "mpn": _delete_mpn,
-    "spn": _delete_spn,
-    "product": _delete_product,
-    "variant": _delete_variant,
-    "document": _delete_document,
-}
-
-# The revision delete info lives in the revision context module
-# (contexts/revision.py, plan 2026-12-30 Phase A) — lazy lookup, because
-# the context modules load at runtime (contexts/__init__.for_kind).
-_HANDLERS["revision"] = (
-    lambda sess, loc, tctx: contexts.for_kind("revision").delete_info(
-        sess, loc, tctx
+    kind: (
+        lambda sess, loc, tctx, _k=kind: contexts.for_kind(_k).delete_info(
+            sess, loc, tctx
+        )
     )
+    for kind in ("part", "mpn", "spn", "document", "revision")
+}
+_HANDLERS.update(
+    {
+        "product": _delete_product,
+        "variant": _delete_variant,
+    }
 )
 
 
