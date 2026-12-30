@@ -11,6 +11,8 @@ it appears — one object, one behaviour in EVERY tree (plan §2.1/§2.4):
                      node (`<parent>/assigned/<seg>` /
                      `<child>/used-in/<seg>`, `resolved["edge"]` set)
     kind `assigned`  the BOM-children folder of a revision
+    kind `assignable` the assignable-revisions folder of a revision
+                     (the `assign` candidate set; a leaf — no children)
     kind `used-in`   the reverse-BOM (parent) folder of a revision
 
 The old kinds `bom` and `rev-bom` are gone (hard cut): a BOM node is a
@@ -33,7 +35,7 @@ are fine; never a `cmd/` module except the self-contained `cmd.errors`;
 cross-context helpers come from `.shared`.
 """
 
-from ..display import kv_table, qty_text
+from ..display import kv_table, qty_text, render_table
 from ..location import ModelError, composite_segment, sanitize_segment
 from ..session import (
     COMPLIANCE_STATUSES,
@@ -91,6 +93,8 @@ def _revision_subfolders(sess):
             if children
             else "0 parts (no BOM children)",
         ),
+        # one cached API call (content/bom?parentId=) for the count
+        ("assignable/", "%d candidate(s)" % len(model.assignable(rev_id))),
         (
             "used-in/",
             "%d parent BOM(s)" % len(used)
@@ -188,6 +192,52 @@ def _list_assigned(sess, long):
     )
 
 
+def _list_assignable(sess, long):
+    """The `assignable` folder: the revisions assignable to the current
+    revision (the same candidate set `assign` resolves against — the
+    server excludes ancestors + self). Moved 1:1 from the old
+    `list assignable` special mode (cmd/list.py); the output is
+    byte-identical (`long` deliberately does not change it)."""
+    pal, model, ctx = sess.pal, sess.model, sess.resolved
+    if not sess.location.in_revision:
+        raise UsageError(
+            "list assignable needs a revision context",
+            "cd into a revision first (/parts/<cat>/<ipn>/revs/<tag>, "
+            "/bom/<seg>, a product tree root, <rev>/assigned or "
+            "<rev>/used-in)",
+        )
+    parent_id = model.current_revision_id(ctx)
+    rows = model.assignable(parent_id)
+    table = [
+        [
+            pal.blue(_seg(c)),
+            c.get("part_ipn") or "?",
+            c.get("revisionTag") or "?",
+            _cat_name(model, c.get("part_categoryId")),
+            qty_text(pal, c.get("quantity")) or pal.dim("-"),
+            c.get("designators") or pal.dim("-"),
+            ", ".join(model.variant_labels(c.get("variantIDs"))) or pal.dim("-  (all variants)"),
+        ]
+        for c in rows
+    ]
+    emit(
+        sess,
+        render_table(
+            pal,
+            ["SEGMENT", "IPN", "TAG", "CATEGORY", "QTY", "DESIGNATORS", "VARIANTS"],
+            table,
+        )
+        + "\n"
+        + pal.dim(
+            "%d assignable revision(s) (ancestors + this node are excluded "
+            "server-side); QTY/DESIGNATORS are set when already assigned; "
+            "empty VARIANTS = all variants"
+            % len(rows)
+        ),
+        json_data=rows,
+    )
+
+
 def _list_used_in(sess, long):
     pal, model, ctx = sess.pal, sess.model, sess.resolved
     rev_id = ctx["revision"].get("id")
@@ -235,12 +285,14 @@ def _list_used_in(sess, long):
 def list_content(sess, long):
     """The `list` hook: render the current revision-context location
     (revision / edge node -> subfolders, assigned/ -> children,
-    used-in/ -> parents)."""
+    assignable/ -> candidates, used-in/ -> parents)."""
     kind = sess.location.kind
     if kind == "revision":
         _list_revision(sess, long)
     elif kind == "assigned":
         _list_assigned(sess, long)
+    elif kind == "assignable":
+        _list_assignable(sess, long)
     elif kind == "used-in":
         _list_used_in(sess, long)
     else:
@@ -255,7 +307,7 @@ def current_json(sess):
     location. cmd/get.py renders it (key-value table / count line)."""
     model, loc, resolved = sess.model, sess.location, sess.resolved
     kind = loc.kind
-    if kind in ("revision", "assigned"):
+    if kind in ("revision", "assigned", "assignable"):
         # the same unified revision object in every tree (plan §2.4); on an
         # edge node the link attributes ride along (plan §2.3)
         rev = resolved["revision"]

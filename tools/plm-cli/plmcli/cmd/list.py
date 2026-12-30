@@ -197,7 +197,7 @@ def cmd_list(sess, args, flags):
         # rev-part is the <rev>/part hard link - the part object itself)
         contexts.for_kind(kind).list_content(sess, long)
         return
-    if kind in ("revision", "assigned", "used-in"):
+    if kind in ("revision", "assigned", "assignable", "used-in"):
         # the revision context owns these (contexts/revision.py list_content)
         contexts.for_kind(kind).list_content(sess, long)
         return
