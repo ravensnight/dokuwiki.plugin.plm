@@ -226,6 +226,12 @@ class Model:
                 return rev
         raise NotFound("no revision with id %s" % revision_id)
 
+    def part_by_id(self, part_id):
+        for part in self.parts():
+            if str(part.get("id")) == str(part_id):
+                return part
+        raise NotFound("no part with id %s" % part_id)
+
     def find_product(self, name):
         for product in self.products():
             if match_name(name, product.get("name")):
@@ -354,6 +360,55 @@ class Model:
             "no BOM root '%s' (candidates: %s)"
             % (seg, self._bom_node_candidates(nodes))
         )
+
+    def find_used_in_parent(self, rows, seg, child_ref):
+        """Resolve one composite segment among the parent rows of a
+        reverse-BOM listing (the `used-in/<seg>` direction; mirrors
+        `find_bom_node` for the `assigned` direction). The rows are the
+        `used_in()` payloads (parent BOM nodes carrying the edge
+        attributes)."""
+        hits = [
+            p
+            for p in rows
+            if composite_segment(
+                str(p.get("part_ipn") or ""), str(p.get("revisionTag") or "")
+            ).casefold()
+            == seg.casefold()
+        ]
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            raise NotFound(
+                "parent '%s' of revision id %s is ambiguous (candidates: %s)"
+                % (seg, child_ref, self._bom_node_candidates(hits))
+            )
+        if seg.isdigit():
+            for p in rows:
+                if str(p.get("id")) == seg:
+                    return p
+            raise NotFound(
+                "no parent '%s' of revision id %s (candidates: %s)"
+                % (seg, child_ref, self._bom_node_candidates(rows))
+            )
+        raise NotFound(
+            "no parent '%s' of revision id %s (candidates: %s)"
+            % (seg, child_ref, self._bom_node_candidates(rows))
+        )
+
+    @staticmethod
+    def _edge_of(parent_id, child_id, node):
+        """The edge context of one BOM link (plan 2026-12-30 §2.5): the
+        link attributes come from the node payload (quantity/designators/
+        variantIDs of exactly this parent->child row)."""
+        return {
+            "parent_id": parent_id,
+            "child_id": child_id,
+            "link": {
+                "quantity": node.get("quantity"),
+                "designators": node.get("designators"),
+                "variantIDs": node.get("variantIDs"),
+            },
+        }
 
     @staticmethod
     def _bom_node_candidates(nodes):
@@ -505,8 +560,30 @@ class Model:
 
     # -- context resolution ------------------------------------------------
 
+    # Kinds where a revision is the current object (or hangs below it) -
+    # the same set in every tree (plan 2026-12-30 §2.4).
+    REV_KINDS = (
+        "revision",
+        "assigned",
+        "used-in",
+        "docs",
+        "docs-cat",
+        "document",
+        "rev-part",
+    )
+
     def resolve(self, loc):
-        """Resolve a Location into a context dict (raises NotFound)."""
+        """Resolve a Location into a context dict (raises NotFound).
+
+        A revision-bearing location resolves in three steps (plan
+        2026-12-30 §4.2): the TREE ROOT (parts: category+part+revision
+        from the path; /bom: the root node; /products/<name>/<variant>:
+        the variant's root revision, with the root-segment mismatch
+        check), then the `edge_steps` walk (`assigned`/`used-in` chains -
+        the variant filter is a property of the tree root and passes
+        through every step), then the kind-specific additions (documents,
+        master data, MPN/SPN rows).
+        """
         ctx = {
             "kind": loc.kind,
             "category": None,
@@ -516,8 +593,7 @@ class Model:
             "variant": None,
             "variant_id": None,
             "root_revision_id": None,
-            "bom_root_node": None,
-            "bom_node": None,
+            "edge": None,
             "doc_category": None,
             "document": None,
             "mpn": None,
@@ -525,28 +601,30 @@ class Model:
             "masterdata_sub": None,
             "md_entry": None,
         }
-        parts_kinds = (
-            "category",
-            "part",
-            "mparts",
-            "mpn",
-            "sparts",
-            "spn",
-            "revs",
-            "revision",
-            "rev-bom",
-            "docs",
-            "docs-cat",
-            "document",
-            "used-in",
-        )
-        if loc.kind in parts_kinds:
-            ctx["category"] = self.find_category(loc.category)
-        if loc.kind in parts_kinds and loc.kind != "category":
-            ctx["part"] = self.find_part_in_category(ctx["category"]["id"], loc.part_ipn)
-        rev_kinds = ("revision", "rev-bom", "docs", "docs-cat", "document", "used-in")
-        if loc.kind in rev_kinds:
-            ctx["revision"] = self.find_revision(ctx["part"]["id"], loc.rev_ref)
+        head = loc.segments[0] if loc.segments else ""
+        if head == "parts":
+            self._resolve_parts_tree(ctx, loc)
+        elif head == "bom" and loc.kind in self.REV_KINDS:
+            self._resolve_bom_tree(ctx, loc)
+        elif head == "products":
+            if loc.kind in ("product", "variant"):
+                ctx["product"] = self.find_product(loc.product_name)
+                if loc.kind == "variant":
+                    ctx["variant"] = self.find_variant(
+                        ctx["product"]["id"], loc.variant_name
+                    )
+            elif loc.kind in self.REV_KINDS:
+                self._resolve_product_tree(ctx, loc)
+        if loc.kind in self.REV_KINDS and loc.edge_steps:
+            self._walk_edges(ctx, loc)
+        if loc.kind in self.REV_KINDS and ctx["revision"] is not None:
+            # below a BOM/product tree the part is not in the path - it
+            # comes from the current revision (the `part` hard link and
+            # the delete fallback need it)
+            if ctx["part"] is None:
+                part = self.part_by_id(ctx["revision"].get("part_id"))
+                ctx["part"] = part
+                ctx["category"] = self.category_by_id(part.get("categoryId"))
         if loc.kind in ("docs-cat", "document"):
             ctx["doc_category"] = self.find_doc_category(loc.doc_cat)
         if loc.kind == "document":
@@ -558,54 +636,6 @@ class Model:
                 or (cat is not None and d.get("categoryId") == cat.get("id"))
             ]
             ctx["document"] = self.find_document(in_cat, loc.doc)
-        if loc.kind in ("mparts", "mpn", "sparts", "spn"):
-            rows = self.part_manufacturers(ctx["part"]["id"])
-        else:
-            rows = None
-        if loc.kind in ("mpn", "sparts", "spn"):
-            ctx["mpn"] = self.find_mpn(rows, loc.mpn)
-        if loc.kind == "spn":
-            ctx["spn"] = self.find_spn(
-                self.mpn_suppliers(ctx["mpn"].get("id")), loc.spn
-            )
-        if loc.kind in ("product", "variant") or (loc.kind == "bom" and loc.product_name):
-            ctx["product"] = self.find_product(loc.product_name)
-        if loc.kind == "variant" or (loc.kind == "bom" and loc.product_name):
-            ctx["variant"] = self.find_variant(ctx["product"]["id"], loc.variant_name)
-            ctx["variant_id"] = ctx["variant"]["id"]
-            ctx["root_revision_id"] = ctx["variant"].get("revisionId")
-        if loc.kind == "bom":
-            if loc.product_name:
-                # the variant tree IS the filtered BOM: the first segment
-                # must be the variant's root revision (a mismatch points at
-                # the actual root)
-                root = self.revision_by_id(ctx["root_revision_id"])
-                expected = composite_segment(
-                    str(root.get("part_ipn") or ""), str(root.get("revisionTag") or "")
-                )
-                seg = loc.bom_path[0]
-                if seg.casefold() != expected.casefold() and seg != str(
-                    ctx["root_revision_id"]
-                ):
-                    raise NotFound(
-                        "variant BOM root mismatch: the tree under "
-                        "'/products/%s/%s' starts at the variant's root revision "
-                        "'%s', not '%s'"
-                        % (loc.product_name, loc.variant_name, expected, seg)
-                    )
-                ctx["bom_root_node"] = root
-            else:
-                ctx["bom_root_node"] = self.find_bom_root_node(loc.bom_path[0])
-                ctx["root_revision_id"] = ctx["bom_root_node"].get("id")
-            node = None
-            node_id = ctx["root_revision_id"]
-            for seg in loc.bom_path[1:]:
-                node = self.find_bom_node(node_id, ctx["variant_id"], seg)
-                node_id = node.get("id")
-            ctx["bom_node"] = node
-        if loc.kind == "rev-bom":
-            ctx["root_revision_id"] = ctx["revision"]["id"]
-            ctx["bom_root_node"] = ctx["revision"]
         if loc.kind == "masterdata-sub":
             ctx["masterdata_sub"] = MASTERDATA_SUBS[loc.masterdata_sub][0]
         if loc.kind == "masterdata-entry":
@@ -613,30 +643,107 @@ class Model:
             ctx["md_entry"] = self.find_md_entry(loc.masterdata_sub, loc.entry)
         return ctx
 
-    def revision_context(self, ctx):
-        """The revision payload for a revision/BOM context (or None)."""
-        if ctx["kind"] in ("revision", "rev-bom"):
-            return ctx["revision"]
-        if ctx["kind"] == "bom":
-            return (
-                ctx["bom_node"] if ctx["bom_node"] is not None else ctx["bom_root_node"]
+    def _resolve_parts_tree(self, ctx, loc):
+        """The /parts tree: category + part from the path, the MPN/SPN
+        rows, and the revision of a `revs/<tag>` node (tag primary,
+        numeric ID fallback)."""
+        ctx["category"] = self.find_category(loc.category)
+        if loc.kind == "category":
+            return
+        ctx["part"] = self.find_part_in_category(
+            ctx["category"]["id"], loc.part_ipn
+        )
+        if loc.kind in ("mparts", "mpn", "sparts", "spn"):
+            rows = self.part_manufacturers(ctx["part"]["id"])
+            if loc.kind in ("mpn", "sparts", "spn"):
+                ctx["mpn"] = self.find_mpn(rows, loc.mpn)
+            if loc.kind == "spn":
+                ctx["spn"] = self.find_spn(
+                    self.mpn_suppliers(ctx["mpn"].get("id")), loc.spn
             )
+        if loc.kind in self.REV_KINDS:
+            ctx["revision"] = self.find_revision(ctx["part"]["id"], loc.rev_ref)
+            ctx["root_revision_id"] = ctx["revision"].get("id")
+
+    def _resolve_bom_tree(self, ctx, loc):
+        """The /bom tree (unfiltered): the root segment addresses the root
+        revision of a standalone BOM; the canonical revision payload (the
+        versions() shape - identical to the parts-tree object) rides in
+        `revision`."""
+        node = self.find_bom_root_node(loc.root_seg)
+        ctx["root_revision_id"] = node.get("id")
+        if loc.kind in self.REV_KINDS:
+            ctx["revision"] = self.revision_by_id(node.get("id"))
+
+    def _resolve_product_tree(self, ctx, loc):
+        """The /products/<name>/<variant> tree (variant-filtered): the
+        first segment below the variant must be the variant's root
+        revision (a mismatch points at the actual root); the variant id
+        is the tree filter that passes through every `assigned` step."""
+        ctx["product"] = self.find_product(loc.product_name)
+        ctx["variant"] = self.find_variant(ctx["product"]["id"], loc.variant_name)
+        ctx["variant_id"] = ctx["variant"]["id"]
+        root_id = ctx["variant"].get("revisionId")
+        ctx["root_revision_id"] = root_id
+        if loc.kind not in self.REV_KINDS:
+            return
+        root = self.revision_by_id(root_id)
+        expected = composite_segment(
+            str(root.get("part_ipn") or ""), str(root.get("revisionTag") or "")
+        )
+        seg = loc.root_seg
+        if seg.casefold() != expected.casefold() and seg != str(root_id):
+            raise NotFound(
+                "variant BOM root mismatch: the tree under "
+                "'/products/%s/%s' starts at the variant's root revision "
+                "'%s', not '%s'"
+                % (loc.product_name, loc.variant_name, expected, seg)
+            )
+        ctx["revision"] = root
+
+    def _walk_edges(self, ctx, loc):
+        """Walk the `edge_steps` chain below the tree root (plan §2.5).
+
+        Each `assigned` step resolves the child over the unique parent->
+        child link (`find_bom_node`, variant-filtered); each `used-in`
+        step resolves the parent over the reverse link (`used_in` +
+        `find_used_in_parent`). The final node becomes the current
+        revision; the LAST step's link is the `edge` context (a chain of
+        steps stands on its last edge)."""
+        current_id = ctx["revision"].get("id")
+        edge = None
+        for direction, seg in loc.edge_steps:
+            if direction == "assigned":
+                node = self.find_bom_node(current_id, ctx["variant_id"], seg)
+                edge = self._edge_of(current_id, node.get("id"), node)
+                current_id = node.get("id")
+            else:  # "used-in"
+                rows = self.used_in(current_id)
+                node = self.find_used_in_parent(rows, seg, current_id)
+                edge = self._edge_of(node.get("id"), current_id, node)
+                current_id = node.get("id")
+        ctx["revision"] = self.revision_by_id(current_id)
+        ctx["edge"] = edge
+
+    def revision_context(self, ctx):
+        """The revision payload for a revision context (or None): the
+        same object in every tree (plan 2026-12-30 §2.4)."""
+        if ctx["kind"] in ("revision", "assigned", "used-in", "rev-part"):
+            return ctx["revision"]
         return None
 
     def current_revision_id(self, ctx):
-        """The revision id of the current object - the revision itself, the
-        current BOM node, or the BOM root (None where there is no revision)."""
+        """The revision id of the current object - the revision itself,
+        the folders below it (assigned/used-in/docs) or a document
+        (None where there is no revision)."""
         if ctx["kind"] in (
             "revision",
-            "rev-bom",
+            "assigned",
+            "used-in",
+            "rev-part",
             "docs",
             "docs-cat",
             "document",
-            "used-in",
         ):
             return ctx["revision"].get("id")
-        if ctx["kind"] == "bom":
-            if ctx["bom_node"] is not None:
-                return ctx["bom_node"].get("id")
-            return ctx["root_revision_id"]
         return None
