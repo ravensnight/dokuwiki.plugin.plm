@@ -260,17 +260,36 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
 source of truth for context checks): `root`, `parts`, `category`, `part`,
 `mparts`, `mpn`, `sparts`, `revs`, `revision`, `rev-bom`, `docs`,
 `docs-cat`, `document`, `used-in`, `bom-root`, `bom`, `products`,
-`product`, `variant`, `masterdata`, `masterdata-sub`.
+`product`, `variant`, `masterdata`, `masterdata-sub`, `masterdata-entry`.
 
 - Revisions live under the part's `revs/` folder:
   `/parts/<cat>/<ipn>/revs/<tag>` (since 2026-12-29; the part is a pure
   container like `/products`, the revision context is unambiguous).
+- `/masterdata/<sub>/<name>` is a `masterdata-entry` — one enum row
+  (since 2026-12-30, R3 plan `2026-12-29-plm-cli-delete-set-quoting`
+  Change 1; the field `entry` carries the raw segment). `model.resolve`
+  fills `masterdata_sub` + `md_entry` (via `Model.find_md_entry`) for
+  it; unknown subs stay a hard ModelError, entries have no children.
+  `get`/`set` wiring at entry locations came with Change 3 of the same
+  plan.
 - `in_revision` = `kind ∈ {revision, rev-bom, docs, docs-cat, document,
   used-in, bom}` (a revision is the current object somewhere below;
   `revs` is the folder, not the revision — it resolves `part` only).
 - `in_bom` = `kind ∈ {bom, rev-bom}`.
 - Path segments are sanitized (`sanitize_segment`); composite BOM-node
   segments are `<ipn> - <tag>` (`composite_segment`).
+- **Name matching (R3 Change 1):** `model.match_name(segment, display)`
+  is the single matching convention — a segment addresses a display name
+  when it equals it casefolded (raw: a shell-quoted name keeps its
+  spaces, e.g. `"CLI Test Part"`) **or** equals the display name's
+  sanitized segment (`Rev.-B` addresses `Rev. B`). Applied in every
+  `Model.find_*` name resolver (category, part, revision, product,
+  variant, doc category, document, MPN, md entry) and in the local
+  `_find_company`/`_find_company_type` copies (create.py, set.py) and
+  `_find_status` (set.py). Composite BOM-node segments stay
+  sanitized-only (`find_bom_node`/`find_bom_root_node` untouched).
+  Tab-completion still offers sanitized segments only (known limitation,
+  no fix in R3).
 - `model.resolve(location)` returns the context dict `sess.resolved`
   (keys per kind, e.g. `part`, `revision`, `bom_node`, `document`, …);
   `model.revision_context(ctx)` / `model.current_revision_id(ctx)` give

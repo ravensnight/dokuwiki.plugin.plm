@@ -39,6 +39,7 @@ session caches (AGENTS.md §6).
 
 from ..api import ApiError
 from ..location import UNCAT, Location, ModelError, NotFound, sanitize_segment
+from ..model import match_name
 from ..session import (
     COMPLIANCE_STATUSES,
     _put_with_confirm,
@@ -141,11 +142,10 @@ def _kv(tokens, allowed, sub):
 
 
 def _find_status(model, ref):
-    """Resolve a revision status: name (casefolded) or numeric ID."""
+    """Resolve a revision status: name (raw or sanitized segment form,
+    casefolded) or numeric ID."""
     statuses = model.statuses()
-    hits = [
-        s for s in statuses if str(s.get("name") or "").casefold() == ref.casefold()
-    ]
+    hits = [s for s in statuses if match_name(ref, s.get("name"))]
     if len(hits) == 1:
         return hits[0]
     if len(hits) > 1:
@@ -663,15 +663,11 @@ def _set_mpn(sess, args):
 
 
 def _find_company(model, ref):
-    """Resolve a company (manufacturer/supplier): name (casefolded) or
-    numeric ID. (Local copy - set.py must not import from create.py,
-    which imports set.py.)"""
+    """Resolve a company (manufacturer/supplier): name (raw or sanitized
+    segment form, casefolded) or numeric ID. (Local copy - set.py must not
+    import from create.py, which imports set.py.)"""
     companies = model.companies()
-    hits = [
-        c
-        for c in companies
-        if str(c.get("name") or "").casefold() == ref.casefold()
-    ]
+    hits = [c for c in companies if match_name(ref, c.get("name"))]
     if len(hits) == 1:
         return hits[0]
     if len(hits) > 1:
@@ -695,12 +691,11 @@ def _find_company(model, ref):
 
 
 def _find_company_type(model, ref):
-    """Resolve a company type: name (casefolded) or numeric ID. (Local
-    copy - set.py must not import from create.py, which imports set.py.)"""
+    """Resolve a company type: name (raw or sanitized segment form,
+    casefolded) or numeric ID. (Local copy - set.py must not import from
+    create.py, which imports set.py.)"""
     types = model.company_types()
-    hits = [
-        t for t in types if str(t.get("name") or "").casefold() == ref.casefold()
-    ]
+    hits = [t for t in types if match_name(ref, t.get("name"))]
     if len(hits) == 1:
         return hits[0]
     if len(hits) > 1:

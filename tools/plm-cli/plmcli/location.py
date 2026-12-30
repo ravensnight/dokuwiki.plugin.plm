@@ -24,6 +24,7 @@ Path grammar (canonical):
     /products/<name>/<variant>/<seg>[/<seg>...]  filtered variant BOMs
     /masterdata                                  master data area
     /masterdata/<sub>                            pcats, firms, ctypes, dcats, stats
+    /masterdata/<sub>/<name>                     one master data entry (enum row)
 
 In the **parts workspace** a revision is addressed by its **tag** (the
 numeric revision ID is the fallback), resolved within the part's revisions.
@@ -37,6 +38,12 @@ messages. The CLI always compares computed vs. computed and never
 string-splits user input. A revision whose tag contains `/` is unaddressable
 by tag (numeric ID only); two revisions whose segments collide after
 sanitization are never resolved silently.
+
+Exception (quoted names): a shell-quoted segment that carries whitespace
+(`"CLI Test Part"`) reaches `Location.segments` **verbatim** - the resolvers
+match a segment against a display name in both forms (raw casefolded, or
+equal to the display name's sanitized segment; see `model.match_name`), so
+objects created with a quoted name stay addressable by that name.
 
 A `Location` is just a canonical path string plus its parsed segments; the
 `Model` resolves it against the API (with per-session caches) into a context
@@ -116,6 +123,7 @@ class Location:
     variant_name: str = ""
     # /masterdata
     masterdata_sub: str = ""
+    entry: str = ""  # raw segment of a masterdata-entry (may carry spaces)
 
     @classmethod
     def parse(cls, path):
@@ -221,13 +229,21 @@ class Location:
             if len(segs) == 1:
                 self.kind = "masterdata"
                 return
-            if len(segs) == 2 and segs[1] in MASTERDATA_SUBS:
-                self.masterdata_sub = segs[1]
+            if segs[1] not in MASTERDATA_SUBS:
+                raise ModelError(
+                    "unknown masterdata subfolder: %s (known: %s)"
+                    % ("/".join(segs[1:]), ", ".join(sorted(MASTERDATA_SUBS)))
+                )
+            self.masterdata_sub = segs[1]
+            if len(segs) == 2:
                 self.kind = "masterdata-sub"
                 return
+            self.entry = segs[2]
+            if len(segs) == 3:
+                self.kind = "masterdata-entry"
+                return
             raise ModelError(
-                "unknown masterdata subfolder: %s (known: %s)"
-                % ("/".join(segs[1:]), ", ".join(sorted(MASTERDATA_SUBS)))
+                "masterdata entries have no children: %s" % "/".join(segs[3:])
             )
         raise ModelError("unknown location: %s" % self.path)
 

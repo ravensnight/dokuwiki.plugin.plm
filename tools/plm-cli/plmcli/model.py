@@ -9,10 +9,29 @@ class, the sanitization helpers and the error types live in
 from .location import (
     MASTERDATA_SUBS,
     UNCAT,
+    ModelError,
     NotFound,
     composite_segment,
     sanitize_segment,
 )
+
+
+def match_name(segment, display):
+    """True when a path segment addresses a display name.
+
+    Two forms match: the raw casefolded equality (a quoted name keeps its
+    spaces - 'CLI Test Part' addresses the object of that exact name) or
+    the sanitized-segment equality ('Rev.-B' addresses 'Rev. B', the
+    pre-quoting convention). Names that cannot be sanitized ('/', only
+    whitespace, '-') are only matchable in raw form."""
+    display = str(display or "")
+    if segment.casefold() == display.casefold():
+        return True
+    try:
+        return sanitize_segment(display).casefold() == segment.casefold()
+    except ModelError:
+        return False
+
 
 class Model:
     """Resolves Locations against the API. All list fetches are cached per
@@ -119,14 +138,13 @@ class Model:
     # -- lookups ----------------------------------------------------------
 
     def find_category(self, ref):
-        """Resolve a part category: name (casefolded) or numeric ID.
-        `_uncategorized` (a part without category) resolves to None."""
+        """Resolve a part category: name (raw or sanitized segment form,
+        casefolded) or numeric ID. `_uncategorized` (a part without
+        category) resolves to None."""
         if ref is None or ref == UNCAT:
             return None
         cats = self.categories()
-        hits = [
-            c for c in cats if str(c.get("name") or "").casefold() == ref.casefold()
-        ]
+        hits = [c for c in cats if match_name(ref, c.get("name"))]
         if len(hits) == 1:
             return hits[0]
         if len(hits) > 1:
@@ -145,7 +163,7 @@ class Model:
 
     def find_part(self, ipn):
         for part in self.parts():
-            if part.get("ipn", "").casefold() == ipn.casefold():
+            if match_name(ipn, part.get("ipn")):
                 return part
         raise NotFound("no part with IPN '%s'" % ipn)
 
@@ -154,7 +172,7 @@ class Model:
         the given category (an authoritative master data attribute, not
         derivable from the IPN)."""
         for part in self.parts():
-            if part.get("ipn", "").casefold() == ipn.casefold():
+            if match_name(ipn, part.get("ipn")):
                 if part.get("categoryId") == category_id:
                     return part
                 cat = self.category_by_id(part.get("categoryId"))
@@ -166,17 +184,18 @@ class Model:
         raise NotFound("no part with IPN '%s' in this category" % ipn)
 
     def find_revision(self, part_id, ref):
-        """Resolve a revision of a part: the (sanitized) tag is primary, the
-        numeric revision ID the fallback. A tag containing '/' can never be
-        addressed (numeric ID only); two revisions whose tags collide after
-        sanitization are never resolved silently."""
+        """Resolve a revision of a part: the tag is primary (raw or
+        sanitized segment form, casefolded), the numeric revision ID the
+        fallback. A tag containing '/' can never be addressed (numeric ID
+        only); two revisions whose tags collide after sanitization are
+        never resolved silently."""
         revs = [r for r in self.versions() if r.get("part_id") == part_id]
         hits = []
         for r in revs:
             tag = str(r.get("revisionTag") or "")
             if not tag or "/" in tag:
                 continue
-            if sanitize_segment(tag).casefold() == ref.casefold():
+            if match_name(ref, tag):
                 hits.append(r)
         if len(hits) == 1:
             return hits[0]
@@ -209,15 +228,13 @@ class Model:
 
     def find_product(self, name):
         for product in self.products():
-            if product.get("name", "").casefold() == name.casefold():
+            if match_name(name, product.get("name")):
                 return product
         raise NotFound("no product named '%s'" % name)
 
     def find_variant(self, product_id, name):
         variants = self.variants_for_product(product_id)
-        hits = [
-            v for v in variants if str(v.get("name") or "").casefold() == name.casefold()
-        ]
+        hits = [v for v in variants if match_name(name, v.get("name"))]
         if len(hits) == 1:
             return hits[0]
         if len(hits) > 1:
@@ -353,8 +370,8 @@ class Model:
 
     def find_doc_category(self, ref):
         """Resolve a document category reference: `_uncategorized` means no
-        category, a numeric ID is matched first, then the sanitized category
-        name (casefolded)."""
+        category, a numeric ID is matched first, then the category name
+        (raw or sanitized segment form, casefolded)."""
         if ref == UNCAT:
             return None
         cats = self.doc_categories()
@@ -362,11 +379,7 @@ class Model:
             for c in cats:
                 if str(c.get("id")) == ref:
                     return c
-        hits = [
-            c
-            for c in cats
-            if sanitize_segment(str(c.get("name") or "")).casefold() == ref.casefold()
-        ]
+        hits = [c for c in cats if match_name(ref, c.get("name"))]
         if len(hits) == 1:
             return hits[0]
         if len(hits) > 1:
@@ -380,13 +393,10 @@ class Model:
         )
 
     def find_document(self, docs, ref):
-        """Resolve a document within a category's document list: the
-        sanitized file name is primary, the numeric docId the fallback."""
-        hits = [
-            d
-            for d in docs
-            if sanitize_segment(str(d.get("fileName") or "")).casefold() == ref.casefold()
-        ]
+        """Resolve a document within a category's document list: the file
+        name (raw or sanitized segment form, casefolded) is primary, the
+        numeric docId the fallback."""
+        hits = [d for d in docs if match_name(ref, d.get("fileName"))]
         if len(hits) == 1:
             return hits[0]
         if len(hits) > 1:
@@ -410,9 +420,10 @@ class Model:
         )
 
     def find_mpn(self, rows, ref):
-        """Resolve an MPN row of a part: the MPN number is primary, the
-        numeric row ID the fallback."""
-        hits = [m for m in rows if str(m.get("mpn") or "").casefold() == ref.casefold()]
+        """Resolve an MPN row of a part: the MPN number (raw or sanitized
+        segment form, casefolded) is primary, the numeric row ID the
+        fallback."""
+        hits = [m for m in rows if match_name(ref, m.get("mpn"))]
         if len(hits) == 1:
             return hits[0]
         if len(hits) > 1:
@@ -431,6 +442,40 @@ class Model:
         raise NotFound(
             "no MPN '%s' (known: %s)"
             % (ref, ", ".join(str(m.get("mpn")) for m in rows) or "-")
+        )
+
+    def find_md_entry(self, sub, ref):
+        """Resolve one master-data enum entry (the /masterdata/<sub>/<name>
+        location): the display name (raw or sanitized segment form,
+        casefolded) first, the numeric ID the fallback."""
+        fetch = {
+            "categories": self.categories,
+            "companies": self.companies,
+            "companytypes": self.company_types,
+            "documentcategories": self.doc_categories,
+            "status": self.statuses,
+        }[MASTERDATA_SUBS[sub][0]]
+        rows = fetch()
+        hits = [r for r in rows if match_name(ref, r.get("name"))]
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            raise NotFound(
+                "master data entry '%s' is ambiguous (candidates: %s)"
+                % (
+                    ref,
+                    ", ".join(
+                        "%s (id %s)" % (r.get("name"), r.get("id")) for r in hits
+                    ),
+                )
+            )
+        if ref.isdigit():
+            for r in rows:
+                if str(r.get("id")) == ref:
+                    return r
+        raise NotFound(
+            "no master data entry named '%s' in /masterdata/%s (known: %s)"
+            % (ref, sub, ", ".join(str(r.get("name")) for r in rows) or "-")
         )
 
     # -- context resolution ------------------------------------------------
@@ -452,6 +497,7 @@ class Model:
             "document": None,
             "mpn": None,
             "masterdata_sub": None,
+            "md_entry": None,
         }
         parts_kinds = (
             "category",
@@ -531,6 +577,9 @@ class Model:
             ctx["bom_root_node"] = ctx["revision"]
         if loc.kind == "masterdata-sub":
             ctx["masterdata_sub"] = MASTERDATA_SUBS[loc.masterdata_sub][0]
+        if loc.kind == "masterdata-entry":
+            ctx["masterdata_sub"] = MASTERDATA_SUBS[loc.masterdata_sub][0]
+            ctx["md_entry"] = self.find_md_entry(loc.masterdata_sub, loc.entry)
         return ctx
 
     def revision_context(self, ctx):

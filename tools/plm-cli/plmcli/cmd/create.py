@@ -46,6 +46,7 @@ from ..location import (
     join_path,
     sanitize_segment,
 )
+from ..model import match_name
 from ..session import (
     _post_json_with_confirm,
     _refresh_resolved,
@@ -251,14 +252,10 @@ def _check_mandatory(kind, kind_name, parent, kv):
 
 
 def _find_company(model, ref):
-    """Resolve a company (manufacturer/supplier): name (casefolded) or
-    numeric ID."""
+    """Resolve a company (manufacturer/supplier): name (raw or sanitized
+    segment form, casefolded) or numeric ID."""
     companies = model.companies()
-    hits = [
-        c
-        for c in companies
-        if str(c.get("name") or "").casefold() == ref.casefold()
-    ]
+    hits = [c for c in companies if match_name(ref, c.get("name"))]
     if len(hits) == 1:
         return hits[0]
     if len(hits) > 1:
@@ -280,13 +277,10 @@ def _find_company(model, ref):
 
 
 def _find_company_type(model, ref):
-    """Resolve a company type: name (casefolded) or numeric ID."""
+    """Resolve a company type: name (raw or sanitized segment form,
+    casefolded) or numeric ID."""
     types = model.company_types()
-    hits = [
-        t
-        for t in types
-        if str(t.get("name") or "").casefold() == ref.casefold()
-    ]
+    hits = [t for t in types if match_name(ref, t.get("name"))]
     if len(hits) == 1:
         return hits[0]
     if len(hits) > 1:
