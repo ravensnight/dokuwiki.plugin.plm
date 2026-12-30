@@ -34,7 +34,7 @@ cross-context helpers come from `.shared`.
 """
 
 from ..display import kv_table, qty_text
-from ..location import ModelError, sanitize_segment
+from ..location import ModelError, composite_segment, sanitize_segment
 from ..session import (
     COMPLIANCE_STATUSES,
     _cat_name,
@@ -284,26 +284,44 @@ def current_json(sess):
 def _rev_path_with_tag(sess, new_tag):
     """The canonical path of the current revision after a tag change: the
     tree base (the part's revs/ folder, /bom, /products/<name>/<variant>)
-    plus the edge chain with the LAST step's segment replaced by the new
-    tag (the tree root segment when there are no edge steps)."""
+    plus the revision's own segment with the new tag, plus the edge chain
+    below an edge node with its LAST step's segment carrying the new tag.
+    Segment forms: the parts tree addresses a revision by its BARE tag
+    (rev_ref); the bom/product trees and every edge step use the composite
+    <ipn> - <tag>. Below an edge chain the revision's own segment (root_seg
+    in the bom/product trees, rev_ref in the parts tree) sits between the
+    base and the chain — it belongs to an ancestor revision and is not
+    changed by the tag change."""
     loc = sess.location
-    new_seg = sanitize_segment(new_tag)
     head = loc.segments[0] if loc.segments else ""
+    ipn = str(sess.resolved["revision"].get("part_ipn") or "")
+    if loc.edge_steps:
+        # every edge-step segment is the composite <ipn> - <tag> (in ALL
+        # trees); the replaced LAST one is the current revision's
+        new_seg = composite_segment(ipn, new_tag)
+    elif head == "parts":
+        # the revision's own segment in the parts tree is the BARE tag
+        new_seg = sanitize_segment(new_tag)
+    else:
+        # ... and a composite <ipn> - <tag> in the bom/product trees
+        new_seg = composite_segment(ipn, new_tag)
     if head == "parts":
         base = "/parts/%s/%s/revs" % (loc.category, loc.part_ipn)
+        own = loc.rev_ref
     elif head == "bom":
         base = "/bom"
+        own = loc.root_seg
     else:
         base = "/products/%s/%s" % (loc.product_name, loc.variant_name)
+        own = loc.root_seg
     if loc.edge_steps:
         chain = []
         last = len(loc.edge_steps) - 1
         for i, (direction, seg) in enumerate(loc.edge_steps):
             chain.append(direction)
             chain.append(new_seg if i == last else seg)
-    else:
-        chain = [new_seg]
-    return "/".join([base] + chain)
+        return "/".join([base, own] + chain)
+    return "/".join([base, new_seg])
 
 
 def _set_revision(sess, args):
