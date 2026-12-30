@@ -18,6 +18,8 @@ Import law: the `..session` names below are all defined ABOVE the
 registry-assembly line in session.py (the same law as the cmd package).
 """
 
+from dataclasses import dataclass
+
 from ..api import ApiError
 from ..display import render_table
 from ..location import (
@@ -414,6 +416,40 @@ def _part_path(cur):
     if not c or not i:
         return None
     return "/parts/%s/%s" % (c, i)
+
+
+# -- the delete target (delete.py) -----------------------------------------------------
+
+# The DELETE route per object kind (the documents route is not under
+# content/ and carries the revision id as well). The per-kind delete
+# handlers (in the context modules and, until they move, in delete.py)
+# build a Target from it; cmd/delete.py consumes the Target.
+
+
+@dataclass
+class Target:
+    kind_name: str  # object kind (messages / json)
+    delete_path: str  # the DELETE route (content/<view>/<id> or documents/<rev>/<doc>)
+    id: object
+    label: str
+    prompt_suffix: str = ""  # appended to the REPL question (cascade note)
+    note: str = None  # success-message addendum (dim)
+    fallback_path: str = None  # location rewrite after the delete
+
+
+_DELETE_ROUTE = {
+    "part": "content/parts",
+    "revision": "content/versions",
+    "mpn": "content/partmanu",
+    "spn": "content/partsup",
+    "product": "content/products",
+    "variant": "content/variants",
+    "company": "content/companies",
+    "company-type": "content/companytypes",
+    "category": "content/categories",
+    "status": "content/status",
+    "doc-category": "content/documentcategories",
+}
 
 
 # -- create helpers (create.py) --------------------------------------------------------

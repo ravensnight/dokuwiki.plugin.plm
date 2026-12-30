@@ -46,6 +46,8 @@ frozen §6 AGENTS.md), otherwise the context is refreshed in place.
 
 from dataclasses import dataclass
 
+from .. import contexts
+from ..contexts.shared import Target, _DELETE_ROUTE
 from ..location import Location, ModelError, join_path, sanitize_segment
 from ..session import (
     _delete_with_confirm,
@@ -135,21 +137,7 @@ KINDS = (
 
 _KIND_BY_NAME = {k.name: k for k in KINDS}
 
-# The DELETE route per object kind (the documents route is not under
-# content/ and carries the revision id as well).
-_DELETE_ROUTE = {
-    "part": "content/parts",
-    "revision": "content/versions",
-    "mpn": "content/partmanu",
-    "spn": "content/partsup",
-    "product": "content/products",
-    "variant": "content/variants",
-    "company": "content/companies",
-    "company-type": "content/companytypes",
-    "category": "content/categories",
-    "status": "content/status",
-    "doc-category": "content/documentcategories",
-}
+# (_DELETE_ROUTE lives in contexts/shared.py — imported above.)
 
 # masterdata-entry subfolder -> the object kind it addresses.
 _MD_SUB_KIND = {
@@ -256,20 +244,6 @@ def _part_path(cur):
     return "/parts/%s/%s" % (c, i)
 
 
-# -- the delete target ----------------------------------------------------------
-
-
-@dataclass
-class Target:
-    kind_name: str  # object kind (messages / json)
-    delete_path: str  # the DELETE route (content/<view>/<id> or documents/<rev>/<doc>)
-    id: object
-    label: str
-    prompt_suffix: str = ""  # appended to the REPL question (cascade note)
-    note: str = None  # success-message addendum (dim)
-    fallback_path: str = None  # location rewrite after the delete
-
-
 # -- the kind handlers ----------------------------------------------------------
 # Each handler receives the resolved target location + context and builds the
 # Target. The object comes from the target context (model.resolve already
@@ -301,26 +275,6 @@ def _delete_part(sess, loc, tctx):
         str(part.get("ipn") or ""),
         suffix,
         note,
-        fallback,
-    )
-
-
-def _delete_revision(sess, loc, tctx):
-    model = sess.model
-    rev = tctx["revision"]
-    part = tctx["part"]
-    label = "%s/%s" % (part.get("ipn"), rev.get("revisionTag"))
-    fallback = None
-    if _current_refs_object(sess, rev, "revision"):
-        # land on the part (skip the revs folder — the old behaviour)
-        fallback = _part_path(sess.resolved or {})
-    return Target(
-        "revision",
-        "%s/%s" % (_DELETE_ROUTE["revision"], rev["id"]),
-        rev["id"],
-        label,
-        "",
-        None,
         fallback,
     )
 
@@ -481,13 +435,21 @@ def _delete_enum(sess, loc, tctx, kind_name):
 
 _HANDLERS = {
     "part": _delete_part,
-    "revision": _delete_revision,
     "mpn": _delete_mpn,
     "spn": _delete_spn,
     "product": _delete_product,
     "variant": _delete_variant,
     "document": _delete_document,
 }
+
+# The revision delete info lives in the revision context module
+# (contexts/revision.py, plan 2026-12-30 Phase A) — lazy lookup, because
+# the context modules load at runtime (contexts/__init__.for_kind).
+_HANDLERS["revision"] = (
+    lambda sess, loc, tctx: contexts.for_kind("revision").delete_info(
+        sess, loc, tctx
+    )
+)
 
 
 def _delete_kind_for(loc):

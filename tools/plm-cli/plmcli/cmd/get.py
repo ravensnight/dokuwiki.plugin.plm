@@ -4,6 +4,7 @@ default (key-value for single objects, a count line for collections - use
 
 import json
 
+from .. import contexts
 from ..session import emit
 from .command import Command
 from .errors import UsageError
@@ -32,16 +33,7 @@ def _current_json(sess):
     if kind == "part":
         return resolved["part"]
     if kind in ("revision", "rev-bom"):
-        rev = resolved["revision"]
-        manufs = model.part_manufacturers(rev.get("part_id"))
-        data = dict(rev)
-        data["manufacturers"] = manufs
-        data["suppliers"] = [
-            s for m in manufs for s in model.mpn_suppliers(m.get("id"))
-        ]
-        data["documents"] = model.documents(rev.get("id"))
-        data["logo"] = model.logo(rev.get("id"))
-        return data
+        return contexts.for_kind(kind).current_json(sess)
     if kind == "products":
         return model.products()
     if kind == "product":
@@ -58,14 +50,7 @@ def _current_json(sess):
             count=count,
         )
     if kind == "bom":
-        # the current object is the BOM node itself (a part + revision with
-        # quantity/designators/variantIDs); 'list' shows its children
-        node = (
-            resolved["bom_node"]
-            if resolved["bom_node"] is not None
-            else model.revision_by_id(resolved["root_revision_id"])
-        )
-        return node
+        return contexts.for_kind(kind).current_json(sess)
     if kind == "mparts":
         return model.part_manufacturers(resolved["part"].get("id"))
     if kind == "mpn":
@@ -93,7 +78,7 @@ def _current_json(sess):
         doc = resolved["document"]
         return next((d for d in docs if d.get("id") == doc.get("id")), doc)
     if kind == "used-in":
-        return model.used_in(resolved["revision"].get("id"))
+        return contexts.for_kind(kind).current_json(sess)
     if kind == "masterdata-entry":
         return resolved["md_entry"]
     if kind == "masterdata-sub":

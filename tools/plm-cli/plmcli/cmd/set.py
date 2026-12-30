@@ -37,6 +37,7 @@ rewrite the session location to the new (sanitized) path; every
 successful write clears the session caches (AGENTS.md §6).
 """
 
+from .. import contexts
 from ..api import ApiError
 from ..location import (
     MASTERDATA_SUBS,
@@ -48,22 +49,19 @@ from ..location import (
 )
 from ..model import match_name
 from ..session import (
-    COMPLIANCE_STATUSES,
     _put_with_confirm,
     _refresh_resolved,
     emit,
 )
-from .assign import _node_label, _resolve_variant
 from .command import Command
 from .errors import UsageError
 
 # The valid subcommands per context (named in the usage errors).
+# (The revision and BOM-node subs live in contexts/revision.py.)
 _PART_SUBS = ("desc", "ipn", "category")
-_REV_SUBS = ("rohs", "reach", "tag", "status")
 _DOC_SUBS = ("category", "fileName")
 _PROD_SUBS = ("desc", "name")
 _VAR_SUBS = ("desc", "name")
-_BOM_SUBS = ("qty", "designators", "variants")
 _MPN_SUBS = ("desc", "url", "mpn", "company")
 
 # R3 Change 3 (plan 2026-12-29-plm-cli-delete-set-quoting): master-data
@@ -281,81 +279,6 @@ def _set_part(sess, args):
     emit(sess, text, json_data=result)
 
 
-def _set_revision(sess, args):
-    model, pal = sess.model, sess.pal
-    sub, rest = _subcommand(_normalize(args, _REV_SUBS), _REV_SUBS, "a revision")
-    rev = sess.resolved["revision"]
-    payload = {}
-    new_tag = None
-
-    if sub in ("rohs", "reach"):
-        kv = _kv(rest, ("status", "comment"), sub)
-        if not kv:
-            raise UsageError(
-                "'set %s' needs at least one of status=, comment=" % sub,
-                "e.g. set %s status=reviewed_conform comment=checked" % sub,
-            )
-        status = kv.get("status")
-        if status is not None:
-            if status not in COMPLIANCE_STATUSES:
-                raise UsageError(
-                    "invalid status '%s'" % status,
-                    "valid: %s" % ", ".join(COMPLIANCE_STATUSES),
-                )
-            payload[sub + "Status"] = status
-        if "comment" in kv:
-            payload[sub + "Comment"] = kv["comment"]
-        # reviewed_conform/non_conform require a comment - the server
-        # enforces that (exit 4 with its message), no client pre-check.
-    elif sub == "tag":
-        value = _single_value(sub, rest)
-        if not value.strip():
-            raise UsageError("the revision tag must not be empty")
-        if "/" in value:
-            raise UsageError(
-                "the revision tag must not contain '/'",
-                "path-addressing convention (the server rejects it too)",
-            )
-        payload = {"revisionTag": value}
-        new_tag = value
-    else:  # status
-        value = _single_value(sub, rest)
-        if not value.strip():
-            raise UsageError("set status needs a name or id")
-        status = _find_status(model, value)  # NotFound -> exit 3
-        payload = {"statusId": status["id"]}
-
-    # The revision PUT is partial: only the changed keys are sent.
-    result = _put_with_confirm(
-        sess, "content/versions/%s" % rev.get("id"), payload
-    )
-    model.client.clear_caches()
-    _refresh_resolved(sess)
-
-    text = (
-        pal.green("updated ")
-        + pal.blue("%s/%s" % (rev.get("part_ipn"), rev.get("revisionTag")))
-        + ": "
-        + ", ".join("%s=%s" % (k, v) for k, v in payload.items())
-    )
-    if new_tag is not None:
-        new = None
-        try:
-            new = _rewrite_location(
-                sess,
-                "/parts/%s/%s/revs/%s"
-                % (
-                    sess.location.category,
-                    sess.location.part_ipn,
-                    sanitize_segment(new_tag),
-                ),
-            )
-        except ModelError:
-            new = None
-        text = _announce_move(text, pal, new)
-    emit(sess, text, json_data=result)
-
-
 def _set_document(sess, args):
     model, pal = sess.model, sess.pal
     sub, rest = _subcommand(_normalize(args, _DOC_SUBS), _DOC_SUBS, "a document")
@@ -495,112 +418,6 @@ def _set_variant(sess, args):
         except ModelError:
             new = None
         text = _announce_move(text, pal, new)
-    emit(sess, text, json_data=result)
-
-
-def _bom_parent_and_node(sess):
-    """The (parent, node) pair of the current BOM location: the path link
-    whose parent is the node above it in the path. UsageError at the BOM
-    root — there the current object IS the revision (its attributes are
-    set on the revision path), the BOM link attributes live one level
-    down. A node with several parents is edited on the link to the PATH
-    parent (/bom/<root>/<A>/<B> → the A→B link)."""
-    loc, model, ctx = sess.location, sess.model, sess.resolved
-    node = ctx.get("bom_node")
-    if node is None:
-        raise UsageError(
-            "the BOM root node has no BOM link attributes to set",
-            "cd below the root (…/<root>/<child>) to set quantity, "
-            "designators or variants of that link — at the root the "
-            "current object is the revision itself",
-        )
-    parent = ctx.get("bom_root_node")
-    parent_id = ctx["root_revision_id"]
-    for seg in loc.bom_path[1:-1]:
-        parent = model.find_bom_node(parent_id, ctx["variant_id"], seg)
-        parent_id = parent.get("id")
-    if parent is None or node.get("id") is None:
-        raise UsageError(
-            "the BOM node has no revision id",
-            "the node payload is incomplete — try 'refresh'",
-        )
-    return parent, node
-
-
-def _set_bom(sess, args):
-    model, pal = sess.model, sess.pal
-    sub, rest = _subcommand(_normalize(args, _BOM_SUBS), _BOM_SUBS, "a BOM node")
-    parent, node = _bom_parent_and_node(sess)
-    parent_id = parent.get("id")
-    child_id = node.get("id")
-
-    if sub == "qty":
-        value = _single_value(sub, rest)
-        if not value.strip().isdigit():
-            raise UsageError(
-                "qty must be an integer", "got '%s'" % value
-            )
-        qty = int(value)
-        if qty < 1:
-            raise UsageError(
-                "qty must be a positive integer (got %s)" % qty,
-                "qty=0 would DELETE the BOM row — use 'remove <node>' "
-                "instead",
-            )
-        # The server preserves the designators when the key is absent and
-        # skips the variant processing when variantIDs is null (the key
-        # itself must always be present — direct subscript; null, never
-        # [], an empty list would delete all variant assignments).
-        payload = {
-            "parentId": parent_id,
-            "quantity": qty,
-            "variantIDs": None,
-        }
-        changes = {"quantity": qty}
-    elif sub == "designators":
-        value = _single_value(sub, rest)
-        # Server semantics: an empty string explicitly clears the column;
-        # an absent key would preserve it — so the key is always sent.
-        payload = {
-            "parentId": parent_id,
-            "designators": value,
-            "variantIDs": None,
-        }
-        changes = {"designators": value if value else "(cleared)"}
-    else:  # variants
-        value = _single_value(sub, rest)
-        names = [n.strip() for n in value.split(",") if n.strip()]
-        if not names:
-            raise UsageError(
-                "set variants needs at least one variant name",
-                "e.g. set variants=Euro,US — clearing all variant "
-                "assignments is not a set operation",
-            )
-        # Name resolution as in 'assign --variants' (casefolded, global;
-        # ambiguity/miss -> exit 3 with candidates). Replace semantics on
-        # the server: all current assignments of the node are removed and
-        # the resolved ids are assigned.
-        payload = {
-            "parentId": parent_id,
-            "variantIDs": [_resolve_variant(model, n) for n in names],
-        }
-        changes = {"variantIDs": payload["variantIDs"]}
-
-    result = _put_with_confirm(sess, "content/bom/%s" % child_id, payload)
-    model.client.clear_caches()
-    _refresh_resolved(sess)
-
-    text = (
-        pal.green("updated ")
-        + pal.blue(_node_label(node))
-        + ": "
-        + ", ".join(
-            "%s=%s" % (k, ",".join(str(v) for v in val) if isinstance(val, list) else val)
-            for k, val in changes.items()
-        )
-        + pal.dim("  (link %s -> %s)"
-                 % (_node_label(parent), _node_label(node)))
-    )
     emit(sess, text, json_data=result)
 
 
@@ -851,24 +668,17 @@ def cmd_set(sess, args, flags):
     kind = sess.location.kind
     if kind == "part":
         _set_part(sess, args)
-    elif kind == "revision":
-        _set_revision(sess, args)
+    elif kind in ("revision", "bom", "rev-bom"):
+        # the revision context owns these (contexts/revision.py do_set)
+        contexts.for_kind(kind).do_set(sess, args, flags)
     elif kind == "document":
         _set_document(sess, args)
     elif kind == "product":
         _set_product(sess, args)
     elif kind == "variant":
         _set_variant(sess, args)
-    elif kind == "bom":
-        _set_bom(sess, args)
     elif kind == "mpn":
         _set_mpn(sess, args)
-    elif kind == "rev-bom":
-        raise UsageError(
-            "'set' does not apply to the revision's BOM hard link",
-            "cd into the canonical BOM path (/bom/<root>/<child>) and set "
-            "qty/designators/variants there",
-        )
     elif kind == "masterdata-entry":
         _set_masterdata_entry(sess, args)
     else:

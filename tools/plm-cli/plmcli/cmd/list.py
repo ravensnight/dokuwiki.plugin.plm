@@ -9,6 +9,7 @@ one. `list **` (recursive, the only supported wildcard) and
 `list assignable` are special modes with their own fixed output.
 """
 
+from .. import contexts
 from ..session import (
     COMPLIANCE_STATUSES,
     _cat_name,
@@ -77,53 +78,6 @@ def _seg(node):
 def _cat_seg(category):
     """The cd-able path segment of a part category (sanitized name)."""
     return sanitize_segment(str(category.get("name") or ""))
-
-
-def _bom_target_path(model, node):
-    """The canonical cd-able target path of a BOM node (the used-in view):
-    '/bom/<seg>...' for standalone nodes, '/products/<name>/<variant>/<seg>...'
-    for variant-assigned nodes (all variants -> the first one)."""
-    seg = _seg(node)
-    variant_ids = node.get("variantIDs") or []
-    if variant_ids:
-        variant = model.variant_by_id(variant_ids[0])
-        product_name = None
-        if variant is not None:
-            product = model.product_by_id(variant.get("productId"))
-            if product is not None:
-                product_name = product.get("name")
-        if variant is not None and product_name:
-            return "/products/%s/%s/%s" % (
-                product_name,
-                variant.get("name"),
-                seg,
-            )
-    return "/bom/%s" % seg
-
-
-def _revision_subfolders(sess):
-    """The subfolders of a revision (bom/ link, docs/, used-in) with their
-    counts, for the revision listing. Returns [(name, contents), ...]."""
-    model = sess.model
-    rev_id = model.current_revision_id(sess.resolved)
-    children = model.bom_children(rev_id)
-    docs = model.documents(rev_id)
-    used = model.used_in(rev_id)
-    return [
-        (
-            "bom/",
-            "%d parts" % len(children)
-            if children
-            else "0 parts (no BOM children)",
-        ),
-        ("docs/", "%d document(s)" % len(docs)),
-        (
-            "used-in",
-            "%d parent BOM(s)" % len(used)
-            if used
-            else "0 parent BOMs",
-        ),
-    ]
 
 
 # -- per-kind listings ---------------------------------------------------------
@@ -272,34 +226,6 @@ def _list_revs(sess, long):
     )
 
 
-def _list_revision(sess, long):
-    pal, model, ctx = sess.pal, sess.model, sess.resolved
-    rev = model.revision_context(ctx)
-    kv = [
-        ("IPN", rev.get("part_ipn") or ""),
-        ("tag", rev.get("revisionTag") or ""),
-        ("status", _status_name(model, rev.get("statusId"))),
-        ("compliance", "%s / %s" % (rev.get("rohsStatus") or "unknown", rev.get("reachStatus") or "unknown")),
-    ]
-    subs = _revision_subfolders(sess)
-    names = [name for name, _count in subs]
-    rows = [[pal.blue(name), count] for name, count in subs]
-    _emit_listing(
-        sess,
-        long,
-        names,
-        ["NAME", "CONTENTS"],
-        rows,
-        {
-            "revision": rev,
-            "mpnCount": len(model.part_manufacturers(rev.get("part_id"))),
-            "docCount": len(model.documents(rev.get("id"))),
-        },
-        empty="no entries",
-        prefix=kv_table(pal, kv),
-    )
-
-
 def _mpn_seg(m):
     """The MPN path segment: sanitized MPN, numeric row ID as fallback."""
     try:
@@ -404,49 +330,6 @@ def _list_spn(sess):
         ("url", row.get("url") or ""),
     ]
     emit(sess, kv_table(pal, kv), json_data=row)
-
-
-def _list_bom(sess, long):
-    pal, model, ctx = sess.pal, sess.model, sess.resolved
-    node = ctx["bom_node"] if ctx["bom_node"] is not None else ctx["bom_root_node"]
-    parent_id = node.get("id")
-    variant_id = ctx["variant_id"]
-    children = model.bom_children(parent_id, variant_id)
-    names = [_seg(c) for c in children]
-    rows = [
-        [
-            pal.blue(_seg(c)),
-            qty_text(pal, c.get("quantity")),
-            c.get("designators") or "",
-            _cat_name(model, c.get("part_categoryId")),
-            ", ".join(model.variant_labels(c.get("variantIDs")))
-            or pal.dim("-  (all variants)"),
-        ]
-        for c in children
-    ]
-    footer = (
-        "%d children (variant-filtered: any-match of '%s')"
-        % (len(children), ctx["variant"].get("name"))
-        if variant_id is not None
-        else "%d children (unfiltered)" % len(children)
-    )
-    _emit_listing(
-        sess,
-        long,
-        names,
-        ["NAME", "QTY", "DESIGNATORS", "CATEGORY", "VARIANTS"],
-        rows,
-        {
-            "node": node,
-            "children": children,
-            "variantId": variant_id,
-        },
-        footer=footer,
-        empty="no BOM children",
-        prefix=pal.bold(
-            "%s  (%s)" % (node.get("part_ipn") or "?", node.get("revisionTag") or "?")
-        ),
-    )
 
 
 def _list_bom_root(sess, long):
@@ -741,50 +624,6 @@ def _list_document(sess):
     emit(sess, text, json_data=dict(doc, downloadUrl=url))
 
 
-def _list_used_in(sess, long):
-    pal, model, ctx = sess.pal, sess.model, sess.resolved
-    rev_id = ctx["revision"].get("id")
-    parents = model.used_in(rev_id)
-    if not parents:
-        emit(
-            sess,
-            pal.dim("not used in any BOM"),
-            json_data=[],
-        )
-        return
-    # Sonderfall: die Zeilen sind Fremdknoten - der cd-Target ist zwingend
-    # der (kanonische, sanitisierte) Vollpfad, nicht ein lokaler Name.
-    targets = [_bom_target_path(model, p) for p in parents]
-    names = targets
-    rows = [
-        [
-            pal.blue(targets[i]),
-            qty_text(pal, p.get("quantity")),
-            p.get("designators") or "",
-            ", ".join(model.variant_labels(p.get("variantIDs"))) or pal.dim("-"),
-        ]
-        for i, p in enumerate(parents)
-    ]
-    _emit_listing(
-        sess,
-        long,
-        names,
-        ["TARGET", "QTY", "DESIGNATORS", "VARIANTS"],
-        rows,
-        [
-            {
-                "target": targets[i],
-                "parent": p.get("part_ipn"),
-                "tag": p.get("revisionTag"),
-            }
-            for i, p in enumerate(parents)
-        ],
-        empty="not used in any BOM",
-        footer="the target paths are cd-able (canonical, sanitized); "
-        "'- ' in VARIANTS = all variants",
-    )
-
-
 # -- special modes -------------------------------------------------------------
 
 
@@ -959,8 +798,9 @@ def cmd_list(sess, args, flags):
     if kind == "revs":
         _list_revs(sess, long)
         return
-    if kind == "revision":
-        _list_revision(sess, long)
+    if kind in ("revision", "bom", "used-in"):
+        # the revision context owns these (contexts/revision.py list_content)
+        contexts.for_kind(kind).list_content(sess, long)
         return
     if kind == "mparts":
         _list_mparts(sess, long)
@@ -976,9 +816,6 @@ def cmd_list(sess, args, flags):
         return
     if kind == "bom-root":
         _list_bom_root(sess, long)
-        return
-    if kind == "bom":
-        _list_bom(sess, long)
         return
     if kind == "products":
         _list_products(sess, long)
@@ -1011,9 +848,6 @@ def cmd_list(sess, args, flags):
         return
     if kind == "document":
         _list_document(sess)
-        return
-    if kind == "used-in":
-        _list_used_in(sess, long)
         return
     raise UsageError("list is not supported here")
 
