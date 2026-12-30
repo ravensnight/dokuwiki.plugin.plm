@@ -659,16 +659,16 @@ def _entries(sess, loc):
         # `part` is a hard link to an object, not a sub-directory
         return [
             ("assigned", True),
-            ("assignable", True),
+            ("candidates", True),
             ("used-in", True),
             ("docs", True),
             ("part", False),
         ]
-    if kind in ("assigned", "assignable", "used-in"):
+    if kind in ("assigned", "candidates", "used-in"):
         rev_id = model.current_revision_id(ctx)
         if kind == "assigned":
             rows = model.bom_children(rev_id, ctx["variant_id"])
-        elif kind == "assignable":
+        elif kind == "candidates":
             rows = model.assignable(rev_id)
         else:  # used-in
             rows = model.used_in(rev_id)

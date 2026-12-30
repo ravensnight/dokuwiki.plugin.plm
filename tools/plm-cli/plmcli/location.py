@@ -31,7 +31,7 @@ node the same sub-path vocabulary applies (plan 2026-12-30 §2.1):
 
     <rev>/assigned            BOM children (folder; cd-able children)
     <rev>/assigned/<seg>      the child revision over this unique edge
-    <rev>/assignable          revisions assignable to this one (folder)
+    <rev>/candidates          revisions you could assign (folder)
     <rev>/used-in             the parent BOMs (folder; reverse edges)
     <rev>/used-in/<seg>       the parent revision over this edge
     <rev>/docs/...            documents (unchanged docs grammar)
@@ -94,7 +94,7 @@ UNCAT = "_uncategorized"
 # The sub-path vocabulary under EVERY revision node (plan 2026-12-30 §2.1):
 # the same entry points wherever a revision appears in a tree. The keyword
 # guards in cmd/create.py keep new objects from colliding with these names.
-REV_SUBPATHS = ("assigned", "assignable", "used-in", "docs", "part")
+REV_SUBPATHS = ("assigned", "candidates", "used-in", "docs", "part")
 
 
 class ModelError(Exception):
@@ -262,15 +262,15 @@ class Location:
 
     def _revision_subtree(self, rest, flat_base):
         """Walk the sub-path vocabulary under a revision node (plan §2.1):
-        `assigned` / `assignable` / `used-in` / `docs` / `part`, nesting
+        `assigned` / `candidates` / `used-in` / `docs` / `part`, nesting
         arbitrarily.
 
         `assigned`/`used-in` are folders when they end the path (or are
         followed by nothing); followed by a non-vocabulary segment they take
         that segment as an edge child and the walk continues under the edge
         node (a revision again). The folders themselves are leaves.
-        `assignable` is a leaf folder (the assignable revisions of the
-        revision — its contents are a listing, never path segments).
+        `candidates` is a leaf folder (the revisions you could assign —
+        its contents are a listing, never path segments).
 
         `flat_base` marks the /bom and product trees, whose OLD flat
         `<seg>/<seg>` chains (a child segment directly below the root) get
@@ -294,18 +294,27 @@ class Location:
                 if i != n:
                     raise ModelError(
                         "the 'assigned' folder has no sub-folders "
-                        "(expected 'assigned', 'assignable', 'used-in', "
+                        "(expected 'assigned', 'candidates', 'used-in', "
                         "'docs' or 'part')"
                     )
                 self.kind = "assigned"
                 return
             if seg == "assignable":
+                # hard cut 2026-12-30 (plan plm-cli-rename-assignable-
+                # candidates): `assigned`/`assignable` shared the prefix
+                # `assign`, so tab-completion was never unique — the folder
+                # is `candidates` now (hint instead of a bare unknown-segment)
+                raise ModelError(
+                    "the 'assignable' folder is now 'candidates' "
+                    "(use '<rev>/candidates')"
+                )
+            if seg == "candidates":
                 if i + 1 != n:
                     raise ModelError(
-                        "the 'assignable' folder has no children: %s"
+                        "the 'candidates' folder has no children: %s"
                         % "/".join(rest[i + 1 :])
                     )
-                self.kind = "assignable"
+                self.kind = "candidates"
                 return
             if seg == "used-in":
                 i += 1
@@ -316,7 +325,7 @@ class Location:
                 if i != n:
                     raise ModelError(
                         "the 'used-in' folder has no sub-folders "
-                        "(expected 'assigned', 'assignable', 'used-in', "
+                        "(expected 'assigned', 'candidates', 'used-in', "
                         "'docs' or 'part')"
                     )
                 self.kind = "used-in"
@@ -338,7 +347,7 @@ class Location:
                     % (self.root_seg, seg, self.root_seg, seg)
                 )
             raise ModelError(
-                "unknown path segment: %s (expected 'assigned', 'assignable', "
+                "unknown path segment: %s (expected 'assigned', 'candidates', "
                 "'used-in', 'docs' or 'part')" % seg
             )
 
@@ -362,12 +371,12 @@ class Location:
     def in_revision(self):
         """True where a revision is the current object: the revision itself
         (with or without edge steps), the folders below it (assigned/,
-        assignable/, used-in/, docs/) and the documents. `rev-part` is a
+        candidates/, used-in/, docs/) and the documents. `rev-part` is a
         hard link to a PART, not to a revision context."""
         return self.kind in (
             "revision",
             "assigned",
-            "assignable",
+            "candidates",
             "used-in",
             "docs",
             "docs-cat",
@@ -459,7 +468,7 @@ class Location:
                     keys.append("revision")  # the edge child
                     i += 1
                 continue
-            if seg == "assignable":
+            if seg == "candidates":
                 keys.append("folder")
                 i += 1
                 continue

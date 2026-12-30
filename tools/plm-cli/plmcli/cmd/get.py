@@ -25,7 +25,7 @@ def _current_json(sess):
         # the part context owns these (contexts/part.py current_json;
         # rev-part is the <rev>/part hard link - the part object itself)
         return contexts.for_kind(kind).current_json(sess)
-    if kind in ("revision", "assigned", "assignable"):
+    if kind in ("revision", "assigned", "candidates"):
         # the revision context owns these (contexts/revision.py
         # current_json — the same unified revision object in every tree)
         return contexts.for_kind(kind).current_json(sess)

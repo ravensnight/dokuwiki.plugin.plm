@@ -57,7 +57,7 @@ def cmd_set(sess, args, flags):
     if kind in ("part", "mpn"):
         # the part context owns these (contexts/part.py do_set)
         contexts.for_kind(kind).do_set(sess, args, flags)
-    elif kind in ("revision", "assigned", "assignable", "used-in"):
+    elif kind in ("revision", "assigned", "candidates", "used-in"):
         # the revision context owns these (contexts/revision.py do_set;
         # the folder kinds raise the "not settable" UsageError there)
         contexts.for_kind(kind).do_set(sess, args, flags)

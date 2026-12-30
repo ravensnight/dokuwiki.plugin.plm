@@ -37,7 +37,7 @@ together.
 | File | Responsibility |
 |---|---|
 | `plmcli/cli.py` | arg parsing, REPL bootstrap, single-shot dispatch, `path_first` path extraction |
-| `plmcli/shell.py` | interactive REPL: prompt (path rendered through `colorize_path`, abbreviated to the last 3 segments), readline tab-completion (the revision sub-path vocabulary below a revision node mirrors `REV_SUBPATHS`; `assignable` is a leaf — no child tokens; a later word carrying a `/` is completed at EVERY depth via `_absolute_candidates`/`_relative_candidates` — the prefix's own location, relative anchored at the current one, so `ls revs/R<tab>` → `revs/Rev.-A`), command loop, confirm wiring |
+| `plmcli/shell.py` | interactive REPL: prompt (path rendered through `colorize_path`, abbreviated to the last 3 segments), readline tab-completion (the revision sub-path vocabulary below a revision node mirrors `REV_SUBPATHS`; `candidates` is a leaf — no child tokens; a later word carrying a `/` is completed at EVERY depth via `_absolute_candidates`/`_relative_candidates` — the prefix's own location, relative anchored at the current one, so `ls revs/R<tab>` → `revs/Rev.-A`), command loop, confirm wiring |
 | `plmcli/session.py` | `Session` dataclass, `parse_flags`, `emit`, shared render/confirm helpers, `COMPLIANCE_STATUSES`, REGISTRY assembly, `find_command`/`match_command`/`check_context`/`dispatch` |
 | `plmcli/api.py` | `PlmClient` (HTTP, `get`/`put_json`/`post_json`/`post_multipart`/`delete`/`fetch_file`, response cache + `clear_caches`) and `ApiError` |
 | `plmcli/config.py` | config resolution (flags > env `PLM_CLI_*` > config file), `Config`, `ConfigError`; `Config.colors` carries the raw optional `colors` override block (a non-object block is a `ConfigError`, per-key merges happen in `display.build_palette`) |
@@ -336,9 +336,11 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   must not contain `=` (usage error); the target must end with a name
   segment (`.`/`..`/self-resolution → exit 1); no derivation → exit 1 with
   a hint; keyword guards (exit 1, compared against the RAW name
-  casefolded): revision tags `bom`/`docs`/`used-in`/`assigned`/`part`
-  (2026-12-30: the last two guard the new sub-path vocabulary; `bom`
-  stays guarded as a historical name), MPN number `sparts`; a parent of
+  casefolded): revision tags `bom`/`docs`/`used-in`/`assigned`/
+  `candidates`/`assignable`/`part` (2026-12-30: `assigned`/
+  `candidates` guard the sub-path vocabulary; `bom` stays guarded as a
+  historical name, `assignable` likewise — the folder was renamed to
+  `candidates` the same day), MPN number `sparts`; a parent of
   kind `assigned`/`used-in`/`rev-part` gets the explicit out-of-scope
   hint (create + assign in one step is not supported — create under
   `.../revs`, then `assign`);
@@ -430,7 +432,7 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
 `Location.parse(path)` classifies the path into a `kind` (the single
 source of truth for context checks): `root`, `parts`, `category`, `part`,
 `mparts`, `mpn`, `sparts`, `spn`, `revs`, `revision`, `assigned`,
-`used-in`, `assignable`, `rev-part`, `docs`, `docs-cat`, `document`, `bom-root`,
+`used-in`, `candidates`, `rev-part`, `docs`, `docs-cat`, `document`, `bom-root`,
 `products`, `product`, `variant`, `masterdata`, `masterdata-sub`,
 `masterdata-entry`. The old kinds `rev-bom` and `bom` are GONE (hard cut
 2026-12-30, plan `2026-12-30-plm-cli-unified-revision-contexts` §2).
@@ -441,7 +443,7 @@ source of truth for context checks): `root`, `parts`, `category`, `part`,
   (`/products/<name>/<variant>/<seg>`, variant-filtered) — all three are
   kind `revision`. Below EVERY revision node the same sub-path vocabulary
   applies (`REV_SUBPATHS`, §2.1): `assigned` (BOM children folder),
-  `assignable` (assignable-candidates folder, `content/bom?parentId=`,
+  `candidates` (candidate-revisions folder, `content/bom?parentId=`,
   a LEAF — children raise a ModelError; added 2026-12-30 by plan
   `2026-12-30-plm-cli-ls-targets`), `used-in` (parent BOMs folder),
   `docs`, `part` (hard link to
@@ -480,7 +482,7 @@ source of truth for context checks): `root`, `parts`, `category`, `part`,
   `masterdata-entry`), `set` works at it since Change 3 of the same plan
   (`name=`/`desc`/`active=`/`sortorder=`, categories also
   `composite=`/`rohsRequired=`/`reachRequired=` — see §6).
-- `in_revision` = `kind ∈ {revision, assigned, assignable, used-in, docs,
+- `in_revision` = `kind ∈ {revision, assigned, candidates, used-in, docs,
   docs-cat, document}` (a revision is the current object somewhere below —
   edge nodes included; `rev-part` is a hard link to a PART, not a revision
   context; `revs` is the folder, not the revision — it resolves `part`
@@ -506,7 +508,7 @@ source of truth for context checks): `root`, `parts`, `category`, `part`,
   `bom_node` is GONE — a revision node is `revision`, its link context
   is `edge`); `model.revision_context(ctx)` /
   `model.current_revision_id(ctx)` give the revision object/id from any
-  revision-ish context (`revision_context`: revision/assigned/assignable/
+  revision-ish context (`revision_context`: revision/assigned/candidates/
   used-in/rev-part; `current_revision_id` adds the folders below and
   documents).
 

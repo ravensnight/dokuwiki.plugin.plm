@@ -11,7 +11,7 @@ it appears — one object, one behaviour in EVERY tree (plan §2.1/§2.4):
                      node (`<parent>/assigned/<seg>` /
                      `<child>/used-in/<seg>`, `resolved["edge"]` set)
     kind `assigned`  the BOM-children folder of a revision
-    kind `assignable` the assignable-revisions folder of a revision
+    kind `candidates` the candidate-revisions folder of a revision
                      (the `assign` candidate set; a leaf — no children)
     kind `used-in`   the reverse-BOM (parent) folder of a revision
 
@@ -94,7 +94,7 @@ def _revision_subfolders(sess):
             else "0 parts (no BOM children)",
         ),
         # one cached API call (content/bom?parentId=) for the count
-        ("assignable/", "%d candidate(s)" % len(model.assignable(rev_id))),
+        ("candidates/", "%d candidate(s)" % len(model.assignable(rev_id))),
         (
             "used-in/",
             "%d parent BOM(s)" % len(used)
@@ -192,16 +192,17 @@ def _list_assigned(sess, long):
     )
 
 
-def _list_assignable(sess, long):
-    """The `assignable` folder: the revisions assignable to the current
+def _list_candidates(sess, long):
+    """The `candidates` folder: the revisions assignable to the current
     revision (the same candidate set `assign` resolves against — the
     server excludes ancestors + self). Moved 1:1 from the old
-    `list assignable` special mode (cmd/list.py); the output is
-    byte-identical (`long` deliberately does not change it)."""
+    `list assignable` special mode (cmd/list.py, folder renamed
+    2026-12-30); the output is byte-identical (`long` deliberately does
+    not change it)."""
     pal, model, ctx = sess.pal, sess.model, sess.resolved
     if not sess.location.in_revision:
         raise UsageError(
-            "list assignable needs a revision context",
+            "list candidates needs a revision context",
             "cd into a revision first (/parts/<cat>/<ipn>/revs/<tag>, "
             "/bom/<seg>, a product tree root, <rev>/assigned or "
             "<rev>/used-in)",
@@ -285,14 +286,14 @@ def _list_used_in(sess, long):
 def list_content(sess, long):
     """The `list` hook: render the current revision-context location
     (revision / edge node -> subfolders, assigned/ -> children,
-    assignable/ -> candidates, used-in/ -> parents)."""
+    candidates/ -> candidates, used-in/ -> parents)."""
     kind = sess.location.kind
     if kind == "revision":
         _list_revision(sess, long)
     elif kind == "assigned":
         _list_assigned(sess, long)
-    elif kind == "assignable":
-        _list_assignable(sess, long)
+    elif kind == "candidates":
+        _list_candidates(sess, long)
     elif kind == "used-in":
         _list_used_in(sess, long)
     else:
@@ -307,7 +308,7 @@ def current_json(sess):
     location. cmd/get.py renders it (key-value table / count line)."""
     model, loc, resolved = sess.model, sess.location, sess.resolved
     kind = loc.kind
-    if kind in ("revision", "assigned", "assignable"):
+    if kind in ("revision", "assigned", "candidates"):
         # the same unified revision object in every tree (plan §2.4); on an
         # edge node the link attributes ride along (plan §2.3)
         rev = resolved["revision"]

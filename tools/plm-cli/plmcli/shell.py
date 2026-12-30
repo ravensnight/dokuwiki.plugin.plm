@@ -175,8 +175,8 @@ class Shell:
                 # the unified sub-path vocabulary below a revision node
                 # (plan 2026-12-30 §2.1); edge nodes (<rev>/assigned/<seg>)
                 # are revisions again, so they offer the same entries.
-                # `assignable` is a leaf folder (no child tokens below it).
-                tokens = ["assigned", "assignable", "used-in", "docs", "part"]
+                # `candidates` is a leaf folder (no child tokens below it).
+                tokens = ["assigned", "candidates", "used-in", "docs", "part"]
             elif kind == "assigned":
                 # the BOM children of the folder's revision (the tree's
                 # variant filter passes through)

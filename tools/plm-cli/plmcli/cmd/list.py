@@ -11,7 +11,9 @@ moving the session there (the location swap is restored in `finally`,
 Linux `ls` semantics), and `ls *` lists one level per sub-directory
 (`contexts/shared.py::_list_star`). The old `list **` mode is gone
 (hard cut: usage error pointing at `list *`); the former special mode
-`list assignable` is now the ordinary target `assignable`.
+`list assignable` is now the ordinary target `candidates` (the folder
+was renamed 2026-12-30 — `assigned`/`assignable` shared the prefix
+`assign`, so tab-completion was never unique).
 """
 
 from .. import contexts
@@ -72,7 +74,7 @@ def cmd_list(sess, args, flags):
         # rev-part is the <rev>/part hard link - the part object itself)
         contexts.for_kind(kind).list_content(sess, long)
         return
-    if kind in ("revision", "assigned", "assignable", "used-in"):
+    if kind in ("revision", "assigned", "candidates", "used-in"):
         # the revision context owns these (contexts/revision.py list_content)
         contexts.for_kind(kind).list_content(sess, long)
         return
@@ -113,7 +115,7 @@ COMMANDS = [
             "plus the summary of the current object. Contexts: the "
             "workspaces at the root, categories/parts (mparts/, revs/)/"
             "revisions in any tree (a revision shows its subfolders "
-            "assigned/, assignable/, used-in/, docs/ and the part hard "
+            "assigned/, candidates/, used-in/, docs/ and the part hard "
             "link; the assigned/ folder lists its BOM children; /bom lists "
             "the discovery entries), MPN/SPN rows, "
             "products/variants (a variant lists "
@@ -121,7 +123,7 @@ COMMANDS = [
             "documents.\n"
             "A single argument is a TARGET: 'list <target>' renders the "
             "listing of that location WITHOUT moving there (Linux ls "
-            "peek semantics - relative targets like 'assigned', 'assignable', "
+            "peek semantics - relative targets like 'assigned', 'candidates', "
             "'used-in', 'docs', 'part' below a revision; absolute paths like "
             "'/bom/<seg>' work too). 'list *' lists one level per "
             "sub-directory of the current location (a header per "

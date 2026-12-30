@@ -19,8 +19,8 @@ Frozen semantics (verified against PlmMgrBOM::update, 2026-12-26/27):
 - `remove` sends `{parentId, quantity: 0}` (the server's removeChild
   branch is `quantity <= 0`, never null).
 
-The cycle guard is client-side via the assignable set: `assign <node>`
-resolves `<node>` against exactly what `list assignable` shows (the
+The cycle guard is client-side via the candidate set: `assign <node>`
+resolves `<node>` against exactly what `list candidates` shows (the
 server excludes ancestors + self there), so assigning an ancestor or the
 node itself fails with exit 3. `remove` resolves against the current
 children (`model.find_bom_node`, composite segment or numeric id).
@@ -74,7 +74,7 @@ def _find_assignable(rows, seg):
     raise NotFoundError(
         "'%s' is not assignable to this BOM (ancestors and the node itself "
         "are excluded; candidates: %s)" % (seg, _candidates(rows)),
-        "see 'list assignable' for the full candidate list",
+        "see 'list candidates' for the full candidate list",
     )
 
 
@@ -276,7 +276,7 @@ COMMANDS = [
         detail=(
             "Upserts a BOM child of the current revision (quantity defaults "
             "to 1; --qty must be a positive integer). <node> is resolved "
-            "against exactly the 'list assignable' candidates - ancestors "
+            "against exactly the 'list candidates' entries - ancestors "
             "and the node itself are excluded (cycle guard, exit 3 on a "
             "miss). --des replaces the designator list (omit it to keep "
             "the current ones); --variants takes comma-separated variant "

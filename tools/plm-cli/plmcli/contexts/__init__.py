@@ -52,7 +52,7 @@ _KIND_MODULE = {
     # `assigned`, the reverse-BOM folder is `used-in`.
     "revision": "revision",
     "assigned": "revision",
-    "assignable": "revision",
+    "candidates": "revision",
     "used-in": "revision",
     # product.py — products and variants
     "products": "product",

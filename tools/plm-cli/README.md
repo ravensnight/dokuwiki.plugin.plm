@@ -151,7 +151,7 @@ interactive shell.
 <rev>/assigned                          #   its BOM children (folder)
 <rev>/assigned/<seg>                    #   one child — you stand on the
                                         #   BOM edge (qty/designators/variants)
-<rev>/assignable                        #   the revisions you could assign
+<rev>/candidates                        #   the revisions you could assign
                                         #   here (folder; ancestors + self
                                         #   excluded server-side)
 <rev>/used-in                           #   the BOMs that use it (folder)
@@ -180,7 +180,7 @@ are addressed by file name (numeric doc ID fallback), MPN rows by MPN
 number.
 
 Every revision looks and behaves the same in all three trees: the
-sub-folders `assigned`/`assignable`/`used-in`/`docs` and the `part`
+sub-folders `assigned`/`candidates`/`used-in`/`docs` and the `part`
 hard link exist below EVERY revision, in the parts tree, the `/bom`
 tree and the product tree alike. The variant filter is a property of
 the tree root — the same `assigned` step is unfiltered under `/bom`,
@@ -192,7 +192,7 @@ sub-directory of the current location:
 
 ```
 plm:/parts/ASY/ASY-MC1210F/revs/Rev. A$ ls assigned     # the BOM children
-plm:/parts/ASY/ASY-MC1210F/revs/Rev. A$ ls assignable   # the candidates
+plm:/parts/ASY/ASY-MC1210F/revs/Rev. A$ ls candidates   # the candidates
 plm:/parts/ASY/ASY-MC1210F/revs/Rev. A$ ls part         # the part's contents
 plm:/parts/ASY/ASY-MC1210F/revs/Rev. A$ ls *            # one level per sub-dir
 plm:/parts/ASY/ASY-MC1210F/revs/Rev. A$ get assigned    # data of the target
@@ -214,7 +214,7 @@ segments; `pwd` always shows the full canonical path.
 
 | Command | What it does |
 |---|---|
-| `list` (`ls`, `dir`) | list the cd-able targets at the current location (one name per line); `list -l`/`--long` adds the detail table (first column = the cd-able name, no full paths); `list <target>` peeks into a target location without moving (`list assigned`, `list assignable`, `list part`, `list used-in`, `list docs`, absolute paths); `list *` lists one level per sub-directory (replaces the old `list **`) |
+| `list` (`ls`, `dir`) | list the cd-able targets at the current location (one name per line); `list -l`/`--long` adds the detail table (first column = the cd-able name, no full paths); `list <target>` peeks into a target location without moving (`list assigned`, `list candidates`, `list part`, `list used-in`, `list docs`, absolute paths); `list *` lists one level per sub-directory (replaces the old `list **`) |
 | `cd <path>` / `cd -` / `cd bom` / `cd part` | change location (`-` and bare `back` return) |
 | `back` | return to the previously visited location |
 | `pwd` | print the full canonical path |
@@ -361,7 +361,7 @@ the server default applies.
 
 `assign <node>` / `remove <node>` take a BOM child identified by the
 composite segment `<IPN> - <Tag>` or its numeric revision id. `assign`
-resolves `<node>` against `list assignable` (ancestors and the node itself
+resolves `<node>` against `list candidates` (ancestors and the node itself
 are excluded server-side — cycle guard, exit 3 on a miss); `--qty` defaults
 to 1, `--des` replaces the designator list and `--variants` replaces the
 variant assignments (omit both to keep the current ones).

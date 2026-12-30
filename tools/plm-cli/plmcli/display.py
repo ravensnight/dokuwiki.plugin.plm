@@ -72,7 +72,7 @@ CHILD_COLOR_KEYS = {
     "mparts": "mpn",
     "revs": "revision",
     "assigned": "revision",
-    "assignable": "revision",
+    "candidates": "revision",
     "used-in": "revision",
     "docs-cat": "document",
     "bom-root": "revision",
