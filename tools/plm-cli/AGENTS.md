@@ -177,7 +177,7 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   current object of the `mpn` kind is the row itself (`get` returns
   `resolved["mpn"]`, not the supplier list).
 - **Location rewrite:** `set tag=` / `set ipn=` / `set category=` (part) /
-  `set name=` (product/variant) / `set mpn=` (MPN row)
+  `set name=` (product/variant/master-data entry) / `set mpn=` (MPN row)
   rewrite `sess.location`/`sess.resolved` to the new (sanitized) path —
   validate first via `Location.parse` + `model.resolve` — and announce
   `location now: …`. **No back-stack push** (it is not a `cd`; single-shot
@@ -245,8 +245,9 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   (`_current_refs_object` decides when the current location must be
   rewritten — kind-aware id comparison). `delete.py` imports
   `_announce_move`/`_rewrite_location` from `set.py`; it no longer imports
-  from `create.py` (the `_find_company`/`_find_company_type` copies moved
-  into the md-entry resolution of Change 3).
+  from `create.py` (the `_find_company`/`_find_company_type` copies live
+  in `create.py`; `set.py` keeps its own `_find_company` for the MPN
+  `company=` resolver).
 - **Delete semantics (verified 2026-12-29):** server-side cascades exist
   only for part→revisions, mpn→spn rows and document→stored file (SQLite
   FK enforcement is OFF — `PRAGMA foreign_keys=0` — so orphan rows, e.g.
@@ -259,15 +260,25 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   single-shot; the check runs before any network round (exit 1 with a hint
   otherwise). In the REPL the confirm question carries the cascade note;
   `--yes` skips the prompt there too.
-- **Master-data enum set (round 4 Step 4):** `set <kind> <name>
-  desc <text> | active=0|1 | sortorder=<n>` at a `masterdata-sub` folder;
-  the folder only anchors the location, the kind token
-  (`category`/`status`/`company-type`/`doc-category`) picks the enum
-  table. The enum PUTs are partial, but the live `name` rides along
-  unchanged because `PlmMgrCategories::update` reads `$inputData['name']`
-  unguarded (the other services are isset()-guarded). `name=`/
-  `composite=`/`rohsRequired=`/`reachRequired=` are deliberately not
-  settable yet.
+- **Master-data entry set (R3 Change 3, plan
+  `~/AI/plans/02-working/2026-12-29-plm-cli-delete-set-quoting.md`;
+  breaking hard cut 2026-12-30):** `set` works AT the entry location
+  (`/masterdata/<sub>/<name>` → kind `masterdata-entry`): `name=`/
+  `desc <text>`/`active=0|1`/`sortorder=<n>` on every enum; part
+  categories also `composite=0|1`/`rohsRequired=0|1`/`reachRequired=0|1`
+  (`_MD_ENTRY_FIELDS`, keyed by the resolved long sub — wrong flag on
+  wrong enum → exit 1 with a hint; companies have no active/sortorder
+  column → same). The old kind-token form (`set <kind> <name> …` at a
+  `masterdata-sub` folder, `_MD_KINDS`/`_resolve_md_entry`) is gone. The
+  enum PUTs are partial (the live `name` rides along — the category
+  service reads `$inputData['name']` unguarded; the others are
+  isset()-guarded); the COMPANY PUT is NOT partial
+  (`PlmMgrCompanies::update` always writes name (required) /
+  description / typeId — a missing key would CLEAR them — the full live
+  payload is sent). `set name=` renames: collision check against the
+  enum list (`match_name`, own id excluded → exit 3), then location
+  rewrite to the new sanitized segment (`_rewrite_location`/
+  `_announce_move`).
 
 ## 7. Location model
 
@@ -290,8 +301,10 @@ source of truth for context checks): `root`, `parts`, `category`, `part`,
   Change 1; the field `entry` carries the raw segment). `model.resolve`
   fills `masterdata_sub` + `md_entry` (via `Model.find_md_entry`) for
   it; unknown subs stay a hard ModelError, entries have no children.
-  `get`/`set` wiring at entry locations came with Change 3 of the same
-  plan.
+  `get` renders the entry row (key-value table; `EDITABLE_FIELDS`
+  `masterdata-entry`), `set` works at it since Change 3 of the same plan
+  (`name=`/`desc`/`active=`/`sortorder=`, categories also
+  `composite=`/`rohsRequired=`/`reachRequired=` — see §6).
 - `in_revision` = `kind ∈ {revision, rev-bom, docs, docs-cat, document,
   used-in, bom}` (a revision is the current object somewhere below;
   `revs` is the folder, not the revision — it resolves `part` only).
@@ -305,9 +318,10 @@ source of truth for context checks): `root`, `parts`, `category`, `part`,
   sanitized segment (`Rev.-B` addresses `Rev. B`). Applied in every
   `Model.find_*` name resolver (category, part, revision, product,
   variant, doc category, document, MPN, md entry) and in the local
-  `_find_company`/`_find_company_type` copies (create.py, set.py) and
-  `_find_status` (set.py). Composite BOM-node segments stay
-  sanitized-only (`find_bom_node`/`find_bom_root_node` untouched).
+  `_find_company`/`_find_company_type` copies (create.py) and
+  `_find_company`/`_find_status` (set.py; the `set name=` collision
+  check on master-data entries uses it too). Composite BOM-node segments
+  stay sanitized-only (`find_bom_node`/`find_bom_root_node` untouched).
   Tab-completion still offers sanitized segments only (known limitation,
   no fix in R3).
 - `model.resolve(location)` returns the context dict `sess.resolved`

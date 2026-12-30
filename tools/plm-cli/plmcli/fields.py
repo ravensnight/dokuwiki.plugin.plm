@@ -7,9 +7,10 @@ else `get` shows for that kind (id, inherited names like part_ipn,
 derived/technical fields like mimeType/size) is inherited/read-only and
 rendered in italic by `get` (plan A2, commit 4).
 
-Kinds not listed here (collections, master-data enums, …) render without
+Kinds not listed here (collections, …) render without
 any styling — the italic distinction is only defined for the object
-kinds that have a `set` handler from plan A2.
+kinds that have a `set` handler from plan A2 (plus master-data entries,
+added by R3 Change 3).
 """
 
 EDITABLE_FIELDS = {
@@ -27,4 +28,13 @@ EDITABLE_FIELDS = {
     "variant": {"name", "description"},
     "bom": {"quantity", "designators", "variantIDs"},
     "mpn": {"mpn", "description", "url", "manufacturerId", "manufacturerName"},
+    "masterdata-entry": {
+        "name",
+        "description",
+        "active",
+        "sortorder",
+        "composite",
+        "rohsRequired",
+        "reachRequired",
+    },
 }

@@ -102,7 +102,8 @@ interactive shell.
 /products                               # all products
 /products/<name>/<variant>              # a variant (root-revision entry)
 /products/<name>/<variant>/<seg>...     # the variant-filtered BOM tree
-/masterdata/<sub>                       # pcats, firms, dcats, stats
+/masterdata/<sub>                       # pcats, firms, ctypes, dcats, stats
+/masterdata/<sub>/<name>                # one master-data entry (enum row)
 ```
 
 `<seg>` is the one composite BOM-node segment `<IPN> - <tag>`, sanitized
@@ -229,13 +230,14 @@ moves you to a parent (`location now: …`).
 | variant (`/products/<prod>/<var>`) | `set desc <text>` · `set name=<new>` |
 | BOM node (`/bom/<root>/<child>`) | `set qty=<n>` · `set designators=<D1,D2,...>` · `set variants=<NAME,...>` |
 | MPN row (`…/mparts/<mpn>`) | `set desc <text>` · `set url=<url>` · `set mpn=<new>` · `set company=<name\|id>` |
-| masterdata (`/masterdata/<sub>`) | `set <kind> <name> desc <text>` · `active=0\|1` · `sortorder=<n>` (kind: `category`, `status`, `company-type`, `doc-category`) |
+| master-data entry (`/masterdata/<sub>/<name>`) | `set desc <text>` · `set name=<new>` · `active=0\|1` · `sortorder=<n>` (part categories also: `composite=0\|1` · `rohsRequired=0\|1` · `reachRequired=0\|1`; companies: `name`/`desc` only) |
 
-The masterdata form names the kind and the entry explicitly (`set category
-ELP active=0` — the folder only anchors the location); `name=`,
-`composite=`, `rohsRequired=` and `reachRequired=` are not settable yet.
-This is the reactivation path for inactive enum entries (e.g. a
-category set to `active=0` in the web UI and back to `1` here).
+Master-data entries are set AT the entry (`cd /masterdata/pcats/ELP`,
+then `set active=0` — the old kind-token form `set category ELP active=0`
+is gone). `set name=<new>` renames the entry (a duplicate is rejected,
+exit 3) and moves you to the new path. This is the reactivation path for
+inactive enum entries (e.g. a category set to `active=0` in the web UI and
+back to `1` here) — and the only path to rename one.
 
 Compliance status values: `unknown`, `auto_conform`, `reviewed_conform`,
 `non_conform`. The last two require a comment — the server rejects them
@@ -272,8 +274,8 @@ supplier rows of the MPN are a collection below it (`…/sparts`), not an
 attribute of the row.
 
 `set tag=`, `set ipn=`, `set category=` (on a part), `set name=`
-(product/variant) and `set mpn=` (MPN row) move you to the new
-path (`location now: …`); the caches are cleared after every write.
+(product/variant/master-data entry) and `set mpn=` (MPN row) move you to
+the new path (`location now: …`); the caches are cleared after every write.
 
 In the interactive shell, write commands (`create`, `delete`, `set`,
 `upload`, `assign`, `remove`) are confirmed before the request is sent

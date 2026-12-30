@@ -94,6 +94,8 @@ def _current_json(sess):
         return next((d for d in docs if d.get("id") == doc.get("id")), doc)
     if kind == "used-in":
         return model.used_in(resolved["revision"].get("id"))
+    if kind == "masterdata-entry":
+        return resolved["md_entry"]
     if kind == "masterdata-sub":
         return {
             "categories": model.categories(),
@@ -124,6 +126,12 @@ def _human(sess, data):
                 "status",
                 "rohsStatus",
                 "reachStatus",
+                "active",
+                "sortorder",
+                "composite",
+                "rohsRequired",
+                "reachRequired",
+                "typeId",
                 "manufacturer",
                 "manufacturerName",
                 "mpn",
@@ -165,7 +173,7 @@ def cmd_get(sess, args, flags):
         raise UsageError(
             "field selection only works in single-object contexts "
             "(part, revision, category, product, variant, BOM node, "
-            "MPN/SPN row, document)"
+            "MPN/SPN row, document, master-data entry)"
         )
     missing = [key for key in args if key not in data]
     if missing:
@@ -195,7 +203,8 @@ COMMANDS = [
         detail=(
             "Without arguments: human-readable - a key-value table for "
             "single objects (part, revision, category, product, variant, "
-            "BOM node, MPN/SPN row, document) and a count line for "
+            "BOM node, MPN/SPN row, document, master-data entry) and a "
+            "count line for "
             "collections (use 'list' for tables). With --json: the "
             "complete raw JSON object of the current location. With field "
             "names: only those fields (single-object contexts only).\n"
