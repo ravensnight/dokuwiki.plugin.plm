@@ -13,6 +13,13 @@ rejected ('only single objects can be deleted'). A relative target
 resolves against the current location; a single-shot run starts at `/`.
 Names with spaces are shell-quoted (`delete "/parts/MAN/CLI Test Part"`).
 
+A revision is deleted GLOBALLY in every tree (plan 2026-12-30 §2.5): the
+revision belongs to the part, not to a BOM edge — `delete` on an edge node
+(`…/assigned/<seg>` or `…/used-in/<seg>`) removes the whole revision
+(the confirm text warns; `remove <node>` from the parent detaches the
+link instead). The `assigned`/`used-in` folders and the `<rev>/part`
+hard link are not deletable objects.
+
 The old kind-token forms (`delete part <ipn>`, `delete [path] <kind>
 <segment>`) are gone — the target path carries the kind (hard cut, the
 same breaking change as `create` R2). The target is always resolved to
@@ -77,8 +84,12 @@ KINDS = (
     ),
     Kind(
         name="revision",
-        target="/parts/<category>/<ipn>/revs/<tag>",
-        note="deletes only the revision",
+        target="the revision in ANY tree: /parts/<cat>/<ipn>/revs/<tag>, "
+        "/bom/<seg>, /products/<name>/<variant>/<seg>, <rev>/assigned/"
+        "<seg> or <rev>/used-in/<seg>",
+        note="deletes the GLOBAL revision (it belongs to the part, not to a "
+        "BOM edge) — standing on an edge node deletes the whole revision; "
+        "'remove <node>' from the parent detaches the link instead",
     ),
     Kind(
         name="mpn",

@@ -16,13 +16,27 @@ from ..location import (
 def _go(sess, target):
     """Parse + validate the target path and move to it. A dead path is an
     error, not a new location; the back-stack entry is pushed only for a
-    successful move. (The old '<tag>/bom' hard link is gone — Location.parse
-    now raises the hard-cut ModelError pointing at '<rev>/assigned'.)"""
+    successful move. A '<rev>/part' hard link is normalized to the
+    canonical '/parts/<cat>/<ipn>' path before the move is made. (The old
+    '<tag>/bom' hard link is gone — Location.parse now raises the hard-cut
+    ModelError pointing at '<rev>/assigned'.)"""
     try:
         loc = Location.parse(target)
     except ModelError as exc:
         raise UsageError(str(exc), "try 'list' to see where you can cd to")
     ctx = sess.model.resolve(loc)
+    if loc.kind == "rev-part":
+        # the hard link navigates to the part itself (like the old rev-bom
+        # branch normalized to the canonical /bom/<seg> path)
+        part = ctx["part"]
+        cat = ctx["category"]
+        cat_name = (cat or {}).get("name") or UNCAT
+        try:
+            ipn_seg = sanitize_segment(str(part.get("ipn") or ""))
+        except ModelError:
+            ipn_seg = str(part.get("id"))
+        loc = Location.parse("/parts/%s/%s" % (sanitize_segment(cat_name), ipn_seg))
+        ctx = sess.model.resolve(loc)
     sess.back_stack.append((sess.location, sess.resolved))
     sess.location = loc
     sess.resolved = ctx
@@ -125,11 +139,12 @@ COMMANDS = [
             "Absolute paths start with '/', relative paths resolve against the "
             "current location ('..' goes up). 'cd -' returns to the previous "
             "location (location stack, like bash). A dead path is an error - "
-            "the location only changes when the target exists. '<tag>/bom' "
-            "under a revision is a hard link to the canonical '/bom/<seg>' "
-            "path (cd normalizes it). 'cd bom' from a variant jumps to its "
-            "BOM tree; 'cd part' from any BOM node jumps to the node's "
-            "parts-workspace path."
+            "the location only changes when the target exists. Below a "
+            "revision the sub-paths are 'assigned' (BOM children), 'used-in' "
+            "(parent BOMs), 'docs' and 'part'; '<rev>/part' is a hard link "
+            "to the canonical '/parts/<cat>/<ipn>' path (cd normalizes it). "
+            "'cd bom' from a variant jumps to its BOM tree; 'cd part' from "
+            "any revision jumps to the revision's parts-workspace path."
         ),
         context="any",
     ),

@@ -501,10 +501,12 @@ def delete_info(sess, loc, tctx):
     if _current_refs_object(sess, rev, "revision"):
         fallback = _part_path(sess.resolved or {})
     suffix = ""
-    if (sess.resolved or {}).get("edge") is not None:
-        # standing on an edge: the whole revision goes, not just the link
+    if (tctx or {}).get("edge") is not None:
+        # the TARGET stands on an edge: the whole revision goes, not just
+        # the link (the edge context belongs to the target resolution,
+        # not to the current location)
         suffix = (
-            " (you stand on an edge - the WHOLE revision is deleted, not "
+            " (this target is an edge - the WHOLE revision is deleted, not "
             "just the link; 'remove <node>' from the parent detaches the "
             "link instead)"
         )
