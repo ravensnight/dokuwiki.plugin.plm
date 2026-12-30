@@ -7,6 +7,7 @@ all structure/virtual folders are dim gray. The defaults live in
 `colors` block overrides single groups (`build_kind_colors`)."""
 
 import re
+from typing import Dict, Optional, Tuple
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -44,13 +45,21 @@ NAMED_COLORS = {
     "white": WHITE,
 }
 
+# One KIND_COLORS entry: (ANSI truecolor code or None, dim flag). The code
+# is None when a group is disabled via the config `colors` block (plain
+# rendering); the defaults below never contain that case, so without this
+# annotation a type checker infers tuple[str, bool] from the literal and
+# rejects the (None, False) that _parse_color_spec returns for a disabled
+# group.
+KindSpec = Tuple[Optional[str], bool]
+
 # The default object-kind colors (plan 2026-12-30 object-colors §1): one
 # color per object kind, the same everywhere (prompt, pwd, listings).
 # spec = (ANSI code or None, dim flag); None = render plain. Every
 # structure/virtual folder is dim gray — in a listing only the objects
 # should jump out. The config file's `colors` block overrides single
 # groups (build_kind_colors); a group set to null renders plain.
-KIND_COLORS = {
+KIND_COLORS: Dict[str, KindSpec] = {
     "category": (VIOLET, False),
     "part": (BLUE, False),
     "revision": (GREEN_LIGHT, False),
