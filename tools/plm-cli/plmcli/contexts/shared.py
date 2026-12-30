@@ -314,6 +314,73 @@ def _find_company(model, ref):
     )
 
 
+def _find_company_type(model, ref):
+    """Resolve a company type: name (raw or sanitized segment form,
+    casefolded) or numeric ID. (Moved from cmd/create.py with the create
+    handlers — the contexts must not import cmd modules.)"""
+    types = model.company_types()
+    hits = [t for t in types if match_name(ref, t.get("name"))]
+    if len(hits) == 1:
+        return hits[0]
+    if len(hits) > 1:
+        raise NotFound(
+            "company type '%s' is ambiguous (candidates: %s)"
+            % (
+                ref,
+                ", ".join("%s (id %s)" % (t.get("name"), t.get("id")) for t in hits),
+            )
+        )
+    if ref.isdigit():
+        for t in types:
+            if str(t.get("id")) == ref:
+                return t
+    raise NotFound(
+        "no company type named '%s' (known: %s)"
+        % (ref, ", ".join(str(t.get("name")) for t in types) or "-")
+    )
+
+
+def _find_revision_ref(model, ref):
+    """Resolve a part revision reference for variant root=: `<ipn>/<tag>`,
+    a composite BOM segment `<IPN> - <Tag>` or a numeric revision ID.
+    (Moved from cmd/create.py with the create handlers.)"""
+    ref = ref.strip()
+    if not ref:
+        raise UsageError(
+            "root= needs a revision reference",
+            "e.g. root=<ipn>/<tag> or root=<IPN> - <Tag>",
+        )
+    if "/" in ref:
+        ipn, _, tag = ref.partition("/")
+        part = model.find_part(ipn.strip())
+        # find_revision matches against the sanitized tag (the same
+        # convention model.resolve uses for a path segment), so the
+        # user may type the display form ("Rev. A") or the segment.
+        return model.find_revision(part["id"], sanitize_segment(tag.strip()))
+    if ref.isdigit():
+        return model.revision_by_id(int(ref))
+    # composite BOM segment: the display form "<IPN> - <Tag>" and the
+    # sanitized segment form are both accepted (computed vs. computed,
+    # the same convention as model.find_bom_node).
+    ref_seg = sanitize_segment(ref).casefold()
+    hits = [
+        r
+        for r in model.versions()
+        if composite_segment(
+            str(r.get("part_ipn") or ""), str(r.get("revisionTag") or "")
+        ).casefold()
+        == ref_seg
+    ]
+    if len(hits) == 1:
+        return hits[0]
+    if len(hits) > 1:
+        raise NotFound(
+            "revision '%s' is ambiguous (candidates: %s)"
+            % (ref, ", ".join("%s (id %s)" % (r.get("revisionTag"), r.get("id")) for r in hits))
+        )
+    raise NotFound("no revision '%s'" % ref)
+
+
 def _md_rows(model, long_sub):
     """The enum list of a resolved master-data sub (long form)."""
     return {
@@ -349,6 +416,47 @@ def _announce_move(text, pal, new):
     return text + "\n" + pal.orange(
         "location unchanged (the new path could not be derived)"
     )
+
+
+# -- create finisher (create handlers in the context modules) ---------------------
+
+
+def _finish(sess, kind_name, label, result, note=None, rewrite_path=None):
+    """Post-write finish for every kind: clear the caches, refresh the
+    context, rewrite the location to the new object (validated first;
+    'location unchanged' when it cannot be derived) and emit the success
+    message. (Moved from cmd/create.py with the create handlers.)"""
+    model, pal = sess.model, sess.pal
+    model.client.clear_caches()
+    _refresh_resolved(sess)
+
+    text = pal.green("created %s " % kind_name) + pal.blue("'%s'" % label)
+    new_id = result.get("id") if isinstance(result, dict) else None
+    if new_id is not None:
+        text += pal.dim(" (id %s)" % new_id)
+    if note:
+        text += "\n" + pal.dim(note)
+
+    new = None
+    if rewrite_path is not None:
+        try:
+            new = _rewrite_location(sess, rewrite_path)
+        except ModelError:
+            new = None
+    if rewrite_path is not None:
+        text = _announce_move(text, pal, new)
+    emit(sess, text, json_data=result)
+
+
+def _target_segment(name):
+    """The path segment for a location rewrite after create (R3 Change 4):
+    a name carrying whitespace stays VERBATIM (the quoted-name convention -
+    the resolver matches the raw display form, `model.match_name`); a clean
+    name keeps the sanitized-segment convention. (Moved from cmd/create.py
+    with the create handlers.)"""
+    if any(c.isspace() for c in name):
+        return name
+    return sanitize_segment(name)
 
 
 # -- delete helpers (delete.py) -------------------------------------------------------

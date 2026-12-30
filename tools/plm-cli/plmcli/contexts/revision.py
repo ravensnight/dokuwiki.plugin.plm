@@ -31,6 +31,7 @@ from ..location import ModelError, sanitize_segment
 from ..session import (
     COMPLIANCE_STATUSES,
     _cat_name,
+    _post_json_with_confirm,
     _put_with_confirm,
     _refresh_resolved,
     _status_name,
@@ -45,6 +46,7 @@ from .shared import (
     _current_refs_object,
     _emit_listing,
     _find_status,
+    _finish,
     _kv,
     _node_label,
     _normalize,
@@ -54,6 +56,7 @@ from .shared import (
     _seg,
     _single_value,
     _subcommand,
+    _target_segment,
 )
 
 # The valid subcommands per context (named in the usage errors).
@@ -477,4 +480,62 @@ def delete_info(sess, loc, tctx):
         "",
         None,
         fallback,
+    )
+
+
+# -- create (cmd/create.py) ---------------------------------------------------------
+
+
+def _create_revision(sess, kind, name, ctx, kv):
+    model = sess.model
+    part = ctx.get("part")
+    if part is None:
+        raise UsageError(
+            "'create revision' needs a part context",
+            "create inside a part's revs/ folder "
+            "(/parts/<cat>/<ipn>/revs)",
+        )
+    # The tag IS the target's last segment: a quoted tag keeps its spaces
+    # verbatim (R3 Change 4 — `create "Rev. CLI"` stores 'Rev. CLI'); a
+    # clean tag follows the sanitized-segment convention ('Rev.-B'). A
+    # missing/empty tag is structurally impossible (the target must end
+    # with a name segment).
+    tag = name
+
+    # User decision 2026-12-28: status default = id 1 (In Progress), the
+    # same the plugin uses for its auto revision; status= overrides.
+    status_id = 1
+    if "status" in kv:
+        status = _find_status(model, kv["status"])  # NotFound -> exit 3
+        status_id = status["id"]
+
+    payload = {
+        "partId": part["id"],
+        "statusId": status_id,
+        "revisionTag": tag,
+    }
+    result = _post_json_with_confirm(sess, "content/versions", payload)
+    _finish(
+        sess,
+        "revision",
+        "%s/%s" % (part.get("ipn"), tag),
+        result,
+        rewrite_path="/parts/%s/%s/revs/%s"
+        % (
+            sanitize_segment(str((ctx.get("category") or {}).get("name"))),
+            sanitize_segment(str(part.get("ipn"))),
+            _target_segment(tag),
+        ),
+    )
+
+
+def do_create(sess, kind, name, ctx, kv):
+    """The create hook (dispatched by cmd/create.py): revision.py owns
+    the revision kind."""
+    if kind.name == "revision":
+        return _create_revision(sess, kind, name, ctx, kv)
+    raise UsageError(
+        "cannot create a %s here" % kind.name,
+        "the parent folder decides the kind - see 'create --help' "
+        "for the derivation table",
     )

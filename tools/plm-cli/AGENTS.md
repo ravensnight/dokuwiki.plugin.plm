@@ -49,7 +49,7 @@ together.
 | `plmcli/cmd/` | one file per command: handler function(s) + a `COMMANDS` list (see §4) |
 | `plmcli/cmd/command.py` | the `Command` dataclass (self-contained, §3) |
 | `plmcli/cmd/errors.py` | the `CommandError` hierarchy + `raise_from_api` (self-contained, §3) |
-| `plmcli/contexts/` | one module per object type (root of the unification plan 2026-12-30): the per-kind logic (`list`/`get`/`set`/delete info, revision: upload/assign/remove/tree); `cmd/` keeps parsing + registry and dispatches via `contexts.for_kind(kind)` (see §3) |
+| `plmcli/contexts/` | one module per object type (root of the unification plan 2026-12-30): the per-kind logic (`list`/`get`/`set`/`create`/delete info, revision: upload/assign/remove/tree); `cmd/` keeps parsing + registry and dispatches via `contexts.for_kind(kind)` (see §3) |
 | `plmcli/contexts/shared.py` | helpers used by more than one context (listing emitter, segment builders, set parsing, location rewrite, resolvers, create finisher); the `_seg` collision is resolved (`_seg` = BOM-node builder, `_seg_or_none` = the old delete.py name builder) |
 
 ## 3. Import rules (circular import — read before touching imports)
@@ -83,30 +83,38 @@ becomes a thin dispatch stub: `contexts.for_kind(sess.location.kind)` →
 call the hook the context offers. The kind → module table and the lazy
 `for_kind` (importlib, runtime lookup) live in `contexts/__init__.py`.
 
-**Hooks (the implemented Phase A contract):** each context module offers
-the hooks its object type supports — `list_content(sess, long)` (`list`),
+**Hooks (the implemented contract):** each context module offers the
+hooks its object type supports — `list_content(sess, long)` (`list`),
 `current_json(sess)` (the `get` data; the human-readable rendering stays
-in `cmd/get.py::_human`), `do_set(sess, args, flags)` (`set`) and
-`delete_info(sess, loc, tctx)` (cascade counts + REPL prompt + fallback
-path for `delete`). Not every module offers all four: `workspaces` is
-list+get only (pure collections/folders) and `supplier` has no `do_set`
-(supplier rows carry no editable fields — cf. `fields.py`). Which kinds a
-command accepts (the supported-kind set) is per-command gate logic and
-stays in the `cmd/` modules; an unsupported kind reaches the same
-`UsageError` text as before the refactor.
+in `cmd/get.py::_human`), `do_set(sess, args, flags)` (`set`),
+`do_create(sess, kind, name, ctx, kv)` (`create`, added after Phase A —
+see below) and `delete_info(sess, loc, tctx)` (cascade counts + REPL
+prompt + fallback path for `delete`). Not every module offers all of
+them: `workspaces` is list+get only (pure collections/folders) and
+`supplier` has no `do_set` (supplier rows carry no editable fields — cf.
+`fields.py`). Which kinds a command accepts (the supported-kind set) is
+per-command gate logic and stays in the `cmd/` modules; an unsupported
+kind reaches the same `UsageError` text as before the refactor.
 
-**`create` stays in `cmd/create.py` (deliberate):** its per-kind logic is
-NOT moved in Phase A. `create` does not fit the
-`for_kind(sess.location.kind)` shape — it is not `path_first`, the kind is
-derived from the *parent* folder (`_derive_kind`, mkdir semantics) and the
-handlers POST payloads instead of rendering the current object; the plan's
-hook contract (plan §3.2) has no create hook. The per-kind handlers
-(`_create_*`) and their helpers (`_finish`, `_flag01`,
-`_find_company_type`, `_find_revision_ref`, `_ENUM_VIEWS`,
-`_target_segment`) stay in `cmd/create.py`. Moving it is a write path the
-golden-output diff cannot prove behavior-neutral, so (if ever wanted) it
-is a separate, explicitly verified follow-up — not part of the
-behavior-neutral Phase A.
+**`create` moved into the contexts (2026-12-30, user decision after
+Phase A):** the per-kind POST handlers live in the context modules as a
+`do_create(sess, kind, name, ctx, kv)` hook; `cmd/create.py` keeps the
+argument parsing, the derivation table (`_derive_kind`), the mandatory
+checks, the keyword guards and the help text, and dispatches via
+`_CREATE_MODULE` (create kind → context module) →
+`contexts.module(...).do_create(...)`. `create` still does not fit the
+`for_kind(sess.location.kind)` shape — it is not `path_first` and the kind
+comes from the *parent* folder — so its dispatch table is keyed by the
+DERIVED kind name, not by the current location kind. The cross-kind
+helpers (`_finish`, `_target_segment`, `_find_company_type`,
+`_find_revision_ref`) live in `contexts/shared.py`; the enum-only
+`_ENUM_VIEWS`/`_flag01` live in `contexts/masterdata.py`. Verified with a
+create+delete round-trip per context module (the golden-output diff only
+covers the read-only paths). Known pre-existing server bug found by the
+smoke: creating a variant WITHOUT `root=` inserts the row but the
+response transform crashes (`Variant::fetchRevision` →
+`Revision::byPK(null)`, no null guard) — plugin-side, independent of the
+CLI (proven by a stash test with the pre-move code).
 
 Import rules (they extend the rules above — the contexts layer obeys the
 same circular-import law as `cmd/`, plus one extra):
@@ -320,10 +328,7 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   from the TARGET location — a category object is deletable through
   `/parts/<cat>`, where that location kind lives in the workspaces
   context). `delete.py` imports `_announce_move`/`_rewrite_location`/
-  `_MD_SUB_KIND` from `contexts/shared.py`; `create.py` imports
-  `_announce_move`/`_find_status`/`_rewrite_location` from the same
-  module (its `_find_company`/`_find_company_type` copies stay in
-  `create.py`).
+  `_MD_SUB_KIND` from `contexts/shared.py`.
 - **Delete semantics (verified 2026-12-29):** server-side cascades exist
   only for part→revisions, mpn→spn rows and document→stored file (SQLite
   FK enforcement is OFF — `PRAGMA foreign_keys=0` — so orphan rows, e.g.

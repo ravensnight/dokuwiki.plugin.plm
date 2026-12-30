@@ -29,6 +29,7 @@ cross-context helpers come from `.shared`.
 from ..display import kv_table
 from ..location import UNCAT, ModelError, sanitize_segment
 from ..session import (
+    _post_json_with_confirm,
     _put_with_confirm,
     _refresh_resolved,
     _status_name,
@@ -42,6 +43,7 @@ from .shared import (
     _current_refs_object,
     _emit_listing,
     _find_company,
+    _finish,
     _mpn_seg,
     _normalize,
     _part_path,
@@ -49,6 +51,7 @@ from .shared import (
     _seg_or_none,
     _single_value,
     _subcommand,
+    _target_segment,
 )
 
 # The valid subcommands per context (named in the usage errors).
@@ -445,3 +448,94 @@ def delete_info(sess, loc, tctx):
     if kind == "mpn":
         return _delete_mpn(sess, loc, tctx)
     raise NotFoundError("cannot delete a %s" % kind)
+
+
+# -- create (cmd/create.py) ---------------------------------------------------------
+
+
+def _create_part(sess, kind, name, ctx, kv):
+    model = sess.model
+    cat_ref = (kv.get("category") or "").strip()
+    if cat_ref:
+        if cat_ref == UNCAT:
+            raise UsageError(
+                "create part needs a real category",
+                "empty values are rejected - parts are never created "
+                "without a category",
+            )
+        category = model.find_category(cat_ref)  # NotFound -> exit 3
+    else:
+        # category auto from the parent (/parts/<category>) — cmd_create
+        # rejects the create earlier when neither is present
+        category = ctx.get("category")
+        if category is None:
+            raise UsageError(
+                "create part needs a category",
+                "syntax: %s" % kind.syntax,
+            )
+
+    payload = {
+        "ipn": name,
+        "categoryId": category["id"],
+        "description": kv.get("desc", ""),
+    }
+    result = _post_json_with_confirm(sess, "content/parts", payload)
+    _finish(
+        sess,
+        "part",
+        str((result or {}).get("ipn") or name),
+        result,
+        note="the server created the initial revision 'Rev. A' "
+        "(status: In Progress)",
+        rewrite_path="/parts/%s/%s"
+        % (
+            sanitize_segment(str(category.get("name"))),
+            _target_segment(name),
+        ),
+    )
+
+
+def _create_mpn(sess, kind, name, ctx, kv):
+    model = sess.model
+    part = ctx.get("part")
+    if part is None:
+        raise UsageError(
+            "'create mpn' needs a part context",
+            "create inside a part's mparts/ folder "
+            "(/parts/<cat>/<ipn>/mparts)",
+        )
+    company = _find_company(model, kv["company"])  # NotFound -> exit 3
+    payload = {
+        "partId": part["id"],
+        "manufacturerId": company["id"],
+        "mpn": name,
+        "description": kv.get("desc", ""),
+        "url": kv.get("url"),
+    }
+    result = _post_json_with_confirm(sess, "content/partmanu", payload)
+    _finish(
+        sess,
+        "mpn",
+        name,
+        result,
+        rewrite_path="/parts/%s/%s/mparts/%s"
+        % (
+            sanitize_segment(str((ctx.get("category") or {}).get("name"))),
+            sanitize_segment(str(part.get("ipn"))),
+            _target_segment(name),
+        ),
+    )
+
+
+def do_create(sess, kind, name, ctx, kv):
+    """The create hook (dispatched by cmd/create.py): part.py owns the
+    part and the MPN row kinds."""
+    if kind.name == "part":
+        return _create_part(sess, kind, name, ctx, kv)
+    if kind.name == "mpn":
+        return _create_mpn(sess, kind, name, ctx, kv)
+    raise UsageError(
+        "cannot create a %s here" % kind.name,
+        "the parent folder decides the kind - see 'create --help' "
+        "for the derivation table",
+    )

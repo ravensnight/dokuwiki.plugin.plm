@@ -40,26 +40,19 @@ and — where the new object has a path — the location is rewritten to it
 part` additionally reports the server-side auto-created initial
 revision 'Rev. A' (the location stays on the part, not on the auto
 revision).
+
+This module keeps the argument parsing, the derivation table, the
+mandatory checks and the keyword guards; the per-kind POST handlers
+live in the context modules (`contexts/<module>.py::do_create`,
+dispatched via `_CREATE_MODULE` — plan 2026-12-30 create move, the
+same contract as list/get/set/delete).
 """
 
 from dataclasses import dataclass
 
-from ..contexts.shared import _announce_move, _find_status, _rewrite_location
-from ..location import (
-    UNCAT,
-    Location,
-    ModelError,
-    NotFound,
-    composite_segment,
-    join_path,
-    sanitize_segment,
-)
-from ..model import match_name
-from ..session import (
-    _post_json_with_confirm,
-    _refresh_resolved,
-    emit,
-)
+from .. import contexts
+from ..location import Location, ModelError, join_path
+from ..session import emit
 from .command import Command
 from .errors import UsageError
 
@@ -147,14 +140,6 @@ KINDS = (
     ),
 )
 
-# The enum kinds share one builder: (content view, has composite flag).
-_ENUM_VIEWS = {
-    "category": ("content/categories", True),
-    "status": ("content/status", False),
-    "company-type": ("content/companytypes", False),
-    "doc-category": ("content/documentcategories", False),
-}
-
 # Allowed KEY=VALUE tokens per kind. The name comes from the target's last
 # segment, so it is never a KV (C1: a revision takes no tag= — the tag IS
 # the target; C2: mpn/spn take company=/supplier= as mandatory KVs).
@@ -215,16 +200,6 @@ def _parse_kv(tokens, allowed, kind):
     return out
 
 
-def _flag01(value, key, kind):
-    """A 0/1 flag value (active=, composite=); anything else is exit 1."""
-    if value not in ("0", "1"):
-        raise UsageError(
-            "create %s %s= must be 0 or 1" % (kind, key),
-            "e.g. create %s %s=1" % (kind, key),
-        )
-    return int(value)
-
-
 def _check_mandatory(kind, kind_name, parent, kv):
     """The mandatory attributes the context cannot derive, checked BEFORE
     any network round (plan R2); the error carries the kind's exact
@@ -256,379 +231,24 @@ def _check_mandatory(kind, kind_name, parent, kv):
         )
 
 
-# -- name resolvers (exit 3 with candidates on a miss) -------------------------
-
-
-def _find_company(model, ref):
-    """Resolve a company (manufacturer/supplier): name (raw or sanitized
-    segment form, casefolded) or numeric ID."""
-    companies = model.companies()
-    hits = [c for c in companies if match_name(ref, c.get("name"))]
-    if len(hits) == 1:
-        return hits[0]
-    if len(hits) > 1:
-        raise NotFound(
-            "company '%s' is ambiguous (candidates: %s)"
-            % (
-                ref,
-                ", ".join("%s (id %s)" % (c.get("name"), c.get("id")) for c in hits),
-            )
-        )
-    if ref.isdigit():
-        for c in companies:
-            if str(c.get("id")) == ref:
-                return c
-    raise NotFound(
-        "no company named '%s' (known: %s)"
-        % (ref, ", ".join(str(c.get("name")) for c in companies) or "-")
-    )
-
-
-def _find_company_type(model, ref):
-    """Resolve a company type: name (raw or sanitized segment form,
-    casefolded) or numeric ID."""
-    types = model.company_types()
-    hits = [t for t in types if match_name(ref, t.get("name"))]
-    if len(hits) == 1:
-        return hits[0]
-    if len(hits) > 1:
-        raise NotFound(
-            "company type '%s' is ambiguous (candidates: %s)"
-            % (
-                ref,
-                ", ".join("%s (id %s)" % (t.get("name"), t.get("id")) for t in hits),
-            )
-        )
-    if ref.isdigit():
-        for t in types:
-            if str(t.get("id")) == ref:
-                return t
-    raise NotFound(
-        "no company type named '%s' (known: %s)"
-        % (ref, ", ".join(str(t.get("name")) for t in types) or "-")
-    )
-
-
-def _find_revision_ref(model, ref):
-    """Resolve a part revision reference for variant root=: `<ipn>/<tag>`,
-    a composite BOM segment `<IPN> - <Tag>` or a numeric revision ID."""
-    ref = ref.strip()
-    if not ref:
-        raise UsageError(
-            "root= needs a revision reference",
-            "e.g. root=<ipn>/<tag> or root=<IPN> - <Tag>",
-        )
-    if "/" in ref:
-        ipn, _, tag = ref.partition("/")
-        part = model.find_part(ipn.strip())
-        # find_revision matches against the sanitized tag (the same
-        # convention model.resolve uses for a path segment), so the
-        # user may type the display form ("Rev. A") or the segment.
-        return model.find_revision(part["id"], sanitize_segment(tag.strip()))
-    if ref.isdigit():
-        return model.revision_by_id(int(ref))
-    # composite BOM segment: the display form "<IPN> - <Tag>" and the
-    # sanitized segment form are both accepted (computed vs. computed,
-    # the same convention as model.find_bom_node).
-    ref_seg = sanitize_segment(ref).casefold()
-    hits = [
-        r
-        for r in model.versions()
-        if composite_segment(
-            str(r.get("part_ipn") or ""), str(r.get("revisionTag") or "")
-        ).casefold()
-        == ref_seg
-    ]
-    if len(hits) == 1:
-        return hits[0]
-    if len(hits) > 1:
-        raise NotFound(
-            "revision '%s' is ambiguous (candidates: %s)"
-            % (ref, ", ".join("%s (id %s)" % (r.get("revisionTag"), r.get("id")) for r in hits))
-        )
-    raise NotFound("no revision '%s'" % ref)
-
-
-# -- the finisher (frozen §3.4a: caches + context + rewrite + output) ----------
-
-
-def _finish(sess, kind_name, label, result, note=None, rewrite_path=None):
-    """Post-write finish for every kind: clear the caches, refresh the
-    context, rewrite the location to the new object (validated first;
-    'location unchanged' when it cannot be derived) and emit the success
-    message."""
-    model, pal = sess.model, sess.pal
-    model.client.clear_caches()
-    _refresh_resolved(sess)
-
-    text = pal.green("created %s " % kind_name) + pal.blue("'%s'" % label)
-    new_id = result.get("id") if isinstance(result, dict) else None
-    if new_id is not None:
-        text += pal.dim(" (id %s)" % new_id)
-    if note:
-        text += "\n" + pal.dim(note)
-
-    new = None
-    if rewrite_path is not None:
-        try:
-            new = _rewrite_location(sess, rewrite_path)
-        except ModelError:
-            new = None
-    if rewrite_path is not None:
-        text = _announce_move(text, pal, new)
-    emit(sess, text, json_data=result)
-
-
-# -- the kind handlers (name from the target, ctx = resolved parent, kv) -------
-
-
-def _target_segment(name):
-    """The path segment for a location rewrite after create (R3 Change 4):
-    a name carrying whitespace stays VERBATIM (the quoted-name convention -
-    the resolver matches the raw display form, `model.match_name`); a clean
-    name keeps the sanitized-segment convention."""
-    if any(c.isspace() for c in name):
-        return name
-    return sanitize_segment(name)
-
-
-def _create_part(sess, kind, name, ctx, kv):
-    model = sess.model
-    cat_ref = (kv.get("category") or "").strip()
-    if cat_ref:
-        if cat_ref == UNCAT:
-            raise UsageError(
-                "create part needs a real category",
-                "empty values are rejected - parts are never created "
-                "without a category",
-            )
-        category = model.find_category(cat_ref)  # NotFound -> exit 3
-    else:
-        # category auto from the parent (/parts/<category>) — cmd_create
-        # rejects the create earlier when neither is present
-        category = ctx.get("category")
-        if category is None:
-            raise UsageError(
-                "create part needs a category",
-                "syntax: %s" % kind.syntax,
-            )
-
-    payload = {
-        "ipn": name,
-        "categoryId": category["id"],
-        "description": kv.get("desc", ""),
-    }
-    result = _post_json_with_confirm(sess, "content/parts", payload)
-    _finish(
-        sess,
-        "part",
-        str((result or {}).get("ipn") or name),
-        result,
-        note="the server created the initial revision 'Rev. A' "
-        "(status: In Progress)",
-        rewrite_path="/parts/%s/%s"
-        % (
-            sanitize_segment(str(category.get("name"))),
-            _target_segment(name),
-        ),
-    )
-
-
-def _create_revision(sess, kind, name, ctx, kv):
-    model = sess.model
-    part = ctx.get("part")
-    if part is None:
-        raise UsageError(
-            "'create revision' needs a part context",
-            "create inside a part's revs/ folder "
-            "(/parts/<cat>/<ipn>/revs)",
-        )
-    # The tag IS the target's last segment: a quoted tag keeps its spaces
-    # verbatim (R3 Change 4 — `create "Rev. CLI"` stores 'Rev. CLI'); a
-    # clean tag follows the sanitized-segment convention ('Rev.-B'). A
-    # missing/empty tag is structurally impossible (the target must end
-    # with a name segment).
-    tag = name
-
-    # User decision 2026-12-28: status default = id 1 (In Progress), the
-    # same the plugin uses for its auto revision; status= overrides.
-    status_id = 1
-    if "status" in kv:
-        status = _find_status(model, kv["status"])  # NotFound -> exit 3
-        status_id = status["id"]
-
-    payload = {
-        "partId": part["id"],
-        "statusId": status_id,
-        "revisionTag": tag,
-    }
-    result = _post_json_with_confirm(sess, "content/versions", payload)
-    _finish(
-        sess,
-        "revision",
-        "%s/%s" % (part.get("ipn"), tag),
-        result,
-        rewrite_path="/parts/%s/%s/revs/%s"
-        % (
-            sanitize_segment(str((ctx.get("category") or {}).get("name"))),
-            sanitize_segment(str(part.get("ipn"))),
-            _target_segment(tag),
-        ),
-    )
-
-
-def _create_product(sess, kind, name, ctx, kv):
-    payload = {"name": name, "description": kv.get("desc", "")}
-    result = _post_json_with_confirm(sess, "content/products", payload)
-    _finish(
-        sess,
-        "product",
-        name,
-        result,
-        rewrite_path="/products/%s" % _target_segment(name),
-    )
-
-
-def _create_variant(sess, kind, name, ctx, kv):
-    model = sess.model
-    product = ctx.get("product")
-    if product is None:
-        raise UsageError(
-            "'create variant' needs a product context",
-            "create inside a product (/products/<name>)",
-        )
-
-    # The root is a part REVISION id (server: Variant::createNew takes the
-    # revision); null (omitted) leaves the variant without a root.
-    root_id = None
-    if "root" in kv:
-        root = _find_revision_ref(model, kv["root"])  # NotFound -> exit 3
-        root_id = root["id"]
-
-    payload = {
-        "productId": product["id"],
-        "name": name,
-        "description": kv.get("desc", ""),
-        "revisionId": root_id,
-    }
-    result = _post_json_with_confirm(sess, "content/variants", payload)
-    _finish(
-        sess,
-        "variant",
-        "%s/%s" % (product.get("name"), name),
-        result,
-        rewrite_path="/products/%s/%s"
-        % (
-            sanitize_segment(str(product.get("name"))),
-            _target_segment(name),
-        ),
-    )
-
-
-def _create_company(sess, kind, name, ctx, kv):
-    model = sess.model
-    ctype = _find_company_type(model, kv["type"])  # NotFound -> exit 3
-    payload = {
-        "name": name,
-        "typeId": ctype["id"],
-        "description": kv.get("desc", ""),
-    }
-    result = _post_json_with_confirm(sess, "content/companies", payload)
-    # No location rewrite: companies live in the flat /masterdata/firms
-    # listing (plan §3.4a).
-    _finish(sess, "company", name, result)
-
-
-def _create_mpn(sess, kind, name, ctx, kv):
-    model = sess.model
-    part = ctx.get("part")
-    if part is None:
-        raise UsageError(
-            "'create mpn' needs a part context",
-            "create inside a part's mparts/ folder "
-            "(/parts/<cat>/<ipn>/mparts)",
-        )
-    company = _find_company(model, kv["company"])  # NotFound -> exit 3
-    payload = {
-        "partId": part["id"],
-        "manufacturerId": company["id"],
-        "mpn": name,
-        "description": kv.get("desc", ""),
-        "url": kv.get("url"),
-    }
-    result = _post_json_with_confirm(sess, "content/partmanu", payload)
-    _finish(
-        sess,
-        "mpn",
-        name,
-        result,
-        rewrite_path="/parts/%s/%s/mparts/%s"
-        % (
-            sanitize_segment(str((ctx.get("category") or {}).get("name"))),
-            sanitize_segment(str(part.get("ipn"))),
-            _target_segment(name),
-        ),
-    )
-
-
-def _create_spn(sess, kind, name, ctx, kv):
-    model = sess.model
-    mpn = ctx.get("mpn")
-    if mpn is None:
-        raise UsageError(
-            "'create spn' needs an MPN context",
-            "create inside an MPN's sparts/ folder "
-            "(/parts/<cat>/<ipn>/mparts/<mpn>/sparts)",
-        )
-    supplier = _find_company(model, kv["supplier"])  # NotFound -> exit 3
-    payload = {
-        "mpnId": mpn["id"],
-        "supplierId": supplier["id"],
-        "spn": name,
-        "description": kv.get("desc", ""),
-        "url": kv.get("url"),
-    }
-    result = _post_json_with_confirm(sess, "content/partsup", payload)
-    # No location rewrite: SPN rows live under the MPN's sparts/ listing
-    # (plan §3.4a).
-    _finish(sess, "spn", name, result)
-
-
-def _create_enum(sess, kind, name, ctx, kv):
-    """The four master-data enums (category, status, company-type,
-    doc-category) share one builder. CLI default active=1 (user decision
-    2026-12-28: an enum created inactive would be immediately unusable);
-    the server defaults to inactive."""
-    view, has_composite = _ENUM_VIEWS[kind.name]
-    payload = {
-        "name": name,
-        "description": kv.get("desc", ""),
-        "active": _flag01(kv.get("active", "1"), "active", kind.name),
-        "sortorder": 0,
-    }
-    if has_composite:
-        payload["composite"] = _flag01(kv.get("composite", "0"), "composite", kind.name)
-    result = _post_json_with_confirm(sess, view, payload)
-    # No location rewrite: master-data enums live in flat listings
-    # (plan §3.4a).
-    _finish(sess, kind.name, name, result)
-
-
 # -- dispatch ------------------------------------------------------------------
 
 
-_HANDLERS = {
-    "part": _create_part,
-    "revision": _create_revision,
-    "product": _create_product,
-    "variant": _create_variant,
-    "company": _create_company,
-    "mpn": _create_mpn,
-    "spn": _create_spn,
-    "category": _create_enum,
-    "status": _create_enum,
-    "company-type": _create_enum,
-    "doc-category": _create_enum,
+# create kind -> the context module owning its `do_create` hook (the kind
+# logic lives in the contexts; this module keeps the parsing, the
+# derivation and the guards — plan 2026-12-30, create move).
+_CREATE_MODULE = {
+    "part": "part",
+    "revision": "revision",
+    "product": "product",
+    "variant": "product",
+    "company": "masterdata",
+    "mpn": "part",
+    "spn": "supplier",
+    "category": "masterdata",
+    "status": "masterdata",
+    "company-type": "masterdata",
+    "doc-category": "masterdata",
 }
 
 
@@ -869,10 +489,12 @@ def cmd_create(sess, args, flags):
     kv = _parse_kv(rest, _KV_KEYS[kind_name], kind_name)
     _check_mandatory(kind, kind_name, parent, kv)
 
-    # 7. the parent must exist (NotFound -> exit 3); the handlers receive
-    #    (name, resolved parent context, parsed kv)
+    # 7. the parent must exist (NotFound -> exit 3); the context module's
+    #    do_create hook receives (name, resolved parent context, parsed kv)
     ctx = sess.model.resolve(parent)
-    _HANDLERS[kind_name](sess, kind, name, ctx, kv)
+    contexts.module(_CREATE_MODULE[kind_name]).do_create(
+        sess, kind, name, ctx, kv
+    )
 
 
 COMMANDS = [

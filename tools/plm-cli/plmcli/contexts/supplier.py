@@ -23,13 +23,15 @@ cross-context helpers come from `.shared`.
 """
 
 from ..display import kv_table
-from ..session import emit
+from ..session import _post_json_with_confirm, emit
 from ..cmd.errors import UsageError
 from .shared import (
     Target,
     _DELETE_ROUTE,
     _current_refs_object,
     _emit_listing,
+    _find_company,
+    _finish,
     _spn_seg,
 )
 
@@ -127,3 +129,41 @@ def delete_info(sess, loc, tctx):
     if loc.kind != "spn":
         raise UsageError("cannot delete a %s" % loc.kind)
     return _delete_spn(sess, loc, tctx)
+
+
+# -- create (cmd/create.py) ---------------------------------------------------------
+
+
+def _create_spn(sess, kind, name, ctx, kv):
+    model = sess.model
+    mpn = ctx.get("mpn")
+    if mpn is None:
+        raise UsageError(
+            "'create spn' needs an MPN context",
+            "create inside an MPN's sparts/ folder "
+            "(/parts/<cat>/<ipn>/mparts/<mpn>/sparts)",
+        )
+    supplier = _find_company(model, kv["supplier"])  # NotFound -> exit 3
+    payload = {
+        "mpnId": mpn["id"],
+        "supplierId": supplier["id"],
+        "spn": name,
+        "description": kv.get("desc", ""),
+        "url": kv.get("url"),
+    }
+    result = _post_json_with_confirm(sess, "content/partsup", payload)
+    # No location rewrite: SPN rows live under the MPN's sparts/ listing
+    # (plan §3.4a).
+    _finish(sess, "spn", name, result)
+
+
+def do_create(sess, kind, name, ctx, kv):
+    """The create hook (dispatched by cmd/create.py): supplier.py owns
+    the SPN kind."""
+    if kind.name == "spn":
+        return _create_spn(sess, kind, name, ctx, kv)
+    raise UsageError(
+        "cannot create a %s here" % kind.name,
+        "the parent folder decides the kind - see 'create --help' "
+        "for the derivation table",
+    )

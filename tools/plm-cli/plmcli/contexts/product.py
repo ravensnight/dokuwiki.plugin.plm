@@ -30,6 +30,7 @@ cross-context helpers come from `.shared`.
 from ..display import kv_table
 from ..location import ModelError, sanitize_segment
 from ..session import (
+    _post_json_with_confirm,
     _put_with_confirm,
     _refresh_resolved,
     _root_label,
@@ -42,12 +43,15 @@ from .shared import (
     _announce_move,
     _current_refs_object,
     _emit_listing,
+    _find_revision_ref,
+    _finish,
     _normalize,
     _rewrite_location,
     _seg,
     _seg_or_none,
     _single_value,
     _subcommand,
+    _target_segment,
 )
 
 # The valid subcommands per context (named in the usage errors).
@@ -360,3 +364,68 @@ def delete_info(sess, loc, tctx):
     if kind == "variant":
         return _delete_variant(sess, loc, tctx)
     raise UsageError("cannot delete a %s" % kind)
+
+
+# -- create (cmd/create.py) ---------------------------------------------------------
+
+
+def _create_product(sess, kind, name, ctx, kv):
+    payload = {"name": name, "description": kv.get("desc", "")}
+    result = _post_json_with_confirm(sess, "content/products", payload)
+    _finish(
+        sess,
+        "product",
+        name,
+        result,
+        rewrite_path="/products/%s" % _target_segment(name),
+    )
+
+
+def _create_variant(sess, kind, name, ctx, kv):
+    model = sess.model
+    product = ctx.get("product")
+    if product is None:
+        raise UsageError(
+            "'create variant' needs a product context",
+            "create inside a product (/products/<name>)",
+        )
+
+    # The root is a part REVISION id (server: Variant::createNew takes the
+    # revision); null (omitted) leaves the variant without a root.
+    root_id = None
+    if "root" in kv:
+        root = _find_revision_ref(model, kv["root"])  # NotFound -> exit 3
+        root_id = root["id"]
+
+    payload = {
+        "productId": product["id"],
+        "name": name,
+        "description": kv.get("desc", ""),
+        "revisionId": root_id,
+    }
+    result = _post_json_with_confirm(sess, "content/variants", payload)
+    _finish(
+        sess,
+        "variant",
+        "%s/%s" % (product.get("name"), name),
+        result,
+        rewrite_path="/products/%s/%s"
+        % (
+            sanitize_segment(str(product.get("name"))),
+            _target_segment(name),
+        ),
+    )
+
+
+def do_create(sess, kind, name, ctx, kv):
+    """The create hook (dispatched by cmd/create.py): product.py owns the
+    product and variant kinds."""
+    if kind.name == "product":
+        return _create_product(sess, kind, name, ctx, kv)
+    if kind.name == "variant":
+        return _create_variant(sess, kind, name, ctx, kv)
+    raise UsageError(
+        "cannot create a %s here" % kind.name,
+        "the parent folder decides the kind - see 'create --help' "
+        "for the derivation table",
+    )

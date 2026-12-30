@@ -36,6 +36,7 @@ from ..location import (
 )
 from ..model import match_name
 from ..session import (
+    _post_json_with_confirm,
     _put_with_confirm,
     _refresh_resolved,
     emit,
@@ -49,6 +50,8 @@ from .shared import (
     _announce_move,
     _current_refs_object,
     _emit_listing,
+    _find_company_type,
+    _finish,
     _md_rows,
     _normalize,
     _rewrite_location,
@@ -420,3 +423,73 @@ def delete_info(sess, loc, tctx):
     if kind_name is None:
         raise UsageError("cannot delete a %s" % loc.kind)
     return _delete_enum(sess, loc, tctx, kind_name)
+
+
+# -- create (cmd/create.py) ---------------------------------------------------------
+
+# The enum kinds share one builder: (content view, has composite flag).
+_ENUM_VIEWS = {
+    "category": ("content/categories", True),
+    "status": ("content/status", False),
+    "company-type": ("content/companytypes", False),
+    "doc-category": ("content/documentcategories", False),
+}
+
+
+def _flag01(value, key, kind):
+    """A 0/1 flag value (active=, composite=); anything else is exit 1.
+    (Moved from cmd/create.py with the create handlers.)"""
+    if value not in ("0", "1"):
+        raise UsageError(
+            "create %s %s= must be 0 or 1" % (kind, key),
+            "e.g. create %s %s=1" % (kind, key),
+        )
+    return int(value)
+
+
+def _create_enum(sess, kind, name, ctx, kv):
+    """The four master-data enums (category, status, company-type,
+    doc-category) share one builder. CLI default active=1 (user decision
+    2026-12-28: an enum created inactive would be immediately unusable);
+    the server defaults to inactive."""
+    view, has_composite = _ENUM_VIEWS[kind.name]
+    payload = {
+        "name": name,
+        "description": kv.get("desc", ""),
+        "active": _flag01(kv.get("active", "1"), "active", kind.name),
+        "sortorder": 0,
+    }
+    if has_composite:
+        payload["composite"] = _flag01(kv.get("composite", "0"), "composite", kind.name)
+    result = _post_json_with_confirm(sess, view, payload)
+    # No location rewrite: master-data enums live in flat listings
+    # (plan §3.4a).
+    _finish(sess, kind.name, name, result)
+
+
+def _create_company(sess, kind, name, ctx, kv):
+    model = sess.model
+    ctype = _find_company_type(model, kv["type"])  # NotFound -> exit 3
+    payload = {
+        "name": name,
+        "typeId": ctype["id"],
+        "description": kv.get("desc", ""),
+    }
+    result = _post_json_with_confirm(sess, "content/companies", payload)
+    # No location rewrite: companies live in the flat /masterdata/firms
+    # listing (plan §3.4a).
+    _finish(sess, "company", name, result)
+
+
+def do_create(sess, kind, name, ctx, kv):
+    """The create hook (dispatched by cmd/create.py): masterdata.py owns
+    the four enum kinds and the company kind."""
+    if kind.name == "company":
+        return _create_company(sess, kind, name, ctx, kv)
+    if kind.name in _ENUM_VIEWS:
+        return _create_enum(sess, kind, name, ctx, kv)
+    raise UsageError(
+        "cannot create a %s here" % kind.name,
+        "the parent folder decides the kind - see 'create --help' "
+        "for the derivation table",
+    )
