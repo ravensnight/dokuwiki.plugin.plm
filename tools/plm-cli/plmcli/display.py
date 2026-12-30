@@ -14,6 +14,7 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 BLUE = "\033[38;2;87;157;255m"      # #579DFF  paths, links, headers
 ORANGE = "\033[38;2;237;131;13m"    # #ED830D  accents, warnings, unknown
 GREEN = "\033[38;2;46;125;50m"      # conform
+GREEN_LIGHT = "\033[38;2;102;187;106m"  # #66BB6A  revisions (readable on dark terminals)
 RED = "\033[38;2;211;47;47m"        # non-conform
 GRAY = "\033[38;2;130;130;130m"     # muted, not applicable
 VIOLET = "\033[38;2;174;140;255m"   # #AE8CFF  part categories
@@ -52,7 +53,7 @@ NAMED_COLORS = {
 KIND_COLORS = {
     "category": (VIOLET, False),
     "part": (BLUE, False),
-    "revision": (ORANGE, False),
+    "revision": (GREEN_LIGHT, False),
     "product": (MAGENTA, False),
     "variant": (TEAL, False),
     "mpn": (YELLOW, False),

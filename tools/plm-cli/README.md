@@ -95,7 +95,7 @@ Default palette:
 |---|---|---|
 | `category` | part category | violet `#AE8CFF` |
 | `part` | part (IPN) | blue `#579DFF` |
-| `revision` | part revision | orange `#ED830D` |
+| `revision` | part revision | green `#66BB6A` |
 | `product` | product | magenta `#BA68C8` |
 | `variant` | product variant | teal `#26A69A` |
 | `mpn` | manufacturer part number | yellow `#FDD835` |
