@@ -26,7 +26,6 @@ EDITABLE_FIELDS = {
     "document": {"fileName", "categoryId"},
     "product": {"name", "description"},
     "variant": {"name", "description"},
-    "bom": {"quantity", "designators", "variantIDs"},
     "mpn": {"mpn", "description", "url", "manufacturerId", "manufacturerName"},
     "masterdata-entry": {
         "name",
@@ -38,3 +37,10 @@ EDITABLE_FIELDS = {
         "reachRequired",
     },
 }
+
+# The BOM EDGE attributes (plan 2026-12-30 §2.5/§4.3): they belong to a
+# parent->child link, not to a revision — editable only where the current
+# location resolves an edge context (`resolved["edge"]` set, i.e. a
+# `<parent>/assigned/<child>` or `<child>/used-in/<parent>` node). The
+# kind `bom` that carried them in EDITABLE_FIELDS is gone.
+EDGE_FIELDS = {"quantity", "designators", "variantIDs"}

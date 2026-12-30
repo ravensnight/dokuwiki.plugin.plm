@@ -175,24 +175,31 @@ class Shell:
             elif kind == "mpn":
                 tokens = ["sparts"]
             elif kind == "revision":
-                tokens = ["bom", "docs", "used-in"]
-            elif kind in ("bom", "rev-bom"):
-                if kind == "bom":
-                    parent_id = (
-                        resolved["bom_node"]["id"]
-                        if resolved["bom_node"] is not None
-                        else resolved["root_revision_id"]
-                    )
-                    variant_id = resolved["variant_id"]
-                else:
-                    parent_id = resolved["root_revision_id"]
-                    variant_id = None
+                # the unified sub-path vocabulary below a revision node
+                # (plan 2026-12-30 §2.1); edge nodes (<rev>/assigned/<seg>)
+                # are revisions again, so they offer the same entries
+                tokens = ["assigned", "used-in", "docs", "part"]
+            elif kind == "assigned":
+                # the BOM children of the folder's revision (the tree's
+                # variant filter passes through)
+                parent_id = resolved["revision"].get("id")
+                variant_id = resolved["variant_id"]
                 tokens = [
                     composite_segment(
                         str(c.get("part_ipn") or ""), str(c.get("revisionTag") or "")
                     )
                     for c in model.bom_children(parent_id, variant_id)
                     if c.get("part_ipn") and c.get("revisionTag")
+                ]
+            elif kind == "used-in":
+                # the parent revisions over the reverse link
+                rev_id = resolved["revision"].get("id")
+                tokens = [
+                    composite_segment(
+                        str(p.get("part_ipn") or ""), str(p.get("revisionTag") or "")
+                    )
+                    for p in model.used_in(rev_id)
+                    if p.get("part_ipn") and p.get("revisionTag")
                 ]
             elif kind == "bom-root":
                 tokens = [

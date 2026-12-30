@@ -16,20 +16,13 @@ from ..location import (
 def _go(sess, target):
     """Parse + validate the target path and move to it. A dead path is an
     error, not a new location; the back-stack entry is pushed only for a
-    successful move. A '<tag>/bom' hard link is normalized to the canonical
-    /bom/<seg> path before the move is made."""
+    successful move. (The old '<tag>/bom' hard link is gone — Location.parse
+    now raises the hard-cut ModelError pointing at '<rev>/assigned'.)"""
     try:
         loc = Location.parse(target)
     except ModelError as exc:
         raise UsageError(str(exc), "try 'list' to see where you can cd to")
     ctx = sess.model.resolve(loc)
-    if loc.kind == "rev-bom":
-        rev = ctx["revision"]
-        seg = composite_segment(
-            str(rev.get("part_ipn") or ""), str(rev.get("revisionTag") or "")
-        )
-        loc = Location.parse("/bom/" + seg)
-        ctx = sess.model.resolve(loc)
     sess.back_stack.append((sess.location, sess.resolved))
     sess.location = loc
     sess.resolved = ctx
@@ -38,8 +31,7 @@ def _go(sess, target):
 def _cd_bom(sess):
     """'cd bom' (from a variant): the variant's BOM tree, addressed at
     '/products/<name>/<variant>/<seg>' (no separate 'bom' segment under
-    products). From a revision the relative join already yields the '<tag>/bom'
-    hard link, which _go normalizes."""
+    products)."""
     ctx = sess.resolved
     model = sess.model
     root = model.revision_by_id(ctx["root_revision_id"])
@@ -58,15 +50,14 @@ def _cd_bom(sess):
 
 
 def _cd_part(sess):
-    """'cd part' (from a BOM node, standalone or in a product tree): the
-    parts-workspace path of the current node,
-    '/parts/<cat>/<ipn>/revs/<tag>' (numeric ID when the tag is
-    unaddressable)."""
+    """'cd part' (from a revision, in any tree): the parts-workspace path
+    of the current revision, '/parts/<cat>/<ipn>/revs/<tag>' (numeric ID
+    when the tag is unaddressable)."""
     ctx = sess.resolved
     model = sess.model
-    node = ctx["bom_node"] if ctx["bom_node"] is not None else ctx["bom_root_node"]
+    node = model.revision_context(ctx)
     if node is None:
-        raise UsageError("no BOM node at the current location")
+        raise UsageError("no revision at the current location")
     cat = model.category_by_id(node.get("part_categoryId"))
     cat_name = (cat or {}).get("name") or UNCAT
     try:
@@ -97,7 +88,7 @@ def cmd_cd(sess, args, flags):
     if target == "bom" and sess.location.kind == "variant":
         _cd_bom(sess)
         return
-    if target == "part" and sess.location.in_bom:
+    if target == "part" and sess.location.in_revision:
         _cd_part(sess)
         return
     if ".." in target.split("/"):

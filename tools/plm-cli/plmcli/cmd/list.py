@@ -132,10 +132,12 @@ def _list_recursive(sess):
 
 def _list_assignable(sess):
     pal, model, ctx = sess.pal, sess.model, sess.resolved
-    if not (sess.location.kind in ("revision", "rev-bom") or sess.location.in_bom):
+    if not sess.location.in_revision:
         raise UsageError(
-            "list assignable needs a revision or BOM-node context",
-            "cd into /parts/<category>/<ipn>/revs/<tag> or a BOM node first",
+            "list assignable needs a revision context",
+            "cd into a revision first (/parts/<cat>/<ipn>/revs/<tag>, "
+            "/bom/<seg>, a product tree root, <rev>/assigned or "
+            "<rev>/used-in)",
         )
     parent_id = model.current_revision_id(ctx)
     rows = model.assignable(parent_id)
@@ -190,11 +192,12 @@ def cmd_list(sess, args, flags):
         # the workspaces context owns these (contexts/workspaces.py list_content)
         contexts.for_kind(kind).list_content(sess, long)
         return
-    if kind in ("part", "revs", "mparts", "mpn"):
-        # the part context owns these (contexts/part.py list_content)
+    if kind in ("part", "rev-part", "revs", "mparts", "mpn"):
+        # the part context owns these (contexts/part.py list_content;
+        # rev-part is the <rev>/part hard link - the part object itself)
         contexts.for_kind(kind).list_content(sess, long)
         return
-    if kind in ("revision", "bom", "used-in"):
+    if kind in ("revision", "assigned", "used-in"):
         # the revision context owns these (contexts/revision.py list_content)
         contexts.for_kind(kind).list_content(sess, long)
         return
@@ -234,14 +237,16 @@ COMMANDS = [
             "column NAME is the cd-able target name, never the full path) "
             "plus the summary of the current object. Contexts: the "
             "workspaces at the root, categories/parts (mparts/, revs/)/"
-            "revisions in the parts tree (a revision shows its subfolders "
-            "bom/, docs/, used-in), MPN/SPN rows, the BOM children of a node (or the "
-            "discovery listing at /bom), products/variants (a variant lists "
+            "revisions in any tree (a revision shows its subfolders "
+            "assigned/, used-in/, docs/ and the part hard link; the "
+            "assigned/ folder lists its BOM children; /bom lists the "
+            "discovery entries), MPN/SPN rows, "
+            "products/variants (a variant lists "
             "exactly one entry: its root revision), master data, and "
             "documents. 'list **' lists everything below the location in one "
             "table with a level column (only /parts and a revision's docs/"
             "are supported); 'list assignable' shows the assignable revisions "
-            "of the current revision/BOM node (cycle guard: ancestors + self "
+            "of the current revision (cycle guard: ancestors + self "
             "excluded; already-assigned rows are marked with quantity, "
             "designators and the VARIANTS column (<product>/<variant> "
             "labels) - empty = all variants). Special case 'used-in': the "

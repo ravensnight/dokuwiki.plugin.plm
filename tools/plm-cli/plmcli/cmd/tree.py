@@ -1,4 +1,4 @@
-"""The 'tree' command: recursive BOM tree below the current node."""
+"""The 'tree' command: recursive BOM tree below the current revision."""
 
 from ..session import emit
 from .command import Command
@@ -9,19 +9,17 @@ from ..location import composite_segment
 
 def cmd_tree(sess, args, flags):
     loc, resolved = sess.location, sess.resolved
-    if loc.kind not in ("bom", "rev-bom"):
+    if loc.kind not in ("revision", "assigned", "used-in"):
         raise UsageError(
-            "tree needs a BOM context",
-            "cd into a BOM first (/bom/<seg>, a product tree, or <tag>/bom)",
+            "tree needs a revision context",
+            "cd into a revision first (/parts/<cat>/<ipn>/revs/<tag>, "
+            "/bom/<seg>, a product tree root, <rev>/assigned or "
+            "<rev>/used-in)",
         )
     pal, model = sess.pal, sess.model
     max_depth = int(flags.get("depth") or 3)
     variant_id = resolved["variant_id"]
-    root_id = (
-        resolved["bom_node"]["id"]
-        if resolved["bom_node"] is not None
-        else resolved["root_revision_id"]
-    )
+    root_id = resolved["revision"].get("id")
 
     lines = []
     counter = {"nodes": 0, "truncated": 0}
@@ -48,11 +46,7 @@ def cmd_tree(sess, args, flags):
                 extension = "    " if last else "│   "
                 walk(child.get("id"), prefix + extension, level + 1)
 
-    node = (
-        resolved["bom_node"]
-        if resolved["bom_node"] is not None
-        else resolved["bom_root_node"]
-    )
+    node = resolved["revision"]
     root_label = "BOM of '%s'" % composite_segment(
         str(node.get("part_ipn") or ""), str(node.get("revisionTag") or "")
     )
@@ -95,12 +89,14 @@ COMMANDS = [
         path_first=True,
         example="tree --depth 5",
         detail=(
-            "Walks the BOM below the current node, one level per indentation. "
-            "Needs a BOM context (/bom/<seg>, a product tree, or a revision's "
-            "bom/ folder - standalone BOMs are unfiltered). The footer shows "
-            "the server-side part count for variant BOMs."
+            "Walks the BOM below the current revision, one level per "
+            "indentation. Needs a revision context (a revision in any tree "
+            "— /parts/<cat>/<ipn>/revs/<tag>, /bom/<seg>, a product tree "
+            "root — or its assigned//used-in folder; /bom trees are "
+            "unfiltered, product trees carry the variant filter). The "
+            "footer shows the server-side part count for variant BOMs."
         ),
         flags=(("depth", True, "3"),),
-        context="bom",
+        context="revision",
     ),
 ]

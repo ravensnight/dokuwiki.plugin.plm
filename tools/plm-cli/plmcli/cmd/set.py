@@ -1,5 +1,5 @@
 """The 'set' command: change one attribute of the current object — part,
-revision, document, product, variant, BOM node, MPN row or master-data
+revision, document, product, variant, BOM edge, MPN row or master-data
 enum entry (round 3 write commands, plan 2026-12-26 §set; round 4
 Step 4, plan 2026-12-28 §6.2: master-data enums; plan A2
 2026-12-29 §commit-3: MPN rows).
@@ -7,14 +7,14 @@ Step 4, plan 2026-12-28 §6.2: master-data enums; plan A2
 The subcommands depend on the current object (sess.location.kind):
 
   part     /parts/<cat>/<ipn>              set desc <text> | ipn=<new> | category=<name|id>
-  revision /parts/<cat>/<ipn>/revs/<tag>   set rohs|reach status=<s> [comment=<c>] | tag=<t> | status=<name|id>
+  revision <rev>  (any tree)               set rohs|reach status=<s> [comment=<c>] | tag=<t> | status=<name|id>
+  edge     <parent>/assigned/<child>       set qty=<n> | designators=<D1,D2> | variants=<NAME,...>
+                                       (in addition to the revision fields:
+                                       the attributes of the unique BOM link
+                                       you stand on)
   document …/revs/<tag>/docs/<cat>/<doc>   set category=<name|id> | fileName=<name>
   product  /products/<name>                set desc <text> | name=<new>
   variant  /products/<prod>/<variant>      set desc <text> | name=<new>
-  bom      /bom/<root>/<child>[/...]       set qty=<n> | designators=<D1,D2> | variants=<NAME,...>
-                                      (the attributes of the BOM link to
-                                      the node you stand on; the parent is
-                                      the node above it in the path)
   mpn      /parts/<cat>/<ipn>/mparts/<mpn>  set desc <text> | url=<url> | mpn=<new> | company=<name|id>
                                       (the manufacturer part row itself;
                                       its supplier rows live below at /sparts)
@@ -57,8 +57,9 @@ def cmd_set(sess, args, flags):
     if kind in ("part", "mpn"):
         # the part context owns these (contexts/part.py do_set)
         contexts.for_kind(kind).do_set(sess, args, flags)
-    elif kind in ("revision", "bom", "rev-bom"):
-        # the revision context owns these (contexts/revision.py do_set)
+    elif kind in ("revision", "assigned", "used-in"):
+        # the revision context owns these (contexts/revision.py do_set;
+        # the folder kinds raise the "not settable" UsageError there)
         contexts.for_kind(kind).do_set(sess, args, flags)
     elif kind == "document":
         # the document context owns this (contexts/document.py do_set)
@@ -73,13 +74,15 @@ def cmd_set(sess, args, flags):
         raise UsageError(
             "'set' does not apply to %s locations" % kind,
             "cd into a part (/parts/<cat>/<ipn>), a revision "
-            "\u2026/revs/<tag>), a document (below a revision's docs/), a "
-            "product or variant (/products\u2026), a BOM node (/bom/<root>/"
-            "<child>), an MPN row (/parts/<cat>/<ipn>/mparts/<mpn>) or a "
-            "master-data entry (/masterdata/<sub>/<name>) first - "
+            "(\u2026/revs/<tag>, /bom/<seg> or a BOM edge "
+            "<parent>/assigned/<child>), a document (below a revision's "
+            "docs/), a product or variant (/products\u2026), an MPN row "
+            "(/parts/<cat>/<ipn>/mparts/<mpn>) or a master-data entry "
+            "(/masterdata/<sub>/<name>) first - "
             "part: desc/ipn/category \u00b7 "
-            "revision: rohs/reach/tag/status \u00b7 document: category/fileName \u00b7 "
-            "product/variant: desc/name \u00b7 bom: qty/designators/variants \u00b7 "
+            "revision: rohs/reach/tag/status \u00b7 edge: qty/designators/"
+            "variants \u00b7 document: category/fileName \u00b7 "
+            "product/variant: desc/name \u00b7 "
             "mpn: desc/url/mpn/company \u00b7 "
             "master-data entry: name/desc/active/sortorder (categories "
             "also composite/rohsRequired/reachRequired)",

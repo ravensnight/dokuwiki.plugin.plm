@@ -646,7 +646,10 @@ class Model:
     def _resolve_parts_tree(self, ctx, loc):
         """The /parts tree: category + part from the path, the MPN/SPN
         rows, and the revision of a `revs/<tag>` node (tag primary,
-        numeric ID fallback)."""
+        numeric ID fallback). The bare `parts` workspace has no category
+        in its path — nothing to resolve."""
+        if loc.kind == "parts":
+            return
         ctx["category"] = self.find_category(loc.category)
         if loc.kind == "category":
             return

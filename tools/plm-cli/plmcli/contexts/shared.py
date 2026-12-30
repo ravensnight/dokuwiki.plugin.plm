@@ -126,23 +126,28 @@ def _parts_prefix(ctx):
 
 def _bom_target_path(model, node):
     """The canonical cd-able target path of a BOM node (the used-in view):
-    '/bom/<seg>...' for standalone nodes, '/products/<name>/<variant>/<seg>...'
-    for variant-assigned nodes (all variants -> the first one)."""
+    '/bom/<seg>' always (every revision is addressable there, unfiltered),
+    and the '/products/<name>/<variant>/<seg>' tree path ONLY when the node
+    IS that variant's root revision — the product tree accepts exactly its
+    root segment directly below the variant (model._resolve_product_tree's
+    root-mismatch check), so any other product path would not resolve."""
     seg = _seg(node)
     variant_ids = node.get("variantIDs") or []
     if variant_ids:
         variant = model.variant_by_id(variant_ids[0])
-        product_name = None
         if variant is not None:
             product = model.product_by_id(variant.get("productId"))
-            if product is not None:
-                product_name = product.get("name")
-        if variant is not None and product_name:
-            return "/products/%s/%s/%s" % (
-                product_name,
-                variant.get("name"),
-                seg,
+            product_name = product.get("name") if product is not None else None
+            root = model.revision_by_id(variant.get("revisionId"))
+            root_seg = composite_segment(
+                str(root.get("part_ipn") or ""), str(root.get("revisionTag") or "")
             )
+            if product_name and root_seg.casefold() == seg.casefold():
+                return "/products/%s/%s/%s" % (
+                    product_name,
+                    variant.get("name"),
+                    seg,
+                )
     return "/bom/%s" % seg
 
 

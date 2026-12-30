@@ -9,7 +9,7 @@ from ..session import emit
 from .command import Command
 from .errors import UsageError
 from ..display import kv_table
-from ..fields import EDITABLE_FIELDS
+from ..fields import EDITABLE_FIELDS, EDGE_FIELDS
 
 
 def _current_json(sess):
@@ -20,15 +20,16 @@ def _current_json(sess):
     if kind in ("root", "parts", "category"):
         # the workspaces context owns these (contexts/workspaces.py current_json)
         return contexts.for_kind(kind).current_json(sess)
-    if kind in ("part", "mparts", "mpn"):
-        # the part context owns these (contexts/part.py current_json)
+    if kind in ("part", "rev-part", "mparts", "mpn"):
+        # the part context owns these (contexts/part.py current_json;
+        # rev-part is the <rev>/part hard link - the part object itself)
         return contexts.for_kind(kind).current_json(sess)
-    if kind in ("revision", "rev-bom"):
+    if kind in ("revision", "assigned"):
+        # the revision context owns these (contexts/revision.py
+        # current_json — the same unified revision object in every tree)
         return contexts.for_kind(kind).current_json(sess)
     if kind in ("products", "product", "variant"):
         # the product context owns these (contexts/product.py current_json)
-        return contexts.for_kind(kind).current_json(sess)
-    if kind == "bom":
         return contexts.for_kind(kind).current_json(sess)
     if kind in ("sparts", "spn"):
         # the supplier context owns these (contexts/supplier.py current_json)
@@ -89,8 +90,12 @@ def _human(sess, data):
         # fields `set` can change render normally; the rest (id, inherited
         # names like part_ipn, derived fields like mimeType/size) are
         # inherited/read-only and get italicized. Kinds outside the map
-        # (collections, master-data enums, …) render unchanged.
+        # (collections, master-data enums, …) render unchanged. On an edge
+        # node the edge fields (quantity/designators/variantIDs) join the
+        # editable set — they are settable there (plan 2026-12-30 §4.3).
         editable = EDITABLE_FIELDS.get(loc.kind)
+        if editable is not None and (sess.resolved or {}).get("edge") is not None:
+            editable = editable | EDGE_FIELDS
         if editable is None:
             return kv_table(pal, rows)
         return kv_table(
@@ -109,7 +114,7 @@ def cmd_get(sess, args, flags):
     if not isinstance(data, dict):
         raise UsageError(
             "field selection only works in single-object contexts "
-            "(part, revision, category, product, variant, BOM node, "
+            "(part, revision, category, product, variant, BOM edge, "
             "MPN/SPN row, document, master-data entry)"
         )
     missing = [key for key in args if key not in data]
@@ -140,7 +145,7 @@ COMMANDS = [
         detail=(
             "Without arguments: human-readable - a key-value table for "
             "single objects (part, revision, category, product, variant, "
-            "BOM node, MPN/SPN row, document, master-data entry) and a "
+            "BOM edge, MPN/SPN row, document, master-data entry) and a "
             "count line for "
             "collections (use 'list' for tables). With --json: the "
             "complete raw JSON object of the current location. With field "

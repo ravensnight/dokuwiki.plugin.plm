@@ -190,7 +190,8 @@ def list_content(sess, long):
     """The `list` hook: render the current part-context location
     (part / revs / mparts / mpn)."""
     kind = sess.location.kind
-    if kind == "part":
+    if kind in ("part", "rev-part"):
+        # rev-part is the <rev>/part hard link — the same part listing
         _list_part(sess, long)
     elif kind == "revs":
         _list_revs(sess, long)
@@ -210,7 +211,8 @@ def current_json(sess):
     location. cmd/get.py renders it (key-value table / count line)."""
     model, loc, resolved = sess.model, sess.location, sess.resolved
     kind = loc.kind
-    if kind == "part":
+    if kind in ("part", "rev-part"):
+        # rev-part is the <rev>/part hard link — the part object itself
         return resolved["part"]
     if kind == "mparts":
         return model.part_manufacturers(resolved["part"].get("id"))
@@ -373,7 +375,8 @@ def do_set(sess, args, flags):
     """The `set` hook: change one part-context attribute. The part takes
     desc/ipn/category; the MPN row takes desc/url/mpn/company."""
     kind = sess.location.kind
-    if kind == "part":
+    if kind in ("part", "rev-part"):
+        # rev-part is the <rev>/part hard link — set edits the part itself
         _set_part(sess, args)
     elif kind == "mpn":
         _set_mpn(sess, args)

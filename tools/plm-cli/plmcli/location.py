@@ -219,6 +219,9 @@ class Location:
     def _classify_parts(self, segs):
         """The /parts tree: category / part / mparts chain (unchanged) plus
         the revs/ revision node and its unified sub-path subtree."""
+        if len(segs) == 1:
+            self.kind = "parts"
+            return
         self.category = segs[1]
         if len(segs) == 2:
             self.kind = "category"

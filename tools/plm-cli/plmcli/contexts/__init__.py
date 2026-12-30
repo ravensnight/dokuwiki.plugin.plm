@@ -36,19 +36,22 @@ _KIND_MODULE = {
     "parts": "workspaces",
     "category": "workspaces",
     "bom-root": "workspaces",
-    # part.py — the part and its manufacturer side
+    # part.py — the part and its manufacturer side (rev-part is the
+    # <rev>/part hard link: the part object seen through a revision)
     "part": "part",
     "revs": "part",
     "mparts": "part",
     "mpn": "part",
+    "rev-part": "part",
     # supplier.py — the supplier rows below an MPN
     "sparts": "supplier",
     "spn": "supplier",
-    # revision.py — the revision object everywhere it appears
-    # (Phase B adds: assigned, used-in/<seg>, rev-part)
+    # revision.py — the revision object everywhere it appears. The kinds
+    # `bom`/`rev-bom` are gone (hard cut 2026-12-30): a BOM node is a
+    # `revision` (with `resolved["edge"]`), its children folder is
+    # `assigned`, the reverse-BOM folder is `used-in`.
     "revision": "revision",
-    "bom": "revision",
-    "rev-bom": "revision",
+    "assigned": "revision",
     "used-in": "revision",
     # product.py — products and variants
     "products": "product",
