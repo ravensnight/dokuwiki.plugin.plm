@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """plm_parts_import.py — canonical PLM BOM → PLM via REST API (skill: plm-parts-import).
 
-Step 2 of the two-step PLM PCB workflow (plan: .agents/plans/pcb-bom-import-skill-plan.md).
+Step 2 of the two-step PLM PCB workflow.
 Reads the canonical <stem>-export.json (full BOM rows with the per-row
 datasheet/image asset references embedded) produced by the plm-kicad-export skill,
 or a foreign BOM CSV with an explicit column mapping, and imports everything

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """plm_kicad_export.py — KiCad *.kicad_sch → PLM export (skill: plm-kicad-export).
 
-Step 1 of the two-step PLM PCB workflow (plan: .agents/plans/pcb-bom-import-skill-plan.md).
+Step 1 of the two-step PLM PCB workflow.
 Reads one or more KiCad schematic files, aggregates component instances into a
 single export file <plm-plugin>/build/plm-kicad-export/<stem>-export.json (flat, named
 after the source schematic file — multiple schematics never overwrite each other;
@@ -904,8 +904,7 @@ def classify_compliance(pdf_path):
 _INVISIBLE = re.compile(r"[\u200b\u200c\u200d\u200e\u200f\ufeff]")
 
 # Window spec extraction, calibrated 2026-12-16 line-exactly against the
-# seven EXAMPLE-PRODUCT datasheets (see the plan log in
-# ~/AI/plans/2026-12-16-plm-desc-ipn-enrichment.md):
+# seven EXAMPLE-PRODUCT datasheets:
 #   YAGEO resistor  Resistance Tolerance(67)→1%(69)  Power(75)→0.125 W(77)
 #                   Voltage DC(95)→150 V(97)
 #   MCC 1N4148W-TP  Voltage(53)→100V(57)  Power Dissipation(96)→400mW(100)

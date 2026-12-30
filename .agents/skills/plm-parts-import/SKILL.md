@@ -5,8 +5,7 @@ description: Step 2 of the PLM PCB workflow. Import a canonical PLM BOM (<stem>-
 
 # plm-parts-import — PLM BOM → PLM (REST API only)
 
-Step 2 of the two-step workflow (master plan:
-`.agents/plans/pcb-bom-import-skill-plan.md`). Step 1 is the `plm-kicad-export`
+Step 2 of the two-step workflow. Step 1 is the `plm-kicad-export`
 skill, which produces a single `<stem>-export.json` (full BOM rows with the
 per-row datasheet/image references) under the PLM plugin's
 `build/plm-kicad-export/` directory, named after the source schematic file. All
@@ -106,7 +105,7 @@ relative path strings (resolved against the artifact dir); `datasheet_url` /
    `<stem>` resolution as for `plan` (unique plan → default, several →
    required). Re-checks preconditions against the live PLM (IPN still free),
    then per
-   row: create part (auto-revision "… / Rev. A"), resolve/create the
+   row: create part (auto-revision "Rev. A" — tags are IPN-free, no `/`), resolve/create the
    manufacturer company (type from config, default `MAN`), link the MPN
    (globally unique in the PLM), upload the datasheet as a document into the
    (auto-created) "Datasheet" document category, upload the image as the

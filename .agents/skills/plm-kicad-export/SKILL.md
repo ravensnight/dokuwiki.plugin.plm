@@ -5,8 +5,7 @@ description: Step 1 of the PLM PCB workflow. Export a KiCad schematic (*.kicad_s
 
 # plm-kicad-export — KiCad → PLM BOM
 
-Step 1 of a two-step workflow (master plan:
-`.agents/plans/pcb-bom-import-skill-plan.md`):
+Step 1 of a two-step workflow:
 
 1. **`plm-kicad-export`** (this skill): `*.kicad_sch` → a single
    `<stem>-export.json` (full BOM rows + per-row datasheet/image references)
@@ -198,10 +197,13 @@ Sources, in precedence order (first hit per regulation wins, provider order
 from the config):
 
 1. **Provider structured fields** — Mouser: `ROHSStatus`
-   (`Compliant`/`Non-Compliant`/`NA`…), `REACH-SVHC` (empty or
-   `No SVHC (<date>)` = conform, non-empty SVHC list = mention), plus the
+   (`Compliant`/`Non-Compliant`/`NA`…), plus the
    free-text pool `ProductCompliance` + `RestrictionMessage` classified by
    keywords (fills only a regulation the structured fields left unresolved).
+   **Mouser provides no REACH data at all** — the `REACH-SVHC` key is absent
+   from its `search/partnumber` responses (live-verified; the reader stays
+   defensive), so REACH always falls through to Farnell or the document
+   parsing below.
    Farnell: `rohsStatusCode`, `rohsPhthalatesCompliant`, and an `SVHC`
    product attribute (best-effort, the attribute container shape is read
    defensively from dict or list forms).
