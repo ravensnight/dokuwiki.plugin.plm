@@ -37,13 +37,13 @@ together.
 | File | Responsibility |
 |---|---|
 | `plmcli/cli.py` | arg parsing, REPL bootstrap, single-shot dispatch, `path_first` path extraction |
-| `plmcli/shell.py` | interactive REPL: prompt, readline tab-completion (the revision sub-path vocabulary below a revision node mirrors `REV_SUBPATHS`; `assignable` is a leaf — no child tokens; a later word carrying a `/` is completed at EVERY depth via `_absolute_candidates`/`_relative_candidates` — the prefix's own location, relative anchored at the current one, so `ls revs/R<tab>` → `revs/Rev.-A`), command loop, confirm wiring |
+| `plmcli/shell.py` | interactive REPL: prompt (path rendered through `colorize_path`, abbreviated to the last 3 segments), readline tab-completion (the revision sub-path vocabulary below a revision node mirrors `REV_SUBPATHS`; `assignable` is a leaf — no child tokens; a later word carrying a `/` is completed at EVERY depth via `_absolute_candidates`/`_relative_candidates` — the prefix's own location, relative anchored at the current one, so `ls revs/R<tab>` → `revs/Rev.-A`), command loop, confirm wiring |
 | `plmcli/session.py` | `Session` dataclass, `parse_flags`, `emit`, shared render/confirm helpers, `COMPLIANCE_STATUSES`, REGISTRY assembly, `find_command`/`match_command`/`check_context`/`dispatch` |
 | `plmcli/api.py` | `PlmClient` (HTTP, `get`/`put_json`/`post_json`/`post_multipart`/`delete`/`fetch_file`, response cache + `clear_caches`) and `ApiError` |
-| `plmcli/config.py` | config resolution (flags > env `PLM_CLI_*` > config file), `Config`, `ConfigError` |
-| `plmcli/location.py` | `Location` (path → `kind` + segments + `root_seg`/`edge_steps`), `sanitize_segment`, `composite_segment`, `join_path`, `REV_SUBPATHS`, `ModelError`/`NotFound` — the path grammar of plan 2026-12-30 (§7) |
+| `plmcli/config.py` | config resolution (flags > env `PLM_CLI_*` > config file), `Config`, `ConfigError`; `Config.colors` carries the raw optional `colors` override block (a non-object block is a `ConfigError`, per-key merges happen in `display.build_palette`) |
+| `plmcli/location.py` | `Location` (path → `kind` + segments + `root_seg`/`edge_steps`), `Location.seg_kinds()` (the per-segment object-kind color key, derived from the parse grammar + `REV_SUBPATHS` — kept next to `_classify` so grammar and colors change together), `sanitize_segment`, `composite_segment`, `join_path`, `REV_SUBPATHS`, `ModelError`/`NotFound` — the path grammar of plan 2026-12-30 (§7) |
 | `plmcli/model.py` | `Model`: cached API access + all lookups (`find_*`, `resolve`, `_walk_edges`, `revision_context`, `part_by_id`, `find_used_in_parent`, …) |
-| `plmcli/display.py` | `Palette` (ANSI, incl. `italic`), `render_table`, `kv_table` (optional `italic_keys`), `render_tree`, `compliance_badge`, `qty_text`, … |
+| `plmcli/display.py` | `Palette` (ANSI, incl. `italic`; `for_kind(kind, text)`), the object-kind color system (plan 2026-12-30 object-colors): `KIND_COLORS` (the single source of truth — one color per object kind), `CHILD_COLOR_KEYS` (location kind → the entry kind below it), `build_kind_colors`/`build_palette` (config `colors` overrides merged over the defaults, invalid single specs warn instead of crashing), `colorize_path` (the prompt/pwd path renderer), plus `render_table`, `kv_table` (optional `italic_keys`), `render_tree`, `compliance_badge`, `qty_text`, … |
 | `plmcli/fields.py` | `EDITABLE_FIELDS` (Location-kind → the fields `set` can change); flat, no imports — `get` italicizes the keys outside it |
 | `plmcli/install.py` | install/uninstall of the tool shim (no API) |
 | `plmcli/cmd/` | one file per command: handler function(s) + a `COMMANDS` list (see §4) |
@@ -51,6 +51,33 @@ together.
 | `plmcli/cmd/errors.py` | the `CommandError` hierarchy + `raise_from_api` (self-contained, §3) |
 | `plmcli/contexts/` | one module per object type (root of the unification plan 2026-12-30): the per-kind logic (`list`/`get`/`set`/`create`/delete info, revision: upload/assign/remove/tree); `cmd/` keeps parsing + registry and dispatches via `contexts.for_kind(kind)` (see §3) |
 | `plmcli/contexts/shared.py` | helpers used by more than one context (listing emitter, segment builders, set parsing, location rewrite, resolvers, create finisher) plus the read-only listing-target helpers of plan `2026-12-30-plm-cli-ls-targets` (`_resolve_target`, `_entries`, `_list_star` — `ls <target>`/`get <target>`/`ls *`); the `_seg` collision is resolved (`_seg` = BOM-node builder, `_seg_or_none` = the old delete.py name builder) |
+
+### 2.1 The object-kind color system (plan 2026-12-30 object-colors)
+
+One color per object kind, the same everywhere — the REPL prompt path,
+`pwd` and every listing. Rules that must hold when touching display code:
+
+- `KIND_COLORS` in `display.py` is the **single source of truth** for the
+  defaults; every render site goes through `Palette.for_kind(kind, text)`
+  (or `colorize_path` for paths). All structure/virtual folders are the
+  `folder` group (dim gray) so the objects jump out.
+- **Plain listings** (`_emit_listing`) derive the entry kind from
+  `child_color_key(sess.location.kind, …)` — callers pass no color hint.
+  **`-l` tables** color the FIRST cell with the object's own kind.
+  Success/confirm messages keep the plain blue accent (deliberately out
+  of the kind system).
+- **Prompt/pwd** render through `colorize_path(pal, loc, last=…)`; the
+  per-segment kind comes from `Location.seg_kinds()`, which mirrors the
+  `_classify` grammar + `REV_SUBPATHS` vocabulary — when the path grammar
+  changes, `seg_kinds()` changes with it (they live side by side in
+  `location.py` for exactly that reason).
+- The config file's optional `colors` block (README "Colors") is a strict
+  override layer: missing block/file → silent defaults; a single invalid
+  spec → stderr warning + default kept; a non-object block → `ConfigError`.
+  `--no-color`, non-TTY stdout and `--json` stay color-free; completion
+  candidates are always plain.
+- `render_table` pads via `_visible_length` (strips ANSI), so pre-colored
+  cells never shift columns.
 
 ## 3. Import rules (circular import — read before touching imports)
 
