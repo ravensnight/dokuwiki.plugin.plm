@@ -83,6 +83,31 @@ becomes a thin dispatch stub: `contexts.for_kind(sess.location.kind)` →
 call the hook the context offers. The kind → module table and the lazy
 `for_kind` (importlib, runtime lookup) live in `contexts/__init__.py`.
 
+**Hooks (the implemented Phase A contract):** each context module offers
+the hooks its object type supports — `list_content(sess, long)` (`list`),
+`current_json(sess)` (the `get` data; the human-readable rendering stays
+in `cmd/get.py::_human`), `do_set(sess, args, flags)` (`set`) and
+`delete_info(sess, loc, tctx)` (cascade counts + REPL prompt + fallback
+path for `delete`). Not every module offers all four: `workspaces` is
+list+get only (pure collections/folders) and `supplier` has no `do_set`
+(supplier rows carry no editable fields — cf. `fields.py`). Which kinds a
+command accepts (the supported-kind set) is per-command gate logic and
+stays in the `cmd/` modules; an unsupported kind reaches the same
+`UsageError` text as before the refactor.
+
+**`create` stays in `cmd/create.py` (deliberate):** its per-kind logic is
+NOT moved in Phase A. `create` does not fit the
+`for_kind(sess.location.kind)` shape — it is not `path_first`, the kind is
+derived from the *parent* folder (`_derive_kind`, mkdir semantics) and the
+handlers POST payloads instead of rendering the current object; the plan's
+hook contract (plan §3.2) has no create hook. The per-kind handlers
+(`_create_*`) and their helpers (`_finish`, `_flag01`,
+`_find_company_type`, `_find_revision_ref`, `_ENUM_VIEWS`,
+`_target_segment`) stay in `cmd/create.py`. Moving it is a write path the
+golden-output diff cannot prove behavior-neutral, so (if ever wanted) it
+is a separate, explicitly verified follow-up — not part of the
+behavior-neutral Phase A.
+
 Import rules (they extend the rules above — the contexts layer obeys the
 same circular-import law as `cmd/`, plus one extra):
 
