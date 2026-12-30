@@ -49,6 +49,8 @@ together.
 | `plmcli/cmd/` | one file per command: handler function(s) + a `COMMANDS` list (see §4) |
 | `plmcli/cmd/command.py` | the `Command` dataclass (self-contained, §3) |
 | `plmcli/cmd/errors.py` | the `CommandError` hierarchy + `raise_from_api` (self-contained, §3) |
+| `plmcli/contexts/` | one module per object type (root of the unification plan 2026-12-30): the per-kind logic (`list`/`get`/`set`/delete info, revision: upload/assign/remove/tree); `cmd/` keeps parsing + registry and dispatches via `contexts.for_kind(kind)` (see §3) |
+| `plmcli/contexts/shared.py` | helpers used by more than one context (listing emitter, segment builders, set parsing, location rewrite, resolvers, create finisher); the `_seg` collision is resolved (`_seg` = BOM-node builder, `_seg_or_none` = the old delete.py name builder) |
 
 ## 3. Import rules (circular import — read before touching imports)
 
@@ -70,6 +72,41 @@ package while `session.py` is still initializing. Therefore:
 
 `session.py` itself never imports `cmd.command`: it uses command objects
 from the REGISTRY without naming the class.
+
+### 3.1 The `contexts/` package (plan 2026-12-30 `plm-cli-unified-revision-contexts` Phase A)
+
+One module per object type (`workspaces`, `part`, `supplier`, `revision`,
+`product`, `document`, `masterdata`); a folder lives in the module of the
+object it lists (`revs` → `part.py`, `assigned` → `revision.py`, …).
+`cmd/<name>.py` keeps argument parsing + the `COMMANDS` registry and
+becomes a thin dispatch stub: `contexts.for_kind(sess.location.kind)` →
+call the hook the context offers. The kind → module table and the lazy
+`for_kind` (importlib, runtime lookup) live in `contexts/__init__.py`.
+
+Import rules (they extend the rules above — the contexts layer obeys the
+same circular-import law as `cmd/`, plus one extra):
+
+1. `contexts/` modules import from `..session` **only** names defined
+   *above* the registry-assembly line in `session.py` (the same law as
+   `cmd/`).
+2. `contexts/` modules import `..model`, `..location`, `..display`,
+   `..fields` and `cmd.errors` (self-contained) — **never**
+   `cmd.command` or cmd handlers.
+3. The direction is strictly `cmd/` → `contexts/`: a context module never
+   imports a cmd module except the self-contained `cmd.errors`.
+4. `contexts/__init__.py` binds **no** `..session` name at import time
+   (the lazy `for_kind` lookup is the reason: context modules load at
+   runtime via importlib, long after `session.py` finished
+   initializing).
+5. `cli.py`, `shell.py`, `session.py`, `api.py`, `config.py`,
+   `install.py`, `display.py`, `location.py`, `model.py`, `fields.py`
+   stay independent of `contexts/` (Phase A moves nothing into them;
+   Phase B touches `location.py`/`model.py`/`fields.py` only).
+
+Cross-context helpers live in `contexts/shared.py` (the former private
+helpers of `cmd/list.py`, `cmd/set.py`, `cmd/assign.py`, `cmd/delete.py`
+and `cmd/create.py`); cmd modules and context modules both import them
+from there — never from each other.
 
 ## 4. Command conventions
 
