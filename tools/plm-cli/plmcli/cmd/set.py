@@ -52,25 +52,28 @@ from .errors import UsageError
 # -- dispatch -------------------------------------------------------------------
 
 
+# The location kinds `set` applies to (the per-kind handlers live in the
+# context modules; this set is the command's gate).
+_SET_KINDS = frozenset(
+    {
+        "part",
+        "mpn",  # part
+        "revision",
+        "assigned",
+        "candidates",
+        "used-in",  # revision (the folder kinds raise the "not settable"
+        # UsageError in contexts/revision.py do_set)
+        "document",  # document
+        "product",
+        "variant",  # product
+        "masterdata-entry",  # masterdata
+    }
+)
+
+
 def cmd_set(sess, args, flags):
     kind = sess.location.kind
-    if kind in ("part", "mpn"):
-        # the part context owns these (contexts/part.py do_set)
-        contexts.for_kind(kind).do_set(sess, args, flags)
-    elif kind in ("revision", "assigned", "candidates", "used-in"):
-        # the revision context owns these (contexts/revision.py do_set;
-        # the folder kinds raise the "not settable" UsageError there)
-        contexts.for_kind(kind).do_set(sess, args, flags)
-    elif kind == "document":
-        # the document context owns this (contexts/document.py do_set)
-        contexts.for_kind(kind).do_set(sess, args, flags)
-    elif kind in ("product", "variant"):
-        # the product context owns these (contexts/product.py do_set)
-        contexts.for_kind(kind).do_set(sess, args, flags)
-    elif kind == "masterdata-entry":
-        # the masterdata context owns this (contexts/masterdata.py do_set)
-        contexts.for_kind(kind).do_set(sess, args, flags)
-    else:
+    if kind not in _SET_KINDS:
         raise UsageError(
             "'set' does not apply to %s locations" % kind,
             "cd into a part (/parts/<cat>/<ipn>), a revision "
@@ -87,6 +90,7 @@ def cmd_set(sess, args, flags):
             "master-data entry: name/desc/active/sortorder (categories "
             "also composite/rohsRequired/reachRequired)",
         )
+    contexts.for_kind(kind).do_set(sess, args, flags)
 
 
 COMMANDS = [

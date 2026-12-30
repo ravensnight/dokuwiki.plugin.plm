@@ -13,37 +13,45 @@ from ..display import kv_table
 from ..fields import EDITABLE_FIELDS, EDGE_FIELDS
 
 
+# The location kinds `get` supports (the per-kind data lives in the
+# context modules; this set is the command's gate — note it deliberately
+# differs from _LIST_KINDS in cmd/list.py: no bom-root/revs folder, but
+# masterdata-entry).
+_GET_KINDS = frozenset(
+    {
+        "root",
+        "parts",
+        "category",  # workspaces
+        "part",
+        "rev-part",
+        "mparts",
+        "mpn",  # part
+        "revision",
+        "assigned",
+        "candidates",
+        "used-in",  # revision
+        "products",
+        "product",
+        "variant",  # product
+        "sparts",
+        "spn",  # supplier
+        "docs",
+        "docs-cat",
+        "document",  # document
+        "masterdata-entry",
+        "masterdata-sub",  # masterdata
+    }
+)
+
+
 def _current_json(sess):
     """The full JSON object for the current location (the context modules
     own the per-kind data — plan 2026-12-30 Phase A; this function keeps
     the supported-kind set and the rendering in cmd_get/_human)."""
     kind = sess.location.kind
-    if kind in ("root", "parts", "category"):
-        # the workspaces context owns these (contexts/workspaces.py current_json)
-        return contexts.for_kind(kind).current_json(sess)
-    if kind in ("part", "rev-part", "mparts", "mpn"):
-        # the part context owns these (contexts/part.py current_json;
-        # rev-part is the <rev>/part hard link - the part object itself)
-        return contexts.for_kind(kind).current_json(sess)
-    if kind in ("revision", "assigned", "candidates"):
-        # the revision context owns these (contexts/revision.py
-        # current_json — the same unified revision object in every tree)
-        return contexts.for_kind(kind).current_json(sess)
-    if kind in ("products", "product", "variant"):
-        # the product context owns these (contexts/product.py current_json)
-        return contexts.for_kind(kind).current_json(sess)
-    if kind in ("sparts", "spn"):
-        # the supplier context owns these (contexts/supplier.py current_json)
-        return contexts.for_kind(kind).current_json(sess)
-    if kind in ("docs", "docs-cat", "document"):
-        # the document context owns these (contexts/document.py current_json)
-        return contexts.for_kind(kind).current_json(sess)
-    if kind == "used-in":
-        return contexts.for_kind(kind).current_json(sess)
-    if kind in ("masterdata-entry", "masterdata-sub"):
-        # the masterdata context owns these (contexts/masterdata.py current_json)
-        return contexts.for_kind(kind).current_json(sess)
-    raise UsageError("get is not supported here")
+    if kind not in _GET_KINDS:
+        raise UsageError("get is not supported here")
+    return contexts.for_kind(kind).current_json(sess)
 
 
 def _human(sess, data):

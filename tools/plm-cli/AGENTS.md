@@ -50,7 +50,7 @@ together.
 | `plmcli/cmd/command.py` | the `Command` dataclass (self-contained, §3) |
 | `plmcli/cmd/errors.py` | the `CommandError` hierarchy + `raise_from_api` (self-contained, §3) |
 | `plmcli/contexts/` | one module per object type (root of the unification plan 2026-12-30): the per-kind logic (`list`/`get`/`set`/`create`/delete info, revision: upload/assign/remove/tree); `cmd/` keeps parsing + registry and dispatches via `contexts.for_kind(kind)` (see §3) |
-| `plmcli/contexts/shared.py` | helpers used by more than one context (listing emitter, segment builders, set parsing, location rewrite, resolvers, create finisher) plus the read-only listing-target helpers of plan `2026-12-30-plm-cli-ls-targets` (`_resolve_target`, `_entries`, `_list_star` — `ls <target>`/`get <target>`/`ls *`); the `_seg` collision is resolved (`_seg` = BOM-node builder, `_seg_or_none` = the old delete.py name builder) |
+| `plmcli/contexts/shared.py` | helpers used by more than one context (listing emitter, segment builders incl. `_node_label`, set parsing, location rewrite, resolvers incl. `_resolve_variant` — both also consumed by `cmd/assign.py`, BOM-node builder, create finisher) plus the read-only listing-target helpers of plan `2026-12-30-plm-cli-ls-targets` (`_resolve_target`, `_entries`, `_list_star` — `ls <target>`/`get <target>`/`ls *`); the `_seg` collision is resolved (`_seg` = BOM-node builder, `_seg_or_none` = the old delete.py name builder) |
 
 ### 2.1 The object-kind color system (plan 2026-12-30 object-colors)
 
@@ -120,8 +120,13 @@ prompt + fallback path for `delete`). Not every module offers all of
 them: `workspaces` is list+get only (pure collections/folders) and
 `supplier` has no `do_set` (supplier rows carry no editable fields — cf.
 `fields.py`). Which kinds a command accepts (the supported-kind set) is
-per-command gate logic and stays in the `cmd/` modules; an unsupported
-kind reaches the same `UsageError` text as before the refactor.
+per-command gate logic and stays in the `cmd/` modules — each command
+declares it as one `_SUPPORTED_KINDS`-style `frozenset` (`_LIST_KINDS`
+in `cmd/list.py`, `_GET_KINDS` in `cmd/get.py`, `_SET_KINDS` in
+`cmd/set.py`; the sets deliberately differ per command) and dispatches
+with a single `contexts.for_kind(kind).<hook>(…)` call — no per-kind
+if-chains; an unsupported kind reaches the same `UsageError` text as
+before the refactor.
 
 **`create` moved into the contexts (2026-12-30, user decision after
 Phase A):** the per-kind POST handlers live in the context modules as a
@@ -281,7 +286,8 @@ Verified 2026-12-26/27 against `PlmMgrParts::update`,
   do_set` dispatches on the field, not the location). `set qty=0` is
   rejected client-side (that is `remove`), `set designators=` with an
   empty value clears the column (the key is always sent), `set
-  variants=` needs >= 1 name and reuses `assign._resolve_variant`. The
+  variants=` needs >= 1 name and reuses `shared._resolve_variant` (the
+  same helper `assign` uses). The
   `variantIDs` key is always present (`null` = keep) so a
   qty/designators PUT cannot touch the assignments. The old flat
   `/bom/<root>/<child>` form and the "node with several parents → path
