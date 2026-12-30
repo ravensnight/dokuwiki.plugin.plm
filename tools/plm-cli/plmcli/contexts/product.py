@@ -1,0 +1,362 @@
+"""The product context (plan 2026-12-30 `plm-cli-unified-revision-contexts`
+Phase A, commit 4).
+
+One module per object type; this one owns the **product tree**: the
+products workspace (`/products`, kind `products`), a single product
+(`/products/<name>`, kind `product`) and a product variant
+(`/products/<prod>/<variant>`, kind `variant`). A variant's tree below its
+root revision is the variant-filtered BOM (Phase B: the variant filter
+becomes a property of the tree root and passes through every `assigned`
+step — plan §4).
+
+Phase A is a behaviour-neutral move: the per-kind logic that used to live
+in `cmd/list.py`, `cmd/get.py`, `cmd/set.py` and `cmd/delete.py` is copied
+here verbatim and the `cmd/` modules dispatch to these hooks. The hooks
+map to the plan §3.2 contract (the `children`/`render_get` names arrive
+in Phase B, when the handlers start returning structured data instead of
+rendering directly):
+
+    list_content(sess, long)   # the `list` renderer for this context's kinds
+    current_json(sess)         # the `get` data object (cmd/get.py renders it)
+    do_set(sess, args, flags)  # the `set` handler
+    delete_info(sess, loc, tctx)  # the `delete` Target (contract: delete_info)
+
+Import rules (AGENTS.md §3.1): `..session` names only from above the
+registry-assembly line; `..model`/`..location`/`..display`/`cmd.errors`
+are fine; never a `cmd/` module except the self-contained `cmd.errors`;
+cross-context helpers come from `.shared`.
+"""
+
+from ..display import kv_table
+from ..location import ModelError, sanitize_segment
+from ..session import (
+    _put_with_confirm,
+    _refresh_resolved,
+    _root_label,
+    emit,
+)
+from ..cmd.errors import UsageError
+from .shared import (
+    Target,
+    _DELETE_ROUTE,
+    _announce_move,
+    _current_refs_object,
+    _emit_listing,
+    _normalize,
+    _rewrite_location,
+    _seg,
+    _seg_or_none,
+    _single_value,
+    _subcommand,
+)
+
+# The valid subcommands per context (named in the usage errors).
+_PROD_SUBS = ("desc", "name")
+_VAR_SUBS = ("desc", "name")
+
+
+# -- list (cmd/list.py) ----------------------------------------------------------
+
+
+def _list_products(sess, long):
+    pal, model = sess.pal, sess.model
+    prods = sorted(model.products(), key=lambda p: str(p.get("name") or "").casefold())
+    names = [sanitize_segment(str(p.get("name") or "")) for p in prods]
+    rows = [
+        [
+            pal.blue(sanitize_segment(str(p.get("name") or ""))),
+            p.get("description") or "",
+            str(len(model.variants_for_product(p.get("id")))),
+        ]
+        for p in prods
+    ]
+    _emit_listing(
+        sess,
+        long,
+        names,
+        ["NAME", "DESCRIPTION", "VARIANTS"],
+        rows,
+        [
+            {"name": p.get("name"), "description": p.get("description"), "variantCount": len(model.variants_for_product(p.get("id")))}
+            for p in prods
+        ],
+        empty="no products",
+    )
+
+
+def _list_product(sess, long):
+    pal, model, ctx = sess.pal, sess.model, sess.resolved
+    product = ctx["product"]
+    variants = model.variants_for_product(product.get("id"))
+    kv = [
+        ("name", product.get("name") or ""),
+        ("description", product.get("description") or ""),
+        ("variants", "%d variant(s)" % len(variants)),
+    ]
+    names = [str(v.get("name") or "") for v in variants]
+    rows = [
+        [
+            pal.blue(str(v.get("name") or "")),
+            _root_label(model, v),
+            str((model.bom_count(v.get("id")) or {}).get("count")),
+        ]
+        for v in variants
+    ]
+    _emit_listing(
+        sess,
+        long,
+        names,
+        ["NAME", "ROOT", "BOM COUNT"],
+        rows,
+        dict(product, variants=variants),
+        empty="no variants",
+        prefix=kv_table(pal, kv),
+    )
+
+
+def _list_variant(sess, long):
+    pal, model, ctx = sess.pal, sess.model, sess.resolved
+    variant = ctx["variant"]
+    root = model.revision_by_id(variant.get("revisionId"))
+    count = (model.bom_count(variant.get("id")) or {}).get("count")
+    kv = [
+        ("name", variant.get("name") or ""),
+        ("root", _root_label(model, variant)),
+        ("bom count", str(count)),
+    ]
+    seg = _seg(root)
+    rows = [
+        [
+            pal.blue(seg),
+            root.get("revisionTag") or "",
+        ]
+    ]
+    _emit_listing(
+        sess,
+        long,
+        [seg],
+        ["NAME", "TAG"],
+        rows,
+        dict(variant, root=root, count=count),
+        empty="no root revision",
+        prefix=kv_table(pal, kv)
+        + "\n\n"
+        + pal.dim("entries: the variant's root revision - the tree below it is the filtered BOM"),
+    )
+
+
+def list_content(sess, long):
+    """The `list` hook: render the current product-context location
+    (products / product / variant)."""
+    kind = sess.location.kind
+    if kind == "products":
+        _list_products(sess, long)
+    elif kind == "product":
+        _list_product(sess, long)
+    elif kind == "variant":
+        _list_variant(sess, long)
+    else:
+        raise UsageError("list is not supported here")
+
+
+# -- get (cmd/get.py) -------------------------------------------------------------
+
+
+def current_json(sess):
+    """The `get` hook: the full JSON object of the current product-context
+    location. cmd/get.py renders it (key-value table / count line)."""
+    model, loc, resolved = sess.model, sess.location, sess.resolved
+    kind = loc.kind
+    if kind == "products":
+        return model.products()
+    if kind == "product":
+        return dict(
+            resolved["product"],
+            variants=model.variants_for_product(resolved["product"].get("id")),
+        )
+    if kind == "variant":
+        variant = resolved["variant"]
+        count = model.bom_count(variant.get("id")) or {}
+        return dict(
+            variant,
+            root=model.revision_by_id(variant.get("revisionId")),
+            count=count,
+        )
+    raise UsageError("get is not supported here")
+
+
+# -- set (cmd/set.py) -------------------------------------------------------------
+
+
+def _set_product(sess, args):
+    model, pal = sess.model, sess.pal
+    sub, rest = _subcommand(_normalize(args, _PROD_SUBS), _PROD_SUBS, "a product")
+    product = sess.resolved["product"]
+    product_id = product.get("id")
+
+    if sub == "desc":
+        text = " ".join(rest).strip()
+        if not text:
+            raise UsageError(
+                "set desc needs text",
+                "e.g. set desc a bench power supply",
+            )
+        changes = {"description": text}
+    else:  # name
+        value = _single_value(sub, rest)
+        if not value.strip():
+            raise UsageError("set name needs a value")
+        changes = {"name": value}
+
+    # The product PUT is NOT partial (PlmMgrProducts::update always writes
+    # name + description): GET the live product and send the full payload
+    # with the changed field (same pattern as the part PUT).
+    live = model.client.get("content/products/%s" % product_id)
+    payload = {
+        "id": product_id,
+        "name": live.get("name"),
+        "description": live.get("description") or "",
+    }
+    payload.update(changes)
+    result = _put_with_confirm(
+        sess, "content/products/%s" % product_id, payload
+    )
+    model.client.clear_caches()
+    _refresh_resolved(sess)
+
+    text = (
+        pal.green("updated ")
+        + pal.blue(str(payload["name"]))
+        + ": "
+        + ", ".join("%s=%s" % (k, v) for k, v in changes.items())
+    )
+    if "name" in changes:
+        try:
+            new = _rewrite_location(
+                sess, "/products/%s" % sanitize_segment(str(payload["name"]))
+            )
+        except ModelError:
+            new = None
+        text = _announce_move(text, pal, new)
+    emit(sess, text, json_data=result)
+
+
+def _set_variant(sess, args):
+    model, pal = sess.model, sess.pal
+    sub, rest = _subcommand(_normalize(args, _VAR_SUBS), _VAR_SUBS, "a variant")
+    variant = sess.resolved["variant"]
+    variant_id = variant.get("id")
+
+    if sub == "desc":
+        text = " ".join(rest).strip()
+        if not text:
+            raise UsageError(
+                "set desc needs text",
+                "e.g. set desc the Euro mains variant",
+            )
+        payload = {"description": text}
+    else:  # name
+        value = _single_value(sub, rest)
+        if not value.strip():
+            raise UsageError("set name needs a value")
+        payload = {"name": value}
+
+    # The variant PUT is partial (PlmMgrVariants::update guards every key
+    # with isset()): only the changed keys are sent.
+    result = _put_with_confirm(
+        sess, "content/variants/%s" % variant_id, payload
+    )
+    model.client.clear_caches()
+    _refresh_resolved(sess)
+
+    text = (
+        pal.green("updated ")
+        + pal.blue(str(payload.get("name") or variant.get("name")))
+        + ": "
+        + ", ".join("%s=%s" % (k, v) for k, v in payload.items())
+    )
+    if "name" in payload:
+        try:
+            new = _rewrite_location(
+                sess,
+                "/products/%s/%s"
+                % (
+                    sess.location.product_name,
+                    sanitize_segment(str(payload["name"])),
+                ),
+            )
+        except ModelError:
+            new = None
+        text = _announce_move(text, pal, new)
+    emit(sess, text, json_data=result)
+
+
+def do_set(sess, args, flags):
+    """The `set` hook: change one product-context attribute. Product and
+    variant take desc/name (a rename rewrites the location)."""
+    kind = sess.location.kind
+    if kind == "product":
+        _set_product(sess, args)
+    elif kind == "variant":
+        _set_variant(sess, args)
+    else:
+        raise UsageError("'set' does not apply to %s locations" % kind)
+
+
+# -- delete (cmd/delete.py) -------------------------------------------------------
+
+
+def _delete_product(sess, loc, tctx):
+    model = sess.model
+    product = tctx["product"]
+    vcount = len(model.variants_for_product(product["id"]))
+    suffix = ""
+    note = None
+    if vcount:
+        suffix = " — this does NOT delete its %d variant row(s) " \
+                 "(server behaviour)" % vcount
+        note = "%d variant row(s) were left behind (server behaviour)" % vcount
+
+    fallback = None
+    if _current_refs_object(sess, product, "product"):
+        fallback = "/products"
+    return Target(
+        "product",
+        "%s/%s" % (_DELETE_ROUTE["product"], product["id"]),
+        product["id"],
+        str(product.get("name") or ""),
+        suffix,
+        note,
+        fallback,
+    )
+
+
+def _delete_variant(sess, loc, tctx):
+    variant = tctx["variant"]
+    product = tctx["product"]
+    fallback = None
+    if _current_refs_object(sess, variant, "variant"):
+        p = _seg_or_none(product.get("name"))
+        fallback = "/products/%s" % p if p else None
+    return Target(
+        "variant",
+        "%s/%s" % (_DELETE_ROUTE["variant"], variant["id"]),
+        variant["id"],
+        "%s/%s" % (product.get("name"), variant.get("name")),
+        "",
+        None,
+        fallback,
+    )
+
+
+def delete_info(sess, loc, tctx):
+    """The `delete` hook (contract §3.2): build the Target for a product or
+    a variant. The server does NOT cascade (variant rows of a deleted
+    product become orphans — server behaviour, the count rides in the
+    prompt suffix/note)."""
+    kind = loc.kind
+    if kind == "product":
+        return _delete_product(sess, loc, tctx)
+    if kind == "variant":
+        return _delete_variant(sess, loc, tctx)
+    raise UsageError("cannot delete a %s" % kind)

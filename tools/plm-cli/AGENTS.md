@@ -209,8 +209,9 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   The PUT always carries the (possibly unchanged) `mpn` number (server
   requires it); `set url=` (empty) clears the URL, a non-blank URL must
   use http(s) (client-side prefix check, exit 1; full validation server-
-  side, exit 4). `company=` resolves via a local `_find_company` copy
-  (set.py must not import create.py — create.py imports set.py). The
+  side, exit 4). `company=` resolves via `_find_company` from
+  `contexts/shared.py` (the MPN set handler lives in `contexts/part.py`).
+  The
   current object of the `mpn` kind is the row itself (`get` returns
   `resolved["mpn"]`, not the supplier list).
 - **Location rewrite:** `set tag=` / `set ipn=` / `set category=` (part) /
@@ -287,11 +288,17 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   (`_delete_*`) receive `(sess, loc, tctx)` and compute the cascade counts,
   the REPL prompt suffix and the fallback path from the TARGET context
   (`_current_refs_object` decides when the current location must be
-  rewritten — kind-aware id comparison). `delete.py` imports
-  `_announce_move`/`_rewrite_location` from `set.py`; it no longer imports
-  from `create.py` (the `_find_company`/`_find_company_type` copies live
-  in `create.py`; `set.py` keeps its own `_find_company` for the MPN
-  `company=` resolver).
+  rewritten — kind-aware id comparison). The per-kind delete-info
+  builders live in the context modules: product/variant via
+  `contexts.for_kind`, the five master-data enum kinds via
+  `contexts.module('masterdata').delete_info` (the enum kind follows
+  from the TARGET location — a category object is deletable through
+  `/parts/<cat>`, where that location kind lives in the workspaces
+  context). `delete.py` imports `_announce_move`/`_rewrite_location`/
+  `_MD_SUB_KIND` from `contexts/shared.py`; `create.py` imports
+  `_announce_move`/`_find_status`/`_rewrite_location` from the same
+  module (its `_find_company`/`_find_company_type` copies stay in
+  `create.py`).
 - **Delete semantics (verified 2026-12-29):** server-side cascades exist
   only for part→revisions, mpn→spn rows and document→stored file (SQLite
   FK enforcement is OFF — `PRAGMA foreign_keys=0` — so orphan rows, e.g.
@@ -363,8 +370,8 @@ source of truth for context checks): `root`, `parts`, `category`, `part`,
   `Model.find_*` name resolver (category, part, revision, product,
   variant, doc category, document, MPN, md entry) and in the local
   `_find_company`/`_find_company_type` copies (create.py) and
-  `_find_company`/`_find_status` (set.py; the `set name=` collision
-  check on master-data entries uses it too). Composite BOM-node segments
+  `_find_company`/`_find_status` in `contexts/shared.py` (the `set name=`
+  collision check on master-data entries uses it too). Composite BOM-node segments
   stay sanitized-only (`find_bom_node`/`find_bom_root_node` untouched).
   Tab-completion still offers sanitized segments only (known limitation,
   no fix in R3).

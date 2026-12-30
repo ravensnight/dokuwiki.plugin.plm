@@ -47,8 +47,8 @@ frozen §6 AGENTS.md), otherwise the context is refreshed in place.
 from dataclasses import dataclass
 
 from .. import contexts
-from ..contexts.shared import Target, _DELETE_ROUTE
-from ..location import Location, ModelError, join_path, sanitize_segment
+from ..contexts.shared import _MD_SUB_KIND, _announce_move, _rewrite_location
+from ..location import Location, ModelError, join_path
 from ..session import (
     _delete_with_confirm,
     _refresh_resolved,
@@ -56,7 +56,6 @@ from ..session import (
 )
 from .command import Command
 from .errors import UsageError
-from .set import _announce_move, _rewrite_location
 
 
 # -- the kind table (single source of truth: handlers + help) ------------------
@@ -137,16 +136,9 @@ KINDS = (
 
 _KIND_BY_NAME = {k.name: k for k in KINDS}
 
-# (_DELETE_ROUTE lives in contexts/shared.py — imported above.)
-
-# masterdata-entry subfolder -> the object kind it addresses.
-_MD_SUB_KIND = {
-    "pcats": "category",
-    "firms": "company",
-    "ctypes": "company-type",
-    "dcats": "doc-category",
-    "stats": "status",
-}
+# (_DELETE_ROUTE, _MD_SUB_KIND and the move helpers live in
+# contexts/shared.py — imported above; the per-kind delete-info builders
+# live in the context modules — see the dispatch section below.)
 
 # Location kinds whose resolved object is a single deletable object.
 _OBJECT_LOCATION_KINDS = frozenset(
@@ -168,187 +160,55 @@ _OBJECT_LOCATION_KINDS = frozenset(
 # resolved to an object kind).
 
 
-# -- small helpers -------------------------------------------------------------
-
-
-def _seg(name):
-    """Sanitized path segment for a display name (None when not derivable —
-    e.g. a name of only whitespace or '/')."""
-    try:
-        return sanitize_segment(str(name))
-    except ModelError:
-        return None
-
-
-def _refs(obj, target):
-    """True when two resolved payloads are the same object (by id)."""
-    return (
-        obj is not None
-        and target is not None
-        and obj.get("id") is not None
-        and obj.get("id") == target.get("id")
-    )
-
-
-def _current_refs_object(sess, obj, kind_name):
-    """True when the CURRENT location references the object being deleted —
-    it IS the object or hangs below it (so its location must be rewritten
-    after the delete). Kind-aware to avoid cross-kind id collisions."""
-    cur = sess.resolved or {}
-    loc = sess.location
-    direct = {
-        "part": "part",
-        "revision": "revision",
-        "mpn": "mpn",
-        "spn": "spn",
-        "product": "product",
-        "variant": "variant",
-        "document": "document",
-    }
-    if kind_name in direct:
-        return _refs(cur.get(direct[kind_name]), obj)
-    if kind_name == "category":
-        if _refs(cur.get("category"), obj):
-            return True
-        return (
-            loc.kind == "masterdata-entry"
-            and loc.masterdata_sub == "pcats"
-            and _refs(cur.get("md_entry"), obj)
-        )
-    if kind_name == "doc-category":
-        if _refs(cur.get("doc_category"), obj):
-            return True
-        return (
-            loc.kind == "masterdata-entry"
-            and loc.masterdata_sub == "dcats"
-            and _refs(cur.get("md_entry"), obj)
-        )
-    # company / company-type / status: an md-entry of the matching subfolder
-    sub_for = {"company": "firms", "company-type": "ctypes", "status": "stats"}
-    return (
-        loc.kind == "masterdata-entry"
-        and loc.masterdata_sub == sub_for[kind_name]
-        and _refs(cur.get("md_entry"), obj)
-    )
-
-
-# -- the kind handlers ----------------------------------------------------------
-# Each handler receives the resolved target location + context and builds the
-# Target. The object comes from the target context (model.resolve already
-# resolved it, NotFound -> exit 3); the cascade counts and the fallback
-# rewrite are computed here. The part / MPN / SPN / document / revision
-# handlers live in their context modules (contexts/part.py,
-# contexts/supplier.py, contexts/document.py, contexts/revision.py — Phase
-# A of plan 2026-12-30); product/variant stay here until the product
-# context module lands (Phase A, commit 4).
-
-
-def _delete_product(sess, loc, tctx):
-    model = sess.model
-    product = tctx["product"]
-    vcount = len(model.variants_for_product(product["id"]))
-    suffix = ""
-    note = None
-    if vcount:
-        suffix = " — this does NOT delete its %d variant row(s) " \
-                 "(server behaviour)" % vcount
-        note = "%d variant row(s) were left behind (server behaviour)" % vcount
-
-    fallback = None
-    if _current_refs_object(sess, product, "product"):
-        fallback = "/products"
-    return Target(
-        "product",
-        "%s/%s" % (_DELETE_ROUTE["product"], product["id"]),
-        product["id"],
-        str(product.get("name") or ""),
-        suffix,
-        note,
-        fallback,
-    )
-
-
-def _delete_variant(sess, loc, tctx):
-    variant = tctx["variant"]
-    product = tctx["product"]
-    fallback = None
-    if _current_refs_object(sess, variant, "variant"):
-        p = _seg(product.get("name"))
-        fallback = "/products/%s" % p if p else None
-    return Target(
-        "variant",
-        "%s/%s" % (_DELETE_ROUTE["variant"], variant["id"]),
-        variant["id"],
-        "%s/%s" % (product.get("name"), variant.get("name")),
-        "",
-        None,
-        fallback,
-    )
-
-
-def _delete_enum(sess, loc, tctx, kind_name):
-    """The master-data enums (category, company, company-type, status,
-    doc-category): the object is the resolved md-entry (or the category /
-    doc-category payload when addressed through the parts tree)."""
-    if kind_name == "category" and loc.kind == "category":
-        obj = tctx["category"]
-    elif kind_name == "doc-category" and loc.kind == "docs-cat":
-        obj = tctx["doc_category"]
-    else:
-        obj = tctx["md_entry"]
-
-    fallback = None
-    if _current_refs_object(sess, obj, kind_name):
-        if kind_name == "category":
-            fallback = (
-                "/masterdata/pcats"
-                if sess.location.kind == "masterdata-entry"
-                else "/parts"
-            )
-        elif kind_name == "doc-category":
-            if sess.location.kind == "masterdata-entry":
-                fallback = "/masterdata/dcats"
-            elif sess.location.kind == "document":
-                # the docs-cat folder dies with the category too - move up
-                # to the revision's docs folder (the grandparent).
-                fallback = sess.location.parent().parent().path
-            else:  # the docs-cat folder itself
-                fallback = sess.location.parent().path
-        else:
-            # company / company-type / status: back to the subfolder
-            fallback = "/masterdata/%s" % sess.location.masterdata_sub
-
-    return Target(
-        kind_name,
-        "%s/%s" % (_DELETE_ROUTE[kind_name], obj["id"]),
-        obj["id"],
-        str(obj.get("name") or ""),
-        "",
-        None,
-        fallback,
-    )
-
-
 # -- dispatch ------------------------------------------------------------------
-
-
-# The part / MPN / SPN / document / revision delete-info builders live in
-# their context modules (contexts/part.py, contexts/supplier.py,
-# contexts/document.py, contexts/revision.py — Phase A of plan 2026-12-30):
-# lazy lookup, because the context modules load at runtime
-# (contexts/__init__.for_kind).
+# The delete-info builders (they receive the resolved target location +
+# context and build the Target — the object comes from the target context,
+# model.resolve already resolved it, NotFound -> exit 3; the cascade
+# counts and the fallback rewrite are computed there) live in the context
+# modules (plan 2026-12-30 Phase A): lazy lookup via importlib, because
+# the context modules load at runtime.
+#
+# - part / mpn / spn / document / revision -> their own context modules
+#   (contexts/part.py, contexts/supplier.py, contexts/document.py,
+#   contexts/revision.py) via contexts.for_kind.
+# - product / variant -> contexts/product.py via contexts.for_kind.
+# - the five master-data enums (category, company, company-type, status,
+#   doc-category) -> contexts/masterdata.py via contexts.module: the
+#   object kind follows from the TARGET location (a category object is
+#   deletable through /parts/<cat>, where that location kind lives in the
+#   workspaces context; a doc-category through a revision's docs/ folder,
+#   where it lives in the document context) — masterdata.delete_info
+#   derives the enum kind from the location itself.
 _HANDLERS = {
     kind: (
         lambda sess, loc, tctx, _k=kind: contexts.for_kind(_k).delete_info(
             sess, loc, tctx
         )
     )
-    for kind in ("part", "mpn", "spn", "document", "revision")
+    for kind in (
+        "part",
+        "mpn",
+        "spn",
+        "document",
+        "revision",
+        "product",
+        "variant",
+    )
 }
 _HANDLERS.update(
     {
-        "product": _delete_product,
-        "variant": _delete_variant,
+        name: (
+            lambda sess, loc, tctx: contexts.module("masterdata").delete_info(
+                sess, loc, tctx
+            )
+        )
+        for name in (
+            "category",
+            "company",
+            "company-type",
+            "status",
+            "doc-category",
+        )
     }
 )
 
@@ -366,24 +226,6 @@ def _delete_kind_for(loc):
     if kind == "masterdata-entry":
         return _MD_SUB_KIND.get(loc.masterdata_sub)
     return None
-
-
-def _enum_handler(kind_name):
-    """Build a handler closure for an enum kind (the signature differs from
-    the object handlers: it needs the kind name)."""
-
-    def handler(sess, loc, tctx):
-        return _delete_enum(sess, loc, tctx, kind_name)
-
-    return handler
-
-
-_HANDLERS.update(
-    {
-        name: _enum_handler(name)
-        for name in ("category", "company", "company-type", "status", "doc-category")
-    }
-)
 
 
 def _show_context_overview(sess):

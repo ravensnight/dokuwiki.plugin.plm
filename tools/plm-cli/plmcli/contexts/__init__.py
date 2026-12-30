@@ -77,3 +77,14 @@ def for_kind(kind):
             "plmcli.contexts." + name
         )
     return _MODULE_CACHE[kind]
+
+
+def module(name):
+    """The context module by name (lazy importlib lookup — the same
+    import rules as `for_kind`; importlib itself caches the module).
+    cmd modules use this when they address a context directly rather
+    than via a location kind (e.g. cmd/delete.py routes the five
+    master-data enum kinds to masterdata.delete_info, because the
+    category/doc-category objects are also deletable through the parts
+    tree, where those location kinds live in other modules)."""
+    return importlib.import_module("plmcli.contexts." + name)

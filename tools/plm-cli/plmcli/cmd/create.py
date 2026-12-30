@@ -44,6 +44,7 @@ revision).
 
 from dataclasses import dataclass
 
+from ..contexts.shared import _announce_move, _find_status, _rewrite_location
 from ..location import (
     UNCAT,
     Location,
@@ -61,7 +62,6 @@ from ..session import (
 )
 from .command import Command
 from .errors import UsageError
-from .set import _announce_move, _find_status, _rewrite_location
 
 
 # -- the kind table (single source of truth: handlers + help) ------------------

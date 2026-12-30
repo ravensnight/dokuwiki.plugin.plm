@@ -10,46 +10,24 @@ from .command import Command
 from .errors import UsageError
 from ..display import kv_table
 from ..fields import EDITABLE_FIELDS
-from ..location import ROOT_ENTRIES
 
 
 def _current_json(sess):
-    """The full JSON object for the current location."""
-    model, loc, resolved = sess.model, sess.location, sess.resolved
-    kind = loc.kind
-    if kind == "root":
-        return [{"name": n, "description": d} for n, d in ROOT_ENTRIES]
-    if kind == "parts":
-        return model.parts()
-    if kind == "category":
-        cat = resolved["category"]
-        cat_id = cat.get("id") if cat else None
-        return [
-            p
-            for p in model.parts()
-            if (cat_id is None and p.get("categoryId") is None)
-            or p.get("categoryId") == cat_id
-        ]
+    """The full JSON object for the current location (the context modules
+    own the per-kind data — plan 2026-12-30 Phase A; this function keeps
+    the supported-kind set and the rendering in cmd_get/_human)."""
+    kind = sess.location.kind
+    if kind in ("root", "parts", "category"):
+        # the workspaces context owns these (contexts/workspaces.py current_json)
+        return contexts.for_kind(kind).current_json(sess)
     if kind in ("part", "mparts", "mpn"):
         # the part context owns these (contexts/part.py current_json)
         return contexts.for_kind(kind).current_json(sess)
     if kind in ("revision", "rev-bom"):
         return contexts.for_kind(kind).current_json(sess)
-    if kind == "products":
-        return model.products()
-    if kind == "product":
-        return dict(
-            resolved["product"],
-            variants=model.variants_for_product(resolved["product"].get("id")),
-        )
-    if kind == "variant":
-        variant = resolved["variant"]
-        count = model.bom_count(variant.get("id")) or {}
-        return dict(
-            variant,
-            root=model.revision_by_id(variant.get("revisionId")),
-            count=count,
-        )
+    if kind in ("products", "product", "variant"):
+        # the product context owns these (contexts/product.py current_json)
+        return contexts.for_kind(kind).current_json(sess)
     if kind == "bom":
         return contexts.for_kind(kind).current_json(sess)
     if kind in ("sparts", "spn"):
@@ -60,16 +38,9 @@ def _current_json(sess):
         return contexts.for_kind(kind).current_json(sess)
     if kind == "used-in":
         return contexts.for_kind(kind).current_json(sess)
-    if kind == "masterdata-entry":
-        return resolved["md_entry"]
-    if kind == "masterdata-sub":
-        return {
-            "categories": model.categories(),
-            "companies": model.companies(),
-            "companytypes": model.company_types(),
-            "documentcategories": model.doc_categories(),
-            "status": model.statuses(),
-        }[resolved["masterdata_sub"]]
+    if kind in ("masterdata-entry", "masterdata-sub"):
+        # the masterdata context owns these (contexts/masterdata.py current_json)
+        return contexts.for_kind(kind).current_json(sess)
     raise UsageError("get is not supported here")
 
 

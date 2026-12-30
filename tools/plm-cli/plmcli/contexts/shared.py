@@ -353,6 +353,16 @@ def _announce_move(text, pal, new):
 
 # -- delete helpers (delete.py) -------------------------------------------------------
 
+# masterdata-entry subfolder -> the object kind it addresses (cmd/delete.py's
+# `_delete_kind_for` and contexts/masterdata.py's `delete_info` share it).
+_MD_SUB_KIND = {
+    "pcats": "category",
+    "firms": "company",
+    "ctypes": "company-type",
+    "dcats": "doc-category",
+    "stats": "status",
+}
+
 
 def _refs(obj, target):
     """True when two resolved payloads are the same object (by id)."""
