@@ -42,14 +42,6 @@ HISTORY_PATH = os.path.join(
 )
 
 
-def _short_path(path):
-    """Abbreviate to the last 3 segments with a `.../` prefix (plan §3)."""
-    segments = [s for s in path.split("/") if s]
-    if len(segments) <= 3:
-        return path
-    return "…/" + "/".join(segments[-3:])
-
-
 class Shell:
     def __init__(self, config):
         self.config = config
@@ -338,8 +330,12 @@ class Shell:
     # -- prompt / loop -------------------------------------------------------
 
     def _prompt(self):
-        path = self.sess.location.path
-        return "plm:%s$ " % self.pal.blue(_short_path(path) or "/")
+        from .display import colorize_path
+
+        # the path segments carry their object-kind colors (plan
+        # 2026-12-30 object-colors); the abbreviation logic lives in
+        # colorize_path (last=3 segments, `…/` prefix)
+        return "plm:%s$ " % colorize_path(self.pal, self.sess.location, last=3)
 
     def run(self):
         self.start()

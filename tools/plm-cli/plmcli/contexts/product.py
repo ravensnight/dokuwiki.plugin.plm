@@ -68,7 +68,7 @@ def _list_products(sess, long):
     names = [sanitize_segment(str(p.get("name") or "")) for p in prods]
     rows = [
         [
-            pal.blue(sanitize_segment(str(p.get("name") or ""))),
+            pal.for_kind("product", sanitize_segment(str(p.get("name") or ""))),
             p.get("description") or "",
             str(len(model.variants_for_product(p.get("id")))),
         ]
@@ -100,7 +100,7 @@ def _list_product(sess, long):
     names = [str(v.get("name") or "") for v in variants]
     rows = [
         [
-            pal.blue(str(v.get("name") or "")),
+            pal.for_kind("variant", str(v.get("name") or "")),
             _root_label(model, v),
             str((model.bom_count(v.get("id")) or {}).get("count")),
         ]
@@ -131,7 +131,7 @@ def _list_variant(sess, long):
     seg = _seg(root)
     rows = [
         [
-            pal.blue(seg),
+            pal.for_kind("revision", seg),
             root.get("revisionTag") or "",
         ]
     ]

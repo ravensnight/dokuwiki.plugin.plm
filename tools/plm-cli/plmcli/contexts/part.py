@@ -120,7 +120,7 @@ def _list_revs(sess, long):
         names.append(ref)
         rows.append(
             [
-                pal.blue(ref),
+                pal.for_kind("revision", ref),
                 r.get("revisionTag") or "?",
                 _status_name(model, r.get("statusId")),
             ]
@@ -145,7 +145,7 @@ def _list_mparts(sess, long):
     names = [_mpn_seg(m) for m in rows]
     table = [
         [
-            pal.blue(_mpn_seg(m)),
+            pal.for_kind("mpn", _mpn_seg(m)),
             m.get("manufacturerName") or "?",
             m.get("mpn") or "",
             m.get("url") or pal.dim("-"),
@@ -179,7 +179,7 @@ def _list_mpn(sess, long):
         long,
         ["sparts/"],
         ["NAME", "CONTENTS"],
-        [[pal.blue("sparts/"), "%d row(s)" % len(sparts)]],
+        [[pal.for_kind("folder", "sparts/"), "%d row(s)" % len(sparts)]],
         {"mpn": mpn, "supplierCount": len(sparts)},
         empty="no entries",
         prefix=kv_table(pal, kv),

@@ -99,7 +99,7 @@ def _list_masterdata(sess, long):
     }
     names = ["%s/" % sub for sub, _desc in MD_SUB_DESC]
     rows = [
-        [pal.blue("%s/" % sub), desc, str(counts[sub])]
+        [pal.for_kind("folder", "%s/" % sub), desc, str(counts[sub])]
         for sub, desc in MD_SUB_DESC
     ]
     _emit_listing(
@@ -115,11 +115,14 @@ def _list_masterdata(sess, long):
 
 def _list_masterdata_sub(sess, sub, rows, long):
     pal = sess.pal
+    # a categories entry IS a part category (category color); every other
+    # master-data entry is plain md (plan 2026-12-30 object-colors)
+    key = "category" if sub == "categories" else "md"
     if sub == "categories":
         items = sorted(rows, key=lambda c: str(c.get("name") or "").casefold())
         names = [str(c.get("name") or "") for c in items]
         table = [
-            [pal.blue(str(c.get("name") or ""))]
+            [pal.for_kind(key, str(c.get("name") or ""))]
             for c in items
         ]
         headers = ["NAME"]
@@ -135,7 +138,7 @@ def _list_masterdata_sub(sess, sub, rows, long):
         names = [str(c.get("name") or "") for c in items]
         table = [
             [
-                pal.blue(str(c.get("name") or "")),
+                pal.for_kind(key, str(c.get("name") or "")),
                 types.get(c.get("typeId"), c.get("typeId") or ""),
             ]
             for c in items
@@ -149,7 +152,7 @@ def _list_masterdata_sub(sess, sub, rows, long):
         items = sorted(rows, key=lambda c: str(c.get("name") or "").casefold())
         names = [str(c.get("name") or "") for c in items]
         table = [
-            [pal.blue(str(c.get("name") or ""))]
+            [pal.for_kind(key, str(c.get("name") or ""))]
             for c in items
         ]
         headers = ["NAME"]
@@ -159,7 +162,7 @@ def _list_masterdata_sub(sess, sub, rows, long):
         names = [str(s.get("name") or "") for s in items]
         table = [
             [
-                pal.blue(str(s.get("name") or "")),
+                pal.for_kind(key, str(s.get("name") or "")),
                 s.get("description") or "",
             ]
             for s in items

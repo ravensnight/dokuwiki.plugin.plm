@@ -45,7 +45,7 @@ def _list_sparts(sess, long):
     names = [_spn_seg(s) for s in rows]
     table = [
         [
-            pal.blue(_spn_seg(s)),
+            pal.for_kind("spn", _spn_seg(s)),
             s.get("supplierName") or "?",
             s.get("spn") or "",
             s.get("url") or pal.dim("-"),

@@ -21,7 +21,7 @@ registry-assembly line in session.py (the same law as the cmd package).
 from dataclasses import dataclass
 
 from ..api import ApiError
-from ..display import render_table
+from ..display import child_color_key, render_table
 from ..location import (
     MASTERDATA_SUBS,
     ROOT_ENTRIES,
@@ -53,7 +53,8 @@ MD_SUB_DESC = [
 
 
 def _emit_listing(sess, long, names, headers, rows, json_data,
-                  footer=None, empty="no entries", prefix=None):
+                  footer=None, empty="no entries", prefix=None,
+                  color_key=None):
     """Render one listing in both modes (the round-5 `list` rework).
 
     Standard mode: one cd-able target name per line (no table).
@@ -62,14 +63,22 @@ def _emit_listing(sess, long, names, headers, rows, json_data,
     when the context has one) is shown above it.
 
     `names` and `rows` carry the same entries in the same order; the row's
-    first cell is the cd name (blue)."""
+    first cell is the cd name (pre-colored by the caller, in the object
+    kind's color). The plain-mode names take `color_key` (a KIND_COLORS
+    group); when omitted it is derived from the current location — the
+    entries below a location are one uniform kind (plan 2026-12-30
+    object-colors)."""
     pal = sess.pal
+    if color_key is None:
+        color_key = child_color_key(
+            sess.location.kind, sess.location.masterdata_sub
+        )
     if long:
         text = (prefix + "\n\n") if prefix else ""
         text += render_table(pal, headers, rows) if rows else pal.dim(empty)
     else:
         text = (
-            "\n".join(pal.blue(n) for n in names)
+            "\n".join(pal.for_kind(color_key, n) for n in names)
             if names
             else pal.dim(empty)
         )
@@ -751,12 +760,16 @@ def _list_star(sess):
     sections = []
     for name in folders:
         loc, _ctx = _resolve_target(sess, name)
+        # the entries below the sub-directory are one uniform kind
+        # (plan 2026-12-30 object-colors); the section header itself is
+        # a folder -> dim gray like every other structural name
+        key = child_color_key(loc.kind, loc.masterdata_sub)
         names = [n for n, _folder in _entries(sess, loc)]
         blocks.append(
-            pal.bold(name + "/")
+            pal.for_kind("folder", name + "/")
             + "\n"
             + (
-                "\n".join(pal.blue(n) for n in names)
+                "\n".join(pal.for_kind(key, n) for n in names)
                 if names
                 else pal.dim("(no entries)")
             )

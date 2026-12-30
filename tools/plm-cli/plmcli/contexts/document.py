@@ -65,7 +65,7 @@ def _list_docs(sess, long):
         name = cat.get("name") if cat else UNCAT
         seg = UNCAT if cat is None else sanitize_segment(str(name or ""))
         names.append(seg)
-        rows.append([pal.blue(seg), str(len(by_cat[cat_id]))])
+        rows.append([pal.for_kind("folder", seg), str(len(by_cat[cat_id]))])
         json_data.append({"name": name or UNCAT, "count": len(by_cat[cat_id])})
     _emit_listing(
         sess,
@@ -92,7 +92,7 @@ def _list_docs_cat(sess, long):
     names = [sanitize_segment(str(d.get("fileName") or "")) for d in in_cat]
     rows = [
         [
-            pal.blue(sanitize_segment(str(d.get("fileName") or ""))),
+            pal.for_kind("document", sanitize_segment(str(d.get("fileName") or ""))),
             d.get("mimeType") or "?",
             _size(d.get("size")),
         ]

@@ -381,6 +381,106 @@ class Location:
             return self
         return Location.parse("/" + "/".join(self.segments[:-1]))
 
+    # -- color keys (plan 2026-12-30 object-colors) -----------------------
+
+    def seg_kinds(self):
+        """The color key of EVERY path segment, parallel to `segments`
+        (the prompt / `pwd` coloring source). The keys are the KIND_COLORS
+        groups from display.py ("folder", "category", "part", "revision",
+        "product", "variant", "mpn", "spn", "document", "md"); the walk
+        mirrors `_classify` and the REV_SUBPATHS vocabulary — kept next to
+        the parse grammar so both change together."""
+        keys = []
+        segs = self.segments
+        if not segs:
+            return keys
+        head = segs[0]
+        if head == "parts":
+            keys.append("folder")  # parts
+            if len(segs) >= 2:
+                keys.append("category")
+            if len(segs) >= 3:
+                keys.append("part")
+            if len(segs) >= 4:
+                if segs[3] == "mparts":
+                    keys.append("folder")  # mparts
+                    if len(segs) >= 5:
+                        keys.append("mpn")
+                    if len(segs) >= 6:
+                        keys.append("folder")  # sparts
+                        if len(segs) >= 7:
+                            keys.append("spn")
+                else:  # revs
+                    keys.append("folder")  # revs
+                    if len(segs) >= 5:
+                        keys.append("revision")
+                        self._subtree_kind_keys(segs[5:], keys)
+            return keys
+        if head == "bom":
+            keys.append("folder")  # bom
+            if len(segs) >= 2:
+                keys.append("revision")
+                self._subtree_kind_keys(segs[2:], keys)
+            return keys
+        if head == "products":
+            keys.append("folder")  # products
+            if len(segs) >= 2:
+                keys.append("product")
+            if len(segs) >= 3:
+                keys.append("variant")
+            if len(segs) >= 4:
+                keys.append("revision")
+                self._subtree_kind_keys(segs[4:], keys)
+            return keys
+        if head == "masterdata":
+            keys.append("folder")  # masterdata
+            if len(segs) >= 2:
+                keys.append("folder")  # the subfolder itself
+            if len(segs) >= 3:
+                # a pcats entry IS a part category; every other entry is
+                # plain master data
+                keys.append("category" if segs[1] == "pcats" else "md")
+            return keys
+        return ["folder"] * len(segs)
+
+    @staticmethod
+    def _subtree_kind_keys(rest, keys):
+        """Append the color keys of the sub-path vocabulary under a
+        revision node (mirrors `_revision_subtree`): folders stay folders,
+        edge children are revisions, `part` is the part hard link."""
+        i = 0
+        n = len(rest)
+        while i < n:
+            seg = rest[i]
+            if seg in ("assigned", "used-in"):
+                keys.append("folder")
+                i += 1
+                if i < n and rest[i] not in REV_SUBPATHS:
+                    keys.append("revision")  # the edge child
+                    i += 1
+                continue
+            if seg == "assignable":
+                keys.append("folder")
+                i += 1
+                continue
+            if seg == "docs":
+                keys.append("folder")  # docs
+                i += 1
+                if i < n:
+                    keys.append("folder")  # doc category
+                    i += 1
+                    if i < n:
+                        keys.append("document")
+                        i += 1
+                continue
+            if seg == "part":
+                keys.append("part")  # hard link to the part
+                i += 1
+                continue
+            # not reachable for a parsed location (parse would have raised)
+            keys.append("revision")
+            i += 1
+
 
 def join_path(current, target):
     """Join a relative target onto the current path; resolves '.' and '..'."""

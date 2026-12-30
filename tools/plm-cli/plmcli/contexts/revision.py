@@ -130,7 +130,7 @@ def _list_revision(sess, long):
         )
     subs = _revision_subfolders(sess)
     names = [name for name, _count in subs]
-    rows = [[pal.blue(name), count] for name, count in subs]
+    rows = [[pal.for_kind("folder", name), count] for name, count in subs]
     _emit_listing(
         sess,
         long,
@@ -158,7 +158,7 @@ def _list_assigned(sess, long):
     names = [_seg(c) for c in children]
     rows = [
         [
-            pal.blue(_seg(c)),
+            pal.for_kind("revision", _seg(c)),
             qty_text(pal, c.get("quantity")),
             c.get("designators") or "",
             _cat_name(model, c.get("part_categoryId")),
@@ -210,7 +210,7 @@ def _list_assignable(sess, long):
     rows = model.assignable(parent_id)
     table = [
         [
-            pal.blue(_seg(c)),
+            pal.for_kind("revision", _seg(c)),
             c.get("part_ipn") or "?",
             c.get("revisionTag") or "?",
             _cat_name(model, c.get("part_categoryId")),
@@ -255,7 +255,7 @@ def _list_used_in(sess, long):
     names = targets
     rows = [
         [
-            pal.blue(targets[i]),
+            pal.for_kind("revision", targets[i]),
             qty_text(pal, p.get("quantity")),
             p.get("designators") or "",
             ", ".join(model.variant_labels(p.get("variantIDs"))) or pal.dim("-"),

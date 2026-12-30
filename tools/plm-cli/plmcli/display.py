@@ -1,4 +1,10 @@
-"""ANSI colors (plugin theme), table rendering, tree rendering, badges."""
+"""ANSI colors (plugin theme), table rendering, tree rendering, badges.
+
+Object-kind colors (plan 2026-12-30 `plm-cli-object-colors`): every object
+kind has ONE color, consistent across the prompt, `pwd` and every listing;
+all structure/virtual folders are dim gray. The defaults live in
+`KIND_COLORS` (the single source of truth); the config file's optional
+`colors` block overrides single groups (`build_kind_colors`)."""
 
 import re
 
@@ -10,15 +16,161 @@ ORANGE = "\033[38;2;237;131;13m"    # #ED830D  accents, warnings, unknown
 GREEN = "\033[38;2;46;125;50m"      # conform
 RED = "\033[38;2;211;47;47m"        # non-conform
 GRAY = "\033[38;2;130;130;130m"     # muted, not applicable
+VIOLET = "\033[38;2;174;140;255m"   # #AE8CFF  part categories
+MAGENTA = "\033[38;2;186;104;200m"  # #BA68C8  products
+TEAL = "\033[38;2;38;166;154m"      # #26A69A  variants
+YELLOW = "\033[38;2;253;216;53m"    # #FDD835  manufacturer part numbers
+TAN = "\033[38;2;200;159;111m"      # #C89F6F  master-data entries
+WHITE = "\033[38;2;224;224;224m"    # #E0E0E0  documents
 BOLD = "\033[1m"
 DIM = "\033[2m"
 ITALIC = "\033[3m"
 RESET = "\033[0m"
 
+# The color names usable in the config file's `colors` block (besides
+# "#RRGGBB" hex strings).
+NAMED_COLORS = {
+    "blue": BLUE,
+    "orange": ORANGE,
+    "green": GREEN,
+    "red": RED,
+    "gray": GRAY,
+    "violet": VIOLET,
+    "magenta": MAGENTA,
+    "teal": TEAL,
+    "yellow": YELLOW,
+    "tan": TAN,
+    "white": WHITE,
+}
+
+# The default object-kind colors (plan 2026-12-30 object-colors §1): one
+# color per object kind, the same everywhere (prompt, pwd, listings).
+# spec = (ANSI code or None, dim flag); None = render plain. Every
+# structure/virtual folder is dim gray — in a listing only the objects
+# should jump out. The config file's `colors` block overrides single
+# groups (build_kind_colors); a group set to null renders plain.
+KIND_COLORS = {
+    "category": (VIOLET, False),
+    "part": (BLUE, False),
+    "revision": (ORANGE, False),
+    "product": (MAGENTA, False),
+    "variant": (TEAL, False),
+    "mpn": (YELLOW, False),
+    "spn": (YELLOW, True),
+    "document": (WHITE, False),
+    "md": (TAN, False),
+    "folder": (GRAY, True),
+}
+
+# The KIND_COLORS group of the ENTRIES below a location kind (the plain
+# `ls` and `list *` source): what the children of each kind ARE. Kinds
+# missing here list folders (or nothing) -> "folder".
+CHILD_COLOR_KEYS = {
+    "parts": "category",
+    "category": "part",
+    "mparts": "mpn",
+    "revs": "revision",
+    "assigned": "revision",
+    "assignable": "revision",
+    "used-in": "revision",
+    "docs-cat": "document",
+    "bom-root": "revision",
+    "products": "product",
+    "product": "variant",
+    "variant": "revision",
+    "sparts": "spn",
+}
+
+
+def hex_rgb(value):
+    """'#RRGGBB' -> the truecolor ANSI code. Raises ValueError otherwise."""
+    v = value.strip()
+    if v.startswith("#"):
+        v = v[1:]
+    if len(v) != 6 or any(ch not in "0123456789abcdefABCDEF" for ch in v):
+        raise ValueError("'%s' is not a #RRGGBB color" % value)
+    return "\033[38;2;%d;%d;%dm" % (int(v[0:2], 16), int(v[2:4], 16), int(v[4:6], 16))
+
+
+def _parse_color_spec(key, spec):
+    """One `colors.<key>` override value -> (code-or-None, dim). Raises
+    ValueError with a human-readable message on anything invalid."""
+    if spec is None:
+        return (None, False)  # the group is disabled -> plain text
+    dim = False
+    color = spec
+    if isinstance(spec, dict):
+        color = spec.get("color")
+        dim = bool(spec.get("dim", False))
+        if color is None:
+            raise ValueError("colors.%s: 'color' is missing" % key)
+    if not isinstance(color, str):
+        raise ValueError(
+            "colors.%s: expected a color string or {color, dim}, got %r" % (key, color)
+        )
+    text = color.strip()
+    if text.startswith("#"):
+        code = hex_rgb(text)
+    elif text.casefold() in NAMED_COLORS:
+        code = NAMED_COLORS[text.casefold()]
+    else:
+        raise ValueError(
+            "colors.%s: unknown color '%s' (names: %s, or #RRGGBB)"
+            % (key, color, ", ".join(sorted(NAMED_COLORS)))
+        )
+    return (code, dim)
+
+
+def build_kind_colors(overrides):
+    """Merge the config file's `colors` overrides over the KIND_COLORS
+    defaults. Returns (specs, warnings): specs maps EVERY group key to
+    (code-or-None, dim); warnings are human-readable problems — an
+    invalid override keeps its default (the display path must never
+    die over a config typo)."""
+    specs = dict(KIND_COLORS)
+    warnings = []
+    if not overrides:
+        return specs, warnings
+    for key in sorted(overrides):
+        if key not in KIND_COLORS:
+            warnings.append(
+                "unknown color group '%s' (known: %s)"
+                % (key, ", ".join(sorted(KIND_COLORS)))
+            )
+            continue
+        try:
+            specs[key] = _parse_color_spec(key, overrides[key])
+        except ValueError as exc:
+            warnings.append(str(exc))
+    return specs, warnings
+
+
+def color_key(kind, masterdata_sub=""):
+    """The KIND_COLORS group of a LOCATION kind (the prompt/pwd segments).
+    A /masterdata/pcats entry IS a part category (category color), every
+    other master-data entry is an md entry; everything else that is not
+    an object kind is a folder."""
+    if kind == "masterdata-entry":
+        return "category" if masterdata_sub == "pcats" else "md"
+    if kind in KIND_COLORS and kind != "folder":
+        return kind
+    return "folder"
+
+
+def child_color_key(kind, masterdata_sub=""):
+    """The KIND_COLORS group of the entries below a location kind (the
+    plain `ls` / `list *` names)."""
+    if kind == "masterdata-sub":
+        return "category" if masterdata_sub == "pcats" else "md"
+    return CHILD_COLOR_KEYS.get(kind, "folder")
+
 
 class Palette:
-    def __init__(self, enabled=True):
+    def __init__(self, enabled=True, colors=None):
         self.enabled = enabled
+        # kind group -> (ANSI code or None, dim); the config overrides
+        # are merged in by build_kind_colors (build_palette wires it)
+        self.colors = dict(KIND_COLORS) if colors is None else colors
 
     def c(self, code, text):
         if not self.enabled:
@@ -48,6 +200,40 @@ class Palette:
 
     def italic(self, text):
         return self.c(ITALIC, text)
+
+    def for_kind(self, kind, text):
+        """Render `text` in the color of a KIND_COLORS group. Unknown
+        kinds and disabled groups (code None) render plain."""
+        spec = self.colors.get(kind)
+        if not spec:
+            return text
+        code, dim = spec
+        if code is None:
+            return text
+        return self.c(code + (DIM if dim else ""), text)
+
+
+def colorize_path(pal, loc, last=None):
+    """Render a location path segment by segment in the object-kind
+    colors (the prompt / `pwd` source). `last` (not None) abbreviates to
+    the last N segments with a `…/` prefix (the REPL prompt). The kinds
+    come from `Location.seg_kinds()`; a missing/short list leaves the
+    segment plain."""
+    segs = loc.segments
+    if not segs:
+        return "/"
+    kinds = list(loc.seg_kinds())
+    prefix = ""
+    if last is not None and len(segs) > last:
+        prefix = "…/"
+        segs = segs[-last:]
+        kinds = kinds[-last:]
+    else:
+        prefix = "/"
+    kinds += [None] * (len(segs) - len(kinds))
+    return prefix + "/".join(
+        pal.for_kind(k, s) if k else s for k, s in zip(kinds, segs)
+    )
 
 
 def _visible_length(text):
