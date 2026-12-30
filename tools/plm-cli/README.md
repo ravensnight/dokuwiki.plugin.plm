@@ -81,6 +81,58 @@ Global flags:
 | `--no-color` | disable ANSI colors (auto-disabled when stdout is not a TTY) |
 | `--insecure` | skip TLS certificate verification (local self-signed wikis) |
 
+## Colors
+
+Every object kind gets one color, the same everywhere: the REPL prompt
+path, `pwd` and every listing (`ls` plain, `ls -l`, `ls *`). All
+structure/virtual folders render dim gray, so only the objects jump out.
+Colors are truecolor ANSI, disabled with `--no-color`, in `--json` mode
+and whenever stdout is not a TTY (completion candidates are always plain).
+
+Default palette:
+
+| Group | Object | Default |
+|---|---|---|
+| `category` | part category | violet `#AE8CFF` |
+| `part` | part (IPN) | blue `#579DFF` |
+| `revision` | part revision | orange `#ED830D` |
+| `product` | product | magenta `#BA68C8` |
+| `variant` | product variant | teal `#26A69A` |
+| `mpn` | manufacturer part number | yellow `#FDD835` |
+| `spn` | supplier part number | yellow, dim |
+| `document` | revision document | light gray `#E0E0E0` |
+| `md` | master-data entry (firms, ctypes, dcats, stats) | tan `#C89F6F` |
+| `folder` | every folder / virtual directory | gray, dim |
+
+The optional `colors` block in the config file overrides single groups —
+everything not listed keeps its default:
+
+```json
+{
+  "url": "https://wiki.example.org",
+  "user": "alice",
+  "colors": {
+    "revision": "#FF5555",
+    "mpn": {"color": "yellow", "dim": true},
+    "product": null
+  }
+}
+```
+
+Each value is one of:
+
+- `"#RRGGBB"` — a hex color (truecolor), or
+- one of the named colors `blue`, `orange`, `green`, `red`, `gray`,
+  `violet`, `magenta`, `teal`, `yellow`, `tan`, `white`, or
+- `{"color": …, "dim": true|false}` — a color plus the dim attribute, or
+- `null` — render plain (no color).
+
+A missing or empty `colors` block (or a missing config file) silently
+uses the defaults. A single invalid value (bad hex, unknown name, a
+`colors` key that is not a group name above) prints a warning on stderr
+and keeps the default for that group — it never crashes the client. A
+`colors` block that is not a JSON object at all is a config error.
+
 ## The location model
 
 The PLM data is mapped onto a path namespace. Absolute paths start at `/`;

@@ -31,7 +31,7 @@ from .cmd.errors import (
     raise_from_api,
 )
 from .config import Config, ConfigError, load as load_config
-from .display import Palette, render_table
+from .display import Palette, build_palette, render_table
 from .location import Location, ModelError, NotFound, join_path
 from .model import Model
 
@@ -317,6 +317,13 @@ def main(argv=None):
         print(pal.red("error: ") + str(exc), file=sys.stderr)
         return 1
 
+    # the config file's `colors` block overrides single object-kind color
+    # groups (plan 2026-12-30 object-colors §3); invalid single specs keep
+    # their default and warn here (once, before any command runs)
+    pal, color_warnings = build_palette(enabled=cfg.color, colors=cfg.colors)
+    for warning in color_warnings:
+        print("warning: %s" % warning, file=sys.stderr)
+
     if not tokens:
         # interactive shell
         from .shell import Shell
@@ -335,7 +342,6 @@ def main(argv=None):
     except ConfigError as exc:
         print(pal.red("error: ") + str(exc), file=sys.stderr)
         return 1
-    pal = Palette(enabled=cfg.color)
     model = Model(client)
     location = Location.parse("/")
     resolved = model.resolve(location)

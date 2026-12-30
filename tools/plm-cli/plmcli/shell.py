@@ -81,9 +81,11 @@ class Shell:
 
     @property
     def pal(self):
-        from .display import Palette
+        from .display import build_palette
 
-        return Palette(enabled=self.config.color)
+        # the config file's `colors` overrides are merged over the
+        # KIND_COLORS defaults (the warnings were printed once in cli.py)
+        return build_palette(enabled=self.config.color, colors=self.config.colors)[0]
 
     def _setup_readline(self):
         try:

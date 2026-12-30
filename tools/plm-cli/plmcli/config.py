@@ -5,7 +5,9 @@ Precedence (highest wins):
   2. environment variables: PLM_CLI_CONFIG, PLM_CLI_URL, PLM_CLI_USER,
      PLM_CLI_PASSWORD
   3. config file: $PLM_CLI_CONFIG or ~/.config/plm-cli/config.json
-     ({"url": "https://wiki.example.org", "user": "alice"})
+     ({"url": "https://wiki.example.org", "user": "alice"}); the
+     optional "colors" block overrides single object-kind color groups
+     (see display.py KIND_COLORS and the README "Colors" section)
 
 The password is never read from a config file and never persisted.
 """
@@ -37,6 +39,11 @@ class Config:
     json_output: bool = False
     color: bool = True
     insecure: bool = False
+    # the raw `colors` override block of the config file (a dict or
+    # None); merged over the display.py KIND_COLORS defaults when the
+    # palette is built (build_palette) - single invalid specs keep
+    # their default and warn, a non-object block is a ConfigError
+    colors: object = field(default=None, repr=False)
     config_file: object = field(default=None, repr=False)
 
     @property
@@ -87,6 +94,12 @@ def load(args):
             "refusing to read 'password' from config file %s - "
             "use --password or $%s instead" % (file_path, ENV_PASSWORD)
         )
+    colors = file_data.get("colors")
+    if colors is not None and not isinstance(colors, dict):
+        raise ConfigError(
+            "the 'colors' block in config file %s must be a JSON object"
+            % file_path
+        )
 
     def pick(attr, env, key):
         value = getattr(args, attr, None) or os.environ.get(env) or file_data.get(key)
@@ -106,5 +119,6 @@ def load(args):
         json_output=bool(getattr(args, "json", False)),
         color=sys.stdout.isatty() and not getattr(args, "no_color", False),
         insecure=bool(getattr(args, "insecure", False)),
+        colors=colors,
         config_file=file_path if file_data else None,
     )

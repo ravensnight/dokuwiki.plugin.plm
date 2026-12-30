@@ -145,6 +145,17 @@ def build_kind_colors(overrides):
     return specs, warnings
 
 
+def build_palette(enabled=True, colors=None):
+    """(Palette, warnings): the palette with the config file's `colors`
+    overrides merged over the KIND_COLORS defaults (plan 2026-12-30
+    object-colors §3). `colors` is the raw block (dict or None); a
+    missing/empty block silently yields the defaults. Single invalid
+    specs keep their default and surface in `warnings` — the caller
+    prints them to stderr."""
+    specs, warnings = build_kind_colors(colors)
+    return Palette(enabled=enabled, colors=specs), warnings
+
+
 def color_key(kind, masterdata_sub=""):
     """The KIND_COLORS group of a LOCATION kind (the prompt/pwd segments).
     A /masterdata/pcats entry IS a part category (category color), every
