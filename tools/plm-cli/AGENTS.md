@@ -199,8 +199,7 @@ from there — never from each other.
   conflict-free); `cli.py::_route_command_help` additionally pre-scans the
   single-shot argv because argparse would otherwise swallow `--help`
   before command parsing.
-- **`list`/`get` target mode + `ls *`** (plan
-  `~/AI/plans/02-working/2026-12-30-plm-cli-ls-targets.md`): a single
+- **`list`/`get` target mode + `ls *`**: a single
   `list`/`get` argument is a TARGET — `contexts/shared.py::_resolve_target`
   resolves it against the current location and the handler swaps
   `sess.location`/`sess.resolved`, renders, and restores in `finally`
@@ -230,8 +229,7 @@ REPL end).
 
 ## 6. Write-command rules (frozen, verified against the plugin API)
 
-Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
-(verified 2026-12-26/27 against `PlmMgrParts::update`,
+Verified 2026-12-26/27 against `PlmMgrParts::update`,
 `PlmMgrVersions::update`, `PlmMgrDocuments::update`, `PlmMgrBOM::update`).
 
 - **Confirm:** in the REPL every write goes through
@@ -316,10 +314,8 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   the default category via `resolveCategoryId`). The client therefore
   rejects empty `category=` values (exit 1) and always sends the explicitly
   resolved id — there is no "clear category" operation.
-- **Create (round 4, plan
-  `~/AI/plans/02-working/2026-12-28-plm-cli-create-commands.md`; reworked
-  2026-12-29 by plan `~/AI/plans/02-working/2026-12-29-plm-cli-create-shortform.md`
-  R2 — strict mkdir semantics, verified live):** `create <target>
+- **Create (round 4; reworked
+  2026-12-29 R2 — strict mkdir semantics, verified live):** `create <target>
   [key=value …]` — the target path's LAST SEGMENT is the new object's name
   and its PARENT FOLDER decides the kind (`_derive_kind`, a pure table over
   `parent.kind` + `parent.masterdata_sub`): `parts`/`category` → `part`,
@@ -360,9 +356,8 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   auto-revision in the success message (the location stays on the part, no
   rewrite to the auto-revision). `DELETE content/<view>/<id>` answers
   `null` (`PlmClient.delete`).
-- **Delete (R3 target form, plan
-  `~/AI/plans/02-working/2026-12-29-plm-cli-delete-set-quoting.md`
-  Change 2; breaking hard cut 2026-12-30):** `delete <target> [--yes]` —
+- **Delete (R3 target form,
+  breaking hard cut 2026-12-30):** `delete <target> [--yes]` —
   the target is a **single-object path**, joined onto the current location
   (`join_path`, resolves `.`/`..`), parsed (`Location.parse`) and resolved
   (`model.resolve`) exactly like a create target; the object kind follows
@@ -407,8 +402,7 @@ Source of truth: `~/AI/plans/02-working/2026-12-26-plm-cli-write-commands.md`
   single-shot; the check runs before any network round (exit 1 with a hint
   otherwise). In the REPL the confirm question carries the cascade note;
   `--yes` skips the prompt there too.
-- **Master-data entry set (R3 Change 3, plan
-  `~/AI/plans/02-working/2026-12-29-plm-cli-delete-set-quoting.md`;
+- **Master-data entry set (R3 Change 3,
   breaking hard cut 2026-12-30):** `set` works AT the entry location
   (`/masterdata/<sub>/<name>` → kind `masterdata-entry`): `name=`/
   `desc <text>`/`active=0|1`/`sortorder=<n>` on every enum; part
