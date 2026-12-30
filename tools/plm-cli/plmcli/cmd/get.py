@@ -5,9 +5,10 @@ default (key-value for single objects, a count line for collections - use
 import json
 
 from .. import contexts
+from ..contexts.shared import _resolve_target
 from ..session import emit
 from .command import Command
-from .errors import UsageError
+from .errors import NotFoundError, UsageError
 from ..display import kv_table
 from ..fields import EDITABLE_FIELDS, EDGE_FIELDS
 
@@ -24,7 +25,7 @@ def _current_json(sess):
         # the part context owns these (contexts/part.py current_json;
         # rev-part is the <rev>/part hard link - the part object itself)
         return contexts.for_kind(kind).current_json(sess)
-    if kind in ("revision", "assigned"):
+    if kind in ("revision", "assigned", "assignable"):
         # the revision context owns these (contexts/revision.py
         # current_json — the same unified revision object in every tree)
         return contexts.for_kind(kind).current_json(sess)
@@ -106,11 +107,63 @@ def _human(sess, data):
     return str(data)
 
 
+def _get_target(sess, target):
+    """`get <target>`: render the data of the TARGET location (the same
+    peek swap as `ls <target>`, plan `2026-12-30-plm-cli-ls-targets`;
+    restored in `finally`, so a failing target leaves the session
+    untouched)."""
+    loc, ctx = _resolve_target(sess, target)
+    old_loc, old_ctx = sess.location, sess.resolved
+    try:
+        sess.location, sess.resolved = loc, ctx
+        data = _current_json(sess)
+        emit(sess, _human(sess, data), json_data=data)
+    finally:
+        sess.location, sess.resolved = old_loc, old_ctx
+
+
 def cmd_get(sess, args, flags):
     data = _current_json(sess)
     if not args:
         emit(sess, _human(sess, data), json_data=data)
         return
+    if isinstance(data, dict) and all(key in data for key in args):
+        # field selection — fields-first: the field set is closed, so a
+        # field name always wins over a target of the same name
+        if len(args) == 1:
+            value = data[args[0]]
+            if isinstance(value, (dict, list)):
+                print(json.dumps(value, indent=2, ensure_ascii=False))
+            else:
+                print(value)
+        else:
+            print(
+                json.dumps(
+                    {key: data[key] for key in args},
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+        return
+    if len(args) == 1:
+        # a single non-field token: target mode (the `ls <target>` peek)
+        try:
+            _get_target(sess, args[0])
+            return
+        except (NotFoundError, UsageError):
+            if isinstance(data, dict):
+                raise UsageError(
+                    "unknown field or target: '%s'" % args[0],
+                    "available fields: %s — or pass a target path below "
+                    "the current location (e.g. 'assigned', 'part')"
+                    % ", ".join(sorted(data)),
+                )
+            raise UsageError(
+                "field selection only works in single-object contexts "
+                "(part, revision, category, product, variant, BOM edge, "
+                "MPN/SPN row, document, master-data entry)",
+                "or pass a target path (e.g. 'assigned', 'part')",
+            )
     if not isinstance(data, dict):
         raise UsageError(
             "field selection only works in single-object contexts "
@@ -118,19 +171,10 @@ def cmd_get(sess, args, flags):
             "MPN/SPN row, document, master-data entry)"
         )
     missing = [key for key in args if key not in data]
-    if missing:
-        raise UsageError(
-            "unknown field(s): %s" % ", ".join(missing),
-            "available: %s" % ", ".join(sorted(data)),
-        )
-    if len(args) == 1:
-        value = data[args[0]]
-        if isinstance(value, (dict, list)):
-            print(json.dumps(value, indent=2, ensure_ascii=False))
-        else:
-            print(value)
-    else:
-        print(json.dumps({key: data[key] for key in args}, indent=2, ensure_ascii=False))
+    raise UsageError(
+        "unknown field(s): %s" % ", ".join(missing),
+        "available: %s" % ", ".join(sorted(data)),
+    )
 
 
 COMMANDS = [
@@ -139,9 +183,9 @@ COMMANDS = [
         aliases=("attrs",),
         handler=cmd_get,
         description="show the data of the current location (JSON with --json)",
-        usage="get [field ...]",
+        usage="get [field ...] | get <target>",
         path_first=True,
-        example="get  ...  get part_ipn description",
+        example="get  ...  get part_ipn description  ...  get assigned",
         detail=(
             "Without arguments: human-readable - a key-value table for "
             "single objects (part, revision, category, product, variant, "
@@ -150,6 +194,12 @@ COMMANDS = [
             "collections (use 'list' for tables). With --json: the "
             "complete raw JSON object of the current location. With field "
             "names: only those fields (single-object contexts only).\n"
+            "A single argument that is not a field of the current object "
+            "is a TARGET: 'get <target>' renders the data of that "
+            "location WITHOUT moving there (the same peek as "
+            "'list <target>'; e.g. 'get assigned' or 'get part' below a "
+            "revision). Field names win over targets (the field set is "
+            "closed).\n"
             "In the key-value table, italic fields are inherited or "
             "read-only for the current object (id, part_ipn, mimeType, "
             "size, …); the normal-weight fields are the ones 'set' can "

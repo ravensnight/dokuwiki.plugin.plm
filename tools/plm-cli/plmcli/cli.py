@@ -210,6 +210,12 @@ def _extract_path(cmd, rest):
             spec = shorts.get(tok[1])
             i += 2 if (spec is not None and spec[1]) else 1
             continue
+        if tok in ("*", "**"):
+            # the stars are arguments, never paths (`plm list '*'`,
+            # plan 2026-12-30-plm-cli-ls-targets §3.7); other path_first
+            # commands receive them in args and raise their normal usage
+            # errors — for `list '**'` this is the hard-cut message
+            return None, rest
         return tok, rest[:i] + rest[i + 1:]
     return None, rest
 

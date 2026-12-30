@@ -23,16 +23,19 @@ from dataclasses import dataclass
 from ..api import ApiError
 from ..display import render_table
 from ..location import (
+    MASTERDATA_SUBS,
+    ROOT_ENTRIES,
     UNCAT,
     Location,
     ModelError,
     NotFound,
     composite_segment,
+    join_path,
     sanitize_segment,
 )
 from ..model import match_name
 from ..session import emit, _refresh_resolved
-from ..cmd.errors import NotFoundError, UsageError
+from ..cmd.errors import NotFoundError, UsageError, raise_from_api
 
 # The master-data subfolder descriptions (sub token, description) — the
 # order is the display order at /masterdata (list, create, delete
@@ -573,3 +576,190 @@ _DELETE_ROUTE = {
     "status": "content/status",
     "doc-category": "content/documentcategories",
 }
+
+
+# -- listing targets (ls/get <target> and ls *, plan 2026-12-30
+#    `plm-cli-ls-targets`) -------------------------------------------------------
+
+
+def _resolve_target(sess, target):
+    """Resolve a peek target (`ls <target>` / `get <target>`) against the
+    CURRENT location (absolute targets win, like in `cd`). Returns
+    (Location, context). The error mapping mirrors cli.py's single-shot
+    `_resolve_target`, with the listing vocabulary in the hint."""
+    try:
+        path = join_path(sess.location.path, target)
+        loc = Location.parse(path)
+        return loc, sess.model.resolve(loc)
+    except ApiError as exc:
+        raise_from_api(exc)
+    except NotFound as exc:
+        raise NotFoundError(str(exc))
+    except ModelError as exc:
+        raise UsageError(
+            str(exc),
+            "targets are paths below the current location "
+            "(see 'list *' for the sub-directories here)",
+        )
+
+
+def _entries(sess, loc):
+    """The cd-able targets below a location as (name, is_folder) pairs —
+    the read-only source of `ls *` (plan `2026-12-30-plm-cli-ls-targets`
+    §3.4, alternative B: deliberately independent of the context
+    renderers so the list/get render paths stay untouched). The names are
+    the bare path segments (no trailing slash); `is_folder` marks the
+    targets that are containers themselves (their own listing has
+    entries). Leaf kinds (mpn, sparts, spn, document, masterdata-entry,
+    …) yield no entries; an unresolvable location yields [] too."""
+    model = sess.model
+    kind = loc.kind
+    try:
+        ctx = model.resolve(loc)
+    except (ModelError, ApiError):
+        return []
+    if kind == "root":
+        return [(name, True) for name, _desc in ROOT_ENTRIES]
+    if kind == "parts":
+        out = [(_cat_seg(c), True) for c in model.categories() if c.get("name")]
+        if any(p.get("categoryId") is None for p in model.parts()):
+            out.append((UNCAT, True))
+        return out
+    if kind == "category":
+        cat_id = (ctx["category"] or {}).get("id")
+        return [
+            (p.get("ipn"), True)
+            for p in model.parts()
+            if (cat_id is None and p.get("categoryId") is None)
+            or p.get("categoryId") == cat_id
+        ]
+    if kind in ("part", "rev-part"):
+        return [("mparts", True), ("revs", True)]
+    if kind == "revs":
+        part = ctx["part"] or {}
+        out = []
+        for r in model.versions():
+            if r.get("part_id") != part.get("id"):
+                continue
+            ref = _seg_or_none(str(r.get("revisionTag") or "")) or str(r.get("id"))
+            if ref not in out:
+                out.append(ref)
+        return [(ref, True) for ref in out]
+    if kind == "revision":
+        # the sub-path vocabulary below a revision node (plan §2.1);
+        # `part` is a hard link to an object, not a sub-directory
+        return [
+            ("assigned", True),
+            ("assignable", True),
+            ("used-in", True),
+            ("docs", True),
+            ("part", False),
+        ]
+    if kind in ("assigned", "assignable", "used-in"):
+        rev_id = model.current_revision_id(ctx)
+        if kind == "assigned":
+            rows = model.bom_children(rev_id, ctx["variant_id"])
+        elif kind == "assignable":
+            rows = model.assignable(rev_id)
+        else:  # used-in
+            rows = model.used_in(rev_id)
+        return [
+            (_seg(c), True)
+            for c in rows
+            if c.get("part_ipn") and c.get("revisionTag")
+        ]
+    if kind == "docs":
+        docs = model.documents(model.current_revision_id(ctx))
+        out = []
+        for d in docs:
+            cid = d.get("categoryId")
+            if cid is None:
+                ref = UNCAT
+            else:
+                cat = model.find_doc_category(str(cid))
+                ref = _seg_or_none(str((cat or {}).get("name") or "")) or UNCAT
+            if ref not in out:
+                out.append(ref)
+        return [(ref, True) for ref in out]
+    if kind == "docs-cat":
+        docs = model.documents(model.current_revision_id(ctx))
+        cat = ctx["doc_category"]
+        out = []
+        for d in docs:
+            if (cat is None and d.get("categoryId") is None) or (
+                cat is not None
+                and str(d.get("categoryId")) == str(cat.get("id"))
+            ):
+                ref = (
+                    _seg_or_none(str(d.get("fileName") or "")) or str(d.get("id"))
+                )
+                out.append(ref)
+        return [(ref, False) for ref in out]
+    if kind == "bom-root":
+        return [
+            (_seg(n), True)
+            for n in model.bom_discovery()
+            if n.get("part_ipn") and n.get("revisionTag")
+        ]
+    if kind == "products":
+        return [
+            (_seg_or_none(str(p.get("name") or "")), True)
+            for p in model.products()
+            if p.get("name")
+        ]
+    if kind == "product":
+        return [
+            (_seg_or_none(str(v.get("name") or "")), True)
+            for v in model.variants_for_product(ctx["product"].get("id"))
+            if v.get("name")
+        ]
+    if kind == "variant":
+        root = model.revision_by_id(ctx["variant"].get("revisionId"))
+        if root is None:
+            return []
+        return [(_seg(root), True)]
+    if kind == "masterdata":
+        return [(sub, True) for sub in sorted(MASTERDATA_SUBS)]
+    if kind == "masterdata-sub":
+        long_sub = MASTERDATA_SUBS[loc.masterdata_sub][0]
+        out = []
+        for row in _md_rows(model, long_sub):
+            ref = _seg_or_none(str(row.get("name") or ""))
+            if ref and ref not in out:
+                out.append(ref)
+        return [(ref, False) for ref in out]
+    # leaf kinds: mpn, sparts, spn, document, masterdata-entry, …
+    return []
+
+
+def _list_star(sess):
+    """`ls *` (plan `2026-12-30-plm-cli-ls-targets`): one section per
+    sub-directory of the current location — a bold header + its one-level
+    entry names (Linux-style; nested directories stay closed). `-l` is
+    ignored (the output is fixed)."""
+    pal = sess.pal
+    folders = [
+        name for name, is_folder in _entries(sess, sess.location) if is_folder
+    ]
+    if not folders:
+        raise UsageError(
+            "no sub-directories at this location",
+            "'list *' lists the contents of the sub-directories here, one "
+            "level each (see 'list' for the plain listing)",
+        )
+    blocks = []
+    sections = []
+    for name in folders:
+        loc, _ctx = _resolve_target(sess, name)
+        names = [n for n, _folder in _entries(sess, loc)]
+        blocks.append(
+            pal.bold(name + "/")
+            + "\n"
+            + (
+                "\n".join(pal.blue(n) for n in names)
+                if names
+                else pal.dim("(no entries)")
+            )
+        )
+        sections.append({"name": name, "entries": names})
+    emit(sess, "\n\n".join(blocks), json_data={"sections": sections})
