@@ -565,6 +565,7 @@ class Model:
     REV_KINDS = (
         "revision",
         "assigned",
+        "assignable",
         "used-in",
         "docs",
         "docs-cat",
@@ -731,7 +732,7 @@ class Model:
     def revision_context(self, ctx):
         """The revision payload for a revision context (or None): the
         same object in every tree (plan 2026-12-30 §2.4)."""
-        if ctx["kind"] in ("revision", "assigned", "used-in", "rev-part"):
+        if ctx["kind"] in ("revision", "assigned", "assignable", "used-in", "rev-part"):
             return ctx["revision"]
         return None
 
@@ -742,6 +743,7 @@ class Model:
         if ctx["kind"] in (
             "revision",
             "assigned",
+            "assignable",
             "used-in",
             "rev-part",
             "docs",

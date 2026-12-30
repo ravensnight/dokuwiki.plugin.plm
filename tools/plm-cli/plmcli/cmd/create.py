@@ -24,9 +24,9 @@ server would default to inactive) and revision status id 1 (In
 Progress, like the plugin's auto revision).
 
 Keyword guards keep objects addressable: a revision tag `bom`/`docs`/
-`used-in`/`assigned`/`part` and an MPN number `sparts` would collide
-with sub-paths and are rejected (exit 1). The guards compare the RAW
-name (casefolded).
+`used-in`/`assigned`/`assignable`/`part` and an MPN number `sparts`
+would collide with sub-paths and are rejected (exit 1). The guards
+compare the RAW name (casefolded).
 
 Quoted names (R3 Change 4): a shell-quoted target segment carrying
 whitespace is taken VERBATIM as the name (IPN, tag, product/variant/
@@ -405,8 +405,9 @@ def _help_detail():
         "Changed 2026-12-29: the kind forms are gone - 'create part X', "
         "'create -o part X' and 'create revision tag=X' no longer work; the "
         "target path now carries the kind context. Reserved names: a "
-        "revision tag 'bom'/'docs'/'used-in'/'assigned'/'part' and an MPN "
-        "number 'sparts' are rejected (they would collide with sub-paths). "
+        "revision tag 'bom'/'docs'/'used-in'/'assigned'/'assignable'/'part' "
+        "and an MPN number 'sparts' are rejected (they would collide with "
+        "sub-paths). "
         "Creating a revision below an 'assigned' folder (create + assign in "
         "one step) is not supported - create under .../revs, then 'assign'."
     )
@@ -467,7 +468,7 @@ def cmd_create(sess, args, flags):
     kind_name = _derive_kind(parent)
     kind = _KIND_BY_NAME.get(kind_name) if kind_name else None
     if kind is None:
-        if parent.kind in ("assigned", "used-in", "rev-part"):
+        if parent.kind in ("assigned", "assignable", "used-in", "rev-part"):
             # creating a revision AND assigning it in one step is explicitly
             # out of scope (plan 2026-12-30 §5) - point at the two steps
             raise UsageError(
@@ -491,12 +492,14 @@ def cmd_create(sess, args, flags):
         "docs",
         "used-in",
         "assigned",
+        "assignable",
         "part",
     ):
         raise UsageError(
             "the revision tag '%s' is reserved" % name,
-            "it would collide with the <rev>/assigned|used-in|docs|part "
-            "sub-paths - the new revision would not be addressable",
+            "it would collide with the <rev>/assigned|assignable|used-in|"
+            "docs|part sub-paths - the new revision would not be "
+            "addressable",
         )
     if kind_name == "mpn" and name.casefold() == "sparts":
         raise UsageError(

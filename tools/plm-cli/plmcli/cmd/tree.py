@@ -9,7 +9,7 @@ from ..location import composite_segment
 
 def cmd_tree(sess, args, flags):
     loc, resolved = sess.location, sess.resolved
-    if loc.kind not in ("revision", "assigned", "used-in"):
+    if loc.kind not in ("revision", "assigned", "assignable", "used-in"):
         raise UsageError(
             "tree needs a revision context",
             "cd into a revision first (/parts/<cat>/<ipn>/revs/<tag>, "
