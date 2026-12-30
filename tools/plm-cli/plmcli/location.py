@@ -1,4 +1,5 @@
-"""Path model (filesystem metaphor) and object resolution (round 2).
+"""Path model (filesystem metaphor) and object resolution (round 2,
+unified revision grammar 2026-12-30).
 
 Path grammar (canonical):
 
@@ -12,26 +13,42 @@ Path grammar (canonical):
     /parts/<category>/<ipn>/mparts/<mpn>/sparts/<spn>  SPN object (one supplier row)
     /parts/<category>/<ipn>/revs                 the part's revisions
     /parts/<category>/<ipn>/revs/<tag>           revision (tag primary, numeric ID fallback)
-    /parts/<category>/<ipn>/revs/<tag>/bom       hard link -> /bom/<seg> (the canonical path)
-    /parts/<category>/<ipn>/revs/<tag>/docs      the revision's document categories
-    /parts/<category>/<ipn>/revs/<tag>/docs/<doc-category>
-    /parts/<category>/<ipn>/revs/<tag>/docs/<doc-category>/<doc>
-    /parts/<category>/<ipn>/revs/<tag>/used-in   the parent BOMs of the revision
     /bom                                         discovery: all revisions with a BOM
-    /bom/<seg>[/<seg>...]                        standalone part BOMs (always unfiltered)
+    /bom/<seg>                                   revision (root of a standalone BOM, unfiltered)
+    /bom/<seg>/assigned/<seg>[...]               nested revision BOMs (unfiltered)
     /products                                    products workspace
     /products/<name>                             product (its variants)
-    /products/<name>/<variant>                   variant (its root-revision entry)
-    /products/<name>/<variant>/<seg>[/<seg>...]  filtered variant BOMs
+    /products/<name>/<variant>                   variant (its tree's variant filter)
+    /products/<name>/<variant>/<seg>             revision (root revision, filtered)
+    /products/<name>/<variant>/<seg>/assigned/<seg>[...]  nested (filtered)
     /masterdata                                  master data area
     /masterdata/<sub>                            pcats, firms, ctypes, dcats, stats
     /masterdata/<sub>/<name>                     one master data entry (enum row)
 
+**One revision object everywhere.** A revision is the same object in the
+parts tree, under /bom and under a product tree — and under EVERY revision
+node the same sub-path vocabulary applies (plan 2026-12-30 §2.1):
+
+    <rev>/assigned            BOM children (folder; cd-able children)
+    <rev>/assigned/<seg>      the child revision over this unique edge
+    <rev>/used-in             the parent BOMs (folder; reverse edges)
+    <rev>/used-in/<seg>       the parent revision over this edge
+    <rev>/docs/...            documents (unchanged docs grammar)
+    <rev>/part                hard link -> /parts/<cat>/<ipn>
+
+`assigned`/`used-in` nest arbitrarily: `<seg>/assigned/<seg>/assigned/<seg>`
+is a valid three-level chain. The segments below a tree root and below
+`assigned`/`used-in` are composite BOM segments `<IPN> - <Tag>` (tags are
+not part-unique, so the path carries both). The variant filter is a
+property of the tree root (/bom = unfiltered, /products/<name>/<variant> =
+filtered), not of the node — it passes through every `assigned` step.
+
+Hard cut (2026-12-30): the old forms are gone — the flat `/bom/<seg>/<seg>`
+chains and the `<tag>/bom` hard link raise a ModelError pointing at the new
+form.
+
 In the **parts workspace** a revision is addressed by its **tag** (the
 numeric revision ID is the fallback), resolved within the part's revisions.
-In the **BOM workspaces** a node is **one composite segment**
-`<IPN> - <Tag>`: the schema enforces uniqueness of the IPN but not of the
-tag, so the BOM path carries both.
 
 Every path segment is the *sanitized* form (shell-safe, no quoting needed)
 used **everywhere** - `pwd`, `list`, `tree`, `used-in`, completion, error
@@ -56,7 +73,7 @@ from dataclasses import dataclass, field
 
 ROOT_ENTRIES = [
     ("parts", "parts workspace: /parts/<category>/<ipn>/revs/<tag>"),
-    ("bom", "BOM workspace: discovery + standalone part BOMs (unfiltered)"),
+    ("bom", "BOM workspace: discovery + revision BOM trees (unfiltered)"),
     ("products", "products workspace: /products/<name>/<variant>"),
     ("masterdata", "master data: pcats, firms, ctypes, dcats, stats"),
 ]
@@ -72,6 +89,11 @@ MASTERDATA_SUBS = {
 
 # the folder name for objects without a (document) category
 UNCAT = "_uncategorized"
+
+# The sub-path vocabulary under EVERY revision node (plan 2026-12-30 §2.1):
+# the same entry points wherever a revision appears in a tree. The keyword
+# guards in cmd/create.py keep new objects from colliding with these names.
+REV_SUBPATHS = ("assigned", "used-in", "docs", "part")
 
 
 class ModelError(Exception):
@@ -118,8 +140,13 @@ class Location:
     spn: str = ""  # SPN number (raw segment) of a single supplier row
     doc_cat: str = ""  # sanitized doc-category name, numeric ID or _uncategorized
     doc: str = ""  # sanitized file name or numeric docId
-    # BOM (both /bom and the product trees)
-    bom_path: list = field(default_factory=list)  # composite segments below the BOM root
+    # BOM/product trees: root_seg is the composite <IPN> - <Tag> segment
+    # directly below the tree root (/bom/<root_seg> or
+    # /products/<name>/<variant>/<root_seg>); edge_steps carries the
+    # <rev>/assigned|used-in/<seg> chain below it as (direction, composite
+    # segment) pairs in path order (direction ∈ {"assigned", "used-in"}).
+    root_seg: str = ""
+    edge_steps: list = field(default_factory=list)
     # /products tree
     product_name: str = ""
     variant_name: str = ""
@@ -141,82 +168,15 @@ class Location:
             return
         head = segs[0]
         if head == "parts":
-            if len(segs) == 1:
-                self.kind = "parts"
-                return
-            self.category = segs[1]
-            if len(segs) == 2:
-                self.kind = "category"
-                return
-            self.part_ipn = segs[2]
-            if len(segs) == 3:
-                self.kind = "part"
-                return
-            if segs[3] == "mparts":
-                if len(segs) == 4:
-                    self.kind = "mparts"
-                    return
-                self.mpn = segs[4]
-                if len(segs) == 5:
-                    self.kind = "mpn"
-                    return
-                if segs[5] != "sparts":
-                    raise ModelError("unknown path segment: %s" % "/".join(segs[5:]))
-                if len(segs) == 6:
-                    self.kind = "sparts"
-                    return
-                self.spn = segs[6]
-                if len(segs) == 7:
-                    self.kind = "spn"
-                    return
-                raise ModelError("an SPN row has no children: %s" % "/".join(segs[7:]))
-            if segs[3] != "revs":
-                raise ModelError(
-                    "unknown path segment: %s (expected 'mparts' or 'revs')" % segs[3]
-                )
-            if len(segs) == 4:
-                self.kind = "revs"
-                return
-            self.rev_ref = segs[4]
-            if len(segs) == 5:
-                self.kind = "revision"
-                return
-            if segs[5] == "bom":
-                if len(segs) == 6:
-                    self.kind = "rev-bom"
-                    return
-                raise ModelError(
-                    "the BOM lives at the canonical path /bom/<seg>[/<seg>...] "
-                    "(the 'bom' entry under a revision only links to it)"
-                )
-            if segs[5] == "docs":
-                if len(segs) == 6:
-                    self.kind = "docs"
-                    return
-                self.doc_cat = segs[6]
-                if len(segs) == 7:
-                    self.kind = "docs-cat"
-                    return
-                self.doc = segs[7]
-                if len(segs) == 8:
-                    self.kind = "document"
-                    return
-                raise ModelError("unknown path segment: %s" % "/".join(segs[8:]))
-            if segs[5] == "used-in":
-                if len(segs) == 6:
-                    self.kind = "used-in"
-                    return
-                raise ModelError("used-in has no children")
-            raise ModelError(
-                "unknown path segment: %s (expected 'bom', 'docs' or 'used-in')"
-                % segs[5]
-            )
+            self._classify_parts(segs)
+            return
         if head == "bom":
             if len(segs) == 1:
                 self.kind = "bom-root"
                 return
-            self.bom_path = list(segs[1:])
-            self.kind = "bom"
+            self.root_seg = segs[1]
+            self.kind = "revision"
+            self._revision_subtree(segs[2:], flat_base=True)
             return
         if head == "products":
             if len(segs) == 1:
@@ -230,8 +190,9 @@ class Location:
             if len(segs) == 3:
                 self.kind = "variant"
                 return
-            self.bom_path = list(segs[3:])
-            self.kind = "bom"
+            self.root_seg = segs[3]
+            self.kind = "revision"
+            self._revision_subtree(segs[4:], flat_base=True)
             return
         if head == "masterdata":
             if len(segs) == 1:
@@ -255,22 +216,144 @@ class Location:
             )
         raise ModelError("unknown location: %s" % self.path)
 
-    @property
-    def in_bom(self):
-        return self.kind in ("bom", "rev-bom")
+    def _classify_parts(self, segs):
+        """The /parts tree: category / part / mparts chain (unchanged) plus
+        the revs/ revision node and its unified sub-path subtree."""
+        self.category = segs[1]
+        if len(segs) == 2:
+            self.kind = "category"
+            return
+        self.part_ipn = segs[2]
+        if len(segs) == 3:
+            self.kind = "part"
+            return
+        if segs[3] == "mparts":
+            if len(segs) == 4:
+                self.kind = "mparts"
+                return
+            self.mpn = segs[4]
+            if len(segs) == 5:
+                self.kind = "mpn"
+                return
+            if segs[5] != "sparts":
+                raise ModelError("unknown path segment: %s" % "/".join(segs[5:]))
+            if len(segs) == 6:
+                self.kind = "sparts"
+                return
+            self.spn = segs[6]
+            if len(segs) == 7:
+                self.kind = "spn"
+                return
+            raise ModelError("an SPN row has no children: %s" % "/".join(segs[7:]))
+        if segs[3] != "revs":
+            raise ModelError(
+                "unknown path segment: %s (expected 'mparts' or 'revs')" % segs[3]
+            )
+        if len(segs) == 4:
+            self.kind = "revs"
+            return
+        self.rev_ref = segs[4]
+        self.kind = "revision"
+        self._revision_subtree(segs[5:], flat_base=False)
+
+    def _revision_subtree(self, rest, flat_base):
+        """Walk the sub-path vocabulary under a revision node (plan §2.1):
+        `assigned` / `used-in` / `docs` / `part`, nesting arbitrarily.
+
+        `assigned`/`used-in` are folders when they end the path (or are
+        followed by nothing); followed by a non-vocabulary segment they take
+        that segment as an edge child and the walk continues under the edge
+        node (a revision again). The folders themselves are leaves.
+
+        `flat_base` marks the /bom and product trees, whose OLD flat
+        `<seg>/<seg>` chains (a child segment directly below the root) get
+        the hard-cut error instead of the generic unknown-segment one.
+        """
+        i = 0
+        n = len(rest)
+        while i < n:
+            seg = rest[i]
+            if seg == "bom":
+                raise ModelError(
+                    "the 'bom' link is gone - a revision's BOM children live "
+                    "at 'assigned' (use '<rev>/assigned/<child>')"
+                )
+            if seg == "assigned":
+                i += 1
+                if i < n and rest[i] not in REV_SUBPATHS:
+                    self.edge_steps.append(("assigned", rest[i]))
+                    i += 1
+                    continue
+                if i != n:
+                    raise ModelError(
+                        "the 'assigned' folder has no sub-folders "
+                        "(expected 'assigned', 'used-in', 'docs' or 'part')"
+                    )
+                self.kind = "assigned"
+                return
+            if seg == "used-in":
+                i += 1
+                if i < n and rest[i] not in REV_SUBPATHS:
+                    self.edge_steps.append(("used-in", rest[i]))
+                    i += 1
+                    continue
+                if i != n:
+                    raise ModelError(
+                        "the 'used-in' folder has no sub-folders "
+                        "(expected 'assigned', 'used-in', 'docs' or 'part')"
+                    )
+                self.kind = "used-in"
+                return
+            if seg == "docs":
+                self._classify_docs(rest[i:])
+                return
+            if seg == "part":
+                if i + 1 != n:
+                    raise ModelError(
+                        "the 'part' link has no children: %s" % "/".join(rest[i + 1 :])
+                    )
+                self.kind = "rev-part"
+                return
+            # not part of the vocabulary
+            if flat_base and i == 0 and not self.edge_steps:
+                raise ModelError(
+                    "the flat '%s/%s' chain is gone - use '%s/assigned/%s'"
+                    % (self.root_seg, seg, self.root_seg, seg)
+                )
+            raise ModelError(
+                "unknown path segment: %s (expected 'assigned', 'used-in', "
+                "'docs' or 'part')" % seg
+            )
+
+    def _classify_docs(self, segs):
+        """The docs grammar under a revision node (unchanged): docs,
+        docs/<doc-category>, docs/<doc-category>/<doc> - terminal."""
+        if len(segs) == 1:
+            self.kind = "docs"
+            return
+        self.doc_cat = segs[1]
+        if len(segs) == 2:
+            self.kind = "docs-cat"
+            return
+        self.doc = segs[2]
+        if len(segs) == 3:
+            self.kind = "document"
+            return
+        raise ModelError("unknown path segment: %s" % "/".join(segs[3:]))
 
     @property
     def in_revision(self):
-        """True where a revision is the current object (docs/used-in are
-        below the revision, a BOM node is a revision with its BOM context)."""
+        """True where a revision is the current object: the revision itself
+        (with or without edge steps), the folders below it (assigned/,
+        used-in/, docs/) and the documents. `rev-part` is a hard link to a
+        PART, not to a revision context."""
         return self.kind in (
             "revision",
-            "rev-bom",
+            "assigned",
+            "used-in",
             "docs",
             "docs-cat",
             "document",
-            "used-in",
-            "bom",
         )
 
     def parent(self):
