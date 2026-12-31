@@ -19,7 +19,8 @@ rendering directly):
 
     list_content(sess, long)      # the `list` renderer for this context's kinds
     current_json(sess)            # the `get` data object (cmd/get.py renders it)
-    do_set(sess, args, flags)     # the `set` handler
+    do_set(sess, fields, flags)   # the `set` handler (fields: dict[str, str],
+                                  # parsed + roughly validated by cmd/set.py)
     delete_info(sess, loc, tctx)  # the `delete` Target (contract: delete_info)
 
 Import rules (AGENTS.md §3.1): `..session` names only from above the
@@ -48,42 +49,42 @@ from .shared import (
     Target,
     _DELETE_ROUTE,
     _MD_SUB_KIND,
-    _announce_move,
+    _announce_set_move,
     _current_refs_object,
     _emit_listing,
     _find_company_type,
     _finish,
     _md_rows,
-    _normalize,
-    _rewrite_location,
-    _single_value,
-    _subcommand,
 )
 
 # R3 Change 3 (plan 2026-12-29-plm-cli-delete-set-quoting): master-data
 # entries are set AT their entry location (/masterdata/<sub>/<name>, kind
 # `masterdata-entry`); the old kind-token form (set category <name> … at
 # a masterdata-sub folder) is gone. The table maps the resolved enum
-# (sess.resolved["masterdata_sub"], long form) to its settable fields:
-# companies have no active/sortorder column; the composite/
-# rohsRequired/reachRequired flags belong to part categories only
-# (wrong flag on wrong enum -> exit 1 with a hint).
+# (sess.resolved["masterdata_sub"], long form) to its settable fields —
+# the names `get` reads (plan 2026-12-31 set-fields: `description`, not
+# the old `desc` subcommand): companies have no active/sortorder column;
+# the composite/rohsRequired/reachRequired flags belong to part
+# categories only (wrong flag on wrong enum -> exit 1 with a hint).
 _MD_ENTRY_FIELDS = {
     "categories": (
         "name",
-        "desc",
+        "description",
         "active",
         "sortorder",
         "composite",
         "rohsRequired",
         "reachRequired",
     ),
-    "companies": ("name", "desc"),
-    "companytypes": ("name", "desc", "active", "sortorder"),
-    "documentcategories": ("name", "desc", "active", "sortorder"),
-    "status": ("name", "desc", "active", "sortorder"),
+    "companies": ("name", "description"),
+    "companytypes": ("name", "description", "active", "sortorder"),
+    "documentcategories": ("name", "description", "active", "sortorder"),
+    "status": ("name", "description", "active", "sortorder"),
 }
 _MD_CAT_ONLY = ("composite", "rohsRequired", "reachRequired")
+# The 0/1 flag fields (all enums share the validation; only categories
+# carry the _MD_CAT_ONLY ones).
+_MD_FLAG_FIELDS = ("active",) + _MD_CAT_ONLY
 
 
 # -- list (cmd/list.py) ----------------------------------------------------------
@@ -228,13 +229,14 @@ def current_json(sess):
 # -- set (cmd/set.py) -------------------------------------------------------------
 
 
-def _set_masterdata_entry(sess, args):
-    """`set <sub>=<value>` at a master-data entry location
-    (/masterdata/<sub>/<name>, R3 Change 3): name=/desc/active=/
-    sortorder= on every enum; composite=/rohsRequired=/reachRequired= on
-    part categories only. `name=` renames the entry (the raw value - a
-    quoted name keeps its spaces), checks the enum list for collisions
-    (exit 3) and rewrites the location to the new RAW segment.
+def _set_masterdata_entry(sess, kv):
+    """The master-data entry fields (plan 2026-12-31 set-fields — the
+    names `get` reads): name=/description=/active=/sortorder= on every
+    enum; composite=/rohsRequired=/reachRequired= on part categories
+    only. All given fields ride in ONE PUT. `name=` renames the entry
+    (the raw value - a quoted name keeps its spaces), checks the enum
+    list for collisions (exit 3) and is announced peek-aware with the
+    new RAW path.
     The enum PUTs are partial (every service field is isset()-guarded;
     the category service reads `name` unguarded, so the live name rides
     along); the company PUT is NOT partial (PlmMgrCompanies::update
@@ -247,9 +249,10 @@ def _set_masterdata_entry(sess, args):
     view = MASTERDATA_SUBS[loc.masterdata_sub][1]
     allowed = _MD_ENTRY_FIELDS[long_sub]
 
-    # Friendly hints when the flag belongs to another enum (exit 1).
-    if args:
-        key = args[0].split("=", 1)[0]
+    changes = {}
+    for key in sorted(kv):
+        value = kv[key]
+        # Friendly hints when the field belongs to another enum (exit 1).
         if key not in allowed:
             if key in _MD_CAT_ONLY:
                 raise UsageError(
@@ -259,55 +262,48 @@ def _set_masterdata_entry(sess, args):
             if key in ("active", "sortorder"):
                 raise UsageError(
                     "the company table has no %s column" % key,
-                    "companies support name= and desc only",
+                    "companies support name= and description= only",
                 )
-
-    sub, rest = _subcommand(
-        _normalize(args, allowed), allowed, "a master-data entry"
-    )
-
-    if sub == "desc":
-        # Free text (two-token form) or desc=<text> (single token), like
-        # the part/document `desc` handling.
-        if len(rest) == 1 and rest[0].startswith("desc="):
-            text = rest[0].split("=", 1)[1]
-        else:
-            text = " ".join(rest).strip()
-        if not text:
             raise UsageError(
-                "set desc needs text",
-                "e.g. set desc an electronic part",
+                "unknown field '%s' for this enum" % key,
+                "valid fields: %s" % ", ".join(allowed),
             )
-        changes = {"description": text}
-    elif sub == "name":
-        value = _single_value(sub, rest)
-        if not value.strip():
-            raise UsageError("set name needs a value")
-        # Collision check against the enum list (the server does not
-        # enforce uniqueness): the same name (casefolded, raw) -> exit 3
-        # (own row excluded by id).
-        for row in _md_rows(model, long_sub):
-            if str(row.get("id")) == str(entry.get("id")):
-                continue
-            if match_name(value, row.get("name")):
-                raise NotFound(
-                    "a master-data entry named '%s' already exists (id %s)"
-                    % (row.get("name"), row.get("id"))
+        if key == "description":
+            text = value.strip()
+            if not text:
+                raise UsageError(
+                    "set description needs text",
+                    "e.g. set description=an electronic part",
                 )
-        changes = {"name": value}
-    elif sub in ("active",) + _MD_CAT_ONLY:
-        value = _single_value(sub, rest)
-        if value not in ("0", "1"):
-            raise UsageError("%s must be 0 or 1" % sub, "got '%s'" % value)
-        changes = {sub: int(value)}
-    else:  # sortorder
-        value = _single_value(sub, rest)
-        bare = value[1:] if value.startswith("-") else value
-        if not bare.isdigit():
-            raise UsageError(
-                "sortorder must be an integer", "got '%s'" % value
-            )
-        changes = {"sortorder": int(value)}
+            changes["description"] = text
+        elif key == "name":
+            if not value.strip():
+                raise UsageError("set name needs a value")
+            # Collision check against the enum list (the server does not
+            # enforce uniqueness): the same name (casefolded, raw) ->
+            # exit 3 (own row excluded by id).
+            for row in _md_rows(model, long_sub):
+                if str(row.get("id")) == str(entry.get("id")):
+                    continue
+                if match_name(value, row.get("name")):
+                    raise NotFound(
+                        "a master-data entry named '%s' already exists (id %s)"
+                        % (row.get("name"), row.get("id"))
+                    )
+            changes["name"] = value
+        elif key in _MD_FLAG_FIELDS:
+            if value not in ("0", "1"):
+                raise UsageError(
+                    "%s must be 0 or 1" % key, "got '%s'" % value
+                )
+            changes[key] = int(value)
+        else:  # sortorder
+            bare = value[1:] if value.startswith("-") else value
+            if not bare.isdigit():
+                raise UsageError(
+                    "sortorder must be an integer", "got '%s'" % value
+                )
+            changes["sortorder"] = int(value)
 
     if long_sub == "companies":
         # The company PUT is NOT partial: send the full live payload
@@ -337,28 +333,31 @@ def _set_masterdata_entry(sess, args):
         + ", ".join("%s=%s" % (k, v) for k, v in changes.items())
     )
     if "name" in changes:
+        # peek-aware: in target mode (`set <target> …`) the session stays
+        # put and only the new path is reported (plan 2026-12-31 §3.2);
+        # a name that is not a usable path segment (ModelError) leaves
+        # the session untouched (the write already succeeded).
+        derived = None
         try:
-            new = _rewrite_location(
-                sess,
-                "/masterdata/%s/%s"
-                % (
-                    loc.masterdata_sub,
-                    path_segment(str(changes["name"])),
-                ),
+            derived = "/masterdata/%s/%s" % (
+                loc.masterdata_sub,
+                path_segment(str(changes["name"])),
             )
         except ModelError:
-            new = None
-        text = _announce_move(text, pal, new)
+            derived = None
+        text = _announce_set_move(sess, text, derived)
     emit(sess, text, json_data=result)
 
 
-def do_set(sess, args, flags):
-    """The `set` hook: change one attribute of a master-data entry
-    (name=/desc/active=/sortorder= on every enum; categories also
+def do_set(sess, fields, flags):
+    """The `set` hook (contract: `do_set(sess, fields, flags)`, fields a
+    dict parsed + roughly validated by cmd/set.py — plan 2026-12-31
+    set-fields): change master-data entry attributes (name=/description=
+    /active=/sortorder= on every enum; categories also
     composite=/rohsRequired=/reachRequired=)."""
     kind = sess.location.kind
     if kind == "masterdata-entry":
-        _set_masterdata_entry(sess, args)
+        _set_masterdata_entry(sess, fields)
     else:
         raise UsageError("'set' does not apply to %s locations" % kind)
 

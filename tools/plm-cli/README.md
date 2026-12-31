@@ -239,7 +239,7 @@ segments; `pwd` always shows the full canonical path.
 | `search <text>` | substring search over part IPNs/descriptions + product names |
 | `create <target> [key=value …]` | create an object mkdir-style: the target's last segment is the name, the parent folder decides the kind (write) |
 | `delete <target> [--yes]` | delete the single object at a target path, resolved like a `create` target (write) |
-| `set <subcommand> [KEY=VALUE ...]` | change one attribute of the current part/revision/document/product/variant/BOM edge/MPN row/master-data entry (write) |
+| `set [target] KEY=VALUE [...]` | change attributes of the current part/revision/document/product/variant/BOM edge/MPN row/master-data entry — the field names are the ones `get` reads; `set <target> KEY=VALUE …` peeks at a target like `get <target>` does (write) |
 | `upload [category=<name\|id>] <src>...` | import local files or http(s) URLs as documents of the current revision (write) |
 | `assign <node> [--qty N] [--des D1,D2,...] [--variants NAME,...]` | upsert a BOM child of the current revision (write) |
 | `remove <node>` | remove a BOM child from the current revision (write) |
@@ -346,18 +346,27 @@ single-shot requires `--yes` (checked before any request — a `delete`
 without `--yes` exits 1 with a hint). Deleting the object of the current
 location (or one below it) moves you to a parent (`location now: …`).
 
-`set` adapts its subcommands to what you are standing on:
+`set` is **field-oriented**: `set field=value …` changes attributes of
+what you are standing on, and the field names are exactly the ones `get`
+reads. Several fields ride in one call; a value carrying spaces needs
+shell quoting (`set description="10k resistor 1%"`). `set <target>
+field=value …` works from anywhere — the target is resolved like a
+`get <target>` target (PEEK: the session stays put), so a rename there
+only reports `new path: …` instead of moving. The old subcommand forms
+(`set rohs status=…`, `set tag=`, `set desc <text>`, `set qty=`,
+`set variants=`, `set category=`, `set company=`) are gone (breaking
+change 2026-12-31).
 
-| Context | Subcommands |
+| Context | Fields |
 |---|---|
-| part (`/parts/<cat>/<ipn>`) | `set desc <text>` · `set ipn=<new>` · `set category=<name\|id>` |
-| revision (ANY tree: `…/revs/<tag>`, `/bom/<seg>`, `/products/<name>/<variant>/<seg>`) | `set rohs status=<s> [comment=<c>]` · `set reach status=<s> [comment=<c>]` · `set tag=<tag>` · `set status=<name\|id>` |
-| document (`…/docs/<cat>/<doc>`) | `set category=<name\|id>` · `set fileName=<name>` |
-| product (`/products/<name>`) | `set desc <text>` · `set name=<new>` |
-| variant (`/products/<prod>/<var>`) | `set desc <text>` · `set name=<new>` |
-| BOM edge (`<parent>/assigned/<child>` or `<child>/used-in/<parent>`) | the revision fields **plus** `set qty=<n>` · `set designators=<D1,D2,...>` · `set variants=<NAME,...>` (the attributes of the unique link you stand on) |
-| MPN row (`…/mparts/<mpn>`) | `set desc <text>` · `set url=<url>` · `set mpn=<new>` · `set company=<name\|id>` |
-| master-data entry (`/masterdata/<sub>/<name>`) | `set desc <text>` · `set name=<new>` · `active=0\|1` · `sortorder=<n>` (part categories also: `composite=0\|1` · `rohsRequired=0\|1` · `reachRequired=0\|1`; companies: `name`/`desc` only) |
+| part (`/parts/<cat>/<ipn>`) | `set description=<text>` · `set ipn=<new>` · `set categoryId=<name\|id>` |
+| revision (ANY tree: `…/revs/<tag>`, `/bom/<seg>`, `/products/<name>/<variant>/<seg>`) | `set revisionTag=<tag>` · `set status=<name\|id>` · `set rohsStatus=<s>` · `set rohsComment=<c>` · `set reachStatus=<s>` · `set reachComment=<c>` · `set logo=<file>` (standalone upload — cannot be combined with other fields) |
+| document (`…/docs/<cat>/<doc>`) | `set categoryId=<name\|id>` · `set fileName=<name>` |
+| product (`/products/<name>`) | `set description=<text>` · `set name=<new>` |
+| variant (`/products/<prod>/<var>`) | `set description=<text>` · `set name=<new>` |
+| BOM edge (`<parent>/assigned/<child>` or `<child>/used-in/<parent>`) | the revision fields **plus** `set quantity=<n>` · `set designators=<D1,D2,...>` · `set variantIDs=<NAME,...>` (the attributes of the unique link you stand on) |
+| MPN row (`…/mparts/<mpn>`) | `set description=<text>` · `set url=<url>` · `set mpn=<new>` · `set manufacturerId=<name\|id>` (or the name-only shorthand `set manufacturerName=<name>`) |
+| master-data entry (`/masterdata/<sub>/<name>`) | `set description=<text>` · `set name=<new>` · `active=0\|1` · `sortorder=<n>` (part categories also: `composite=0\|1` · `rohsRequired=0\|1` · `reachRequired=0\|1`; companies: `name`/`description` only) |
 
 Master-data entries are set AT the entry (`cd /masterdata/pcats/ELP`,
 then `set active=0` — the old kind-token form `set category ELP active=0`
@@ -367,9 +376,12 @@ inactive enum entries (e.g. a category set to `active=0` in the web UI and
 back to `1` here) — and the only path to rename one.
 
 Compliance status values: `unknown`, `auto_conform`, `reviewed_conform`,
-`non_conform`. The last two require a comment — the server rejects them
-without one (exit 4 with its message). Categories cannot be cleared via the
-API; empty category values are rejected client-side (exit 1).
+`non_conform` — settable via `rohsStatus=`/`reachStatus=`. The comments
+are settable fields themselves (`set rohsComment=<c>` /
+`set reachComment=<c>`; an empty value clears the comment).
+`reviewed_conform`/`non_conform` require a comment — the server rejects
+them without one (exit 4 with its message). Categories cannot be cleared
+via the API; empty category values are rejected client-side (exit 1).
 
 `upload` takes local files and http(s) URLs, one request per file; the
 optional `category=` key takes a document-category name or id, without it
@@ -385,26 +397,30 @@ variant assignments (omit both to keep the current ones).
 Standing *on* a BOM edge (`<parent>/assigned/<child>` or
 `<child>/used-in/<parent>` — the edge context is the unique link you
 stand on) you can change the link attributes with `set` on top of the
-revision fields: `set qty=<n>` (must be >= 1 — `qty=0` would delete the
-row, use `remove` for that), `set designators=<D1,D2,...>` (an empty
-value clears the column) and `set variants=<NAME,...>` (replaces the
-node's variant assignments, at least one name). The old flat
+revision fields: `set quantity=<n>` (must be >= 1 — `quantity=0` would
+delete the row, use `remove` for that), `set designators=<D1,D2,...>` (an
+empty value clears the column) and `set variantIDs=<NAME,...>` (replaces
+the node's variant assignments, at least one name). An edge node with
+both field families does two PUTs (one per endpoint), each with its own
+confirmation in the interactive shell. The old flat
 `/bom/<root>/<child>` form is gone (breaking change 2026-12-30) — drill
 down with `<seg>/assigned/<seg>` steps instead.
 
 Standing *on* an MPN row (`/parts/<cat>/<ipn>/mparts/<mpn>`) you can
-change the row itself with `set`: `set desc <text>`, `set url=<url>` (a
-non-empty URL must use http(s); `set url=` with an empty value clears the
-URL), `set mpn=<new>` and `set company=<name|id>` (the manufacturer). The
-MPN number is sent with every update (the server requires it); MPN numbers
-are globally unique and a part may only carry one row per manufacturer —
-a duplicate is rejected by the server (exit 4 with its message). The
-supplier rows of the MPN are a collection below it (`…/sparts`), not an
-attribute of the row.
+change the row itself with `set`: `set description=<text>`, `set
+url=<url>` (a non-empty URL must use http(s); `set url=` with an empty
+value clears the URL), `set mpn=<new>` and `set manufacturerId=<name|id>`
+(or `set manufacturerName=<name>` — the manufacturer). The MPN number is
+sent with every update (the server requires it); MPN numbers are globally
+unique and a part may only carry one row per manufacturer — a duplicate is
+rejected by the server (exit 4 with its message). The supplier rows of the
+MPN are a collection below it (`…/sparts`), not an attribute of the row.
 
-`set tag=`, `set ipn=`, `set category=` (on a part), `set name=`
-(product/variant/master-data entry) and `set mpn=` (MPN row) move you to
-the new path (`location now: …`); the caches are cleared after every write.
+`set revisionTag=`, `set ipn=`, `set categoryId=` (on a part),
+`set name=` (product/variant/master-data entry) and `set mpn=` (MPN row)
+move you to the new path (`location now: …`); in target mode
+(`set <target> …`) the session stays put and the new path is only reported
+(`new path: …`). The caches are cleared after every write.
 
 In the interactive shell, write commands (`create`, `delete`, `set`,
 `upload`, `assign`, `remove`) are confirmed before the request is sent

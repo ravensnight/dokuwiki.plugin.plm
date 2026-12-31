@@ -38,7 +38,7 @@ together.
 |---|---|
 | `plmcli/cli.py` | arg parsing, REPL bootstrap, single-shot dispatch, `path_first` path extraction |
 | `plmcli/shell.py` | interactive REPL: prompt (path rendered through `colorize_path`, abbreviated to the last 3 segments), readline tab-completion (the revision sub-path vocabulary below a revision node mirrors `REV_SUBPATHS`; `candidates` is a leaf — no child tokens; a later word carrying a `/` is completed at EVERY depth via `_absolute_candidates`/`_relative_candidates` — the prefix's own location, relative anchored at the current one, so `ls revs/R<tab>` → `revs/Rev.\ A`), command loop, confirm wiring. Completion is RAW-segment based (hard cut 2026-12-31): the readline delims carry NO space, the completer parses the word run escape-aware itself (`_scan_tokens`/`_plain_word` — `\ ` escapes and quoted spans are not word boundaries, unbalanced quotes never crash) and inserts candidates backslash-escaped (`_escape_token`), re-attaching the head words verbatim |
-| `plmcli/session.py` | `Session` dataclass, `parse_flags`, `emit`, shared render/confirm helpers, `COMPLIANCE_STATUSES`, REGISTRY assembly, `find_command`/`match_command`/`check_context`/`dispatch` |
+| `plmcli/session.py` | `Session` dataclass (incl. `target_peek` — the `set <target>` peek flag, plan `2026-12-31-plm-cli-set-fields`), `parse_flags`, `emit`, shared render/confirm helpers, `COMPLIANCE_STATUSES`, REGISTRY assembly, `find_command`/`match_command`/`check_context`/`dispatch` |
 | `plmcli/api.py` | `PlmClient` (HTTP, `get`/`put_json`/`post_json`/`post_multipart`/`delete`/`fetch_file`, response cache + `clear_caches`) and `ApiError` |
 | `plmcli/config.py` | config resolution (flags > env `PLM_CLI_*` > config file), `Config`, `ConfigError`; `Config.colors` carries the raw optional `colors` override block (a non-object block is a `ConfigError`, per-key merges happen in `display.build_palette`) |
 | `plmcli/location.py` | `Location` (path → `kind` + segments + `root_seg`/`edge_steps`), `Location.seg_kinds()` (the per-segment object-kind color key, derived from the parse grammar + `REV_SUBPATHS` — kept next to `_classify` so grammar and colors change together), `path_segment` (RAW validation: non-empty, not whitespace-only, not `.`/`..`, no `/` — never rewrites), `quote_segment` (double-quote display for blank-carrying names in `ls` listings), `composite_segment` (RAW `<ipn> - <tag>`), `join_path`, `REV_SUBPATHS`, `ModelError`/`NotFound` — the path grammar of plan 2026-12-30 (§7), raw segments since 2026-12-31 |
@@ -50,7 +50,7 @@ together.
 | `plmcli/cmd/command.py` | the `Command` dataclass (self-contained, §3) |
 | `plmcli/cmd/errors.py` | the `CommandError` hierarchy + `raise_from_api` (self-contained, §3) |
 | `plmcli/contexts/` | one module per object type (root of the unification plan 2026-12-30): the per-kind logic (`list`/`get`/`set`/`create`/delete info, revision: upload/assign/remove/tree); `cmd/` keeps parsing + registry and dispatches via `contexts.for_kind(kind)` (see §3) |
-| `plmcli/contexts/shared.py` | helpers used by more than one context (listing emitter, segment builders incl. `_node_label`, set parsing, location rewrite, resolvers incl. `_resolve_variant` — both also consumed by `cmd/assign.py`, BOM-node builder, create finisher) plus the read-only listing-target helpers of plan `2026-12-30-plm-cli-ls-targets` (`_resolve_target`, `_entries`, `_list_star` — `ls <target>`/`get <target>`/`ls *`); the `_seg` collision is resolved (`_seg` = BOM-node builder, `_seg_or_none` = the old delete.py name builder) |
+| `plmcli/contexts/shared.py` | helpers used by more than one context (listing emitter, segment builders incl. `_node_label`, location rewrite — `_validate_relocation`/`_rewrite_location`/`_announce_move` + the peek-aware set announcement `_announce_set_move` (plan `2026-12-31-plm-cli-set-fields`; the old set-parse helpers `_subcommand`/`_single_value`/`_normalize`/`_kv` are gone with the field-oriented `set` — field parsing lives in `cmd/set.py`) —, resolvers incl. `_resolve_variant` — both also consumed by `cmd/assign.py`, BOM-node builder, create finisher) plus the read-only listing-target helpers of plan `2026-12-30-plm-cli-ls-targets` (`_resolve_target`, `_entries`, `_list_star` — `ls <target>`/`get <target>`/`ls *`, and the `set <target>` peek); the `_seg` collision is resolved (`_seg` = BOM-node builder, `_seg_or_none` = the old delete.py name builder) |
 
 ### 2.1 The object-kind color system (plan 2026-12-30 object-colors)
 
@@ -113,7 +113,10 @@ call the hook the context offers. The kind → module table and the lazy
 **Hooks (the implemented contract):** each context module offers the
 hooks its object type supports — `list_content(sess, long)` (`list`),
 `current_json(sess)` (the `get` data; the human-readable rendering stays
-in `cmd/get.py::_human`), `do_set(sess, args, flags)` (`set`),
+in `cmd/get.py::_human`), `do_set(sess, fields, flags)` (`set` — `fields`
+a `dict[str, str]` parsed + roughly validated by `cmd/set.py`, plan
+`2026-12-31-plm-cli-set-fields`: the context handler does value
+resolution, fine validation and the PUTs),
 `do_create(sess, kind, name, ctx, kv)` (`create`, added after Phase A —
 see below) and `delete_info(sess, loc, tctx)` (cascade counts + REPL
 prompt + fallback path for `delete`). Not every module offers all of
@@ -211,7 +214,13 @@ from there — never from each other.
   `sess.location`/`sess.resolved`, renders, and restores in `finally`
   (Linux `ls` peek; a failing target leaves the session untouched).
   `get` is fields-first: a field of the current object always wins over a
-  target of the same name. `list *` (and only `list`) runs
+  target of the same name. `set <target> field=value …` uses the SAME
+  peek machinery (`cmd/set.py` parses the leading non-`=` target token
+  itself — set is not `path_first`, like `create`/`delete` — resolves it
+  via `_resolve_target`, swaps location/resolved + sets
+  `Session.target_peek` and restores in `finally`; a rename field then
+  only reports `new path: …` instead of moving). `list *` (and only
+  `list`) runs
   `_list_star` — one section per sub-directory via `_entries` (a
   deliberately independent, read-only per-kind table, so the context
   render paths stay untouched); `list **` is a hard-cut UsageError.
@@ -281,37 +290,60 @@ Verified 2026-12-26/27 against `PlmMgrParts::update`,
   link via `find_bom_node`, variant-filtered; each `used-in` step
   resolves the parent over the reverse link via `used_in` +
   `find_used_in_parent`; the LAST step's link is the edge context). The
-  edge fields (`qty`/`designators`/`variants`) are settable ONLY where an
-  edge resolves; the revision fields (rohs/reach/tag/status/logo) work on
+  edge fields (`quantity`/`designators`/`variantIDs` — the names `get`
+  reads since the 2026-12-31 field-oriented `set` hard cut: no
+  subcommands anymore, `set field=value …`, plan
+  `2026-12-31-plm-cli-set-fields`) are settable ONLY where an
+  edge resolves; the revision fields (`revisionTag`/`status`/
+  `rohsStatus`/`rohsComment`/`reachStatus`/`reachComment`/`logo`) work on
   EVERY revision node with or without an edge (`contexts/revision.py
-  do_set` dispatches on the field, not the location). `set logo <file>` is
+  do_set` splits the field dict via `fields.EDGE_FIELDS`, not the
+  location — both payloads are built BEFORE any write, so a bad value
+  aborts before the first PUT; an edge node with both families does TWO
+  PUTs, each with its own REPL confirm). `set logo=<file>` is
   the one revision write that is NOT a PUT: a multipart POST `logo/<id>`
-  (re-upload replaces, image extensions enforced server-side). `set qty=0` is
+  (re-upload replaces, image extensions enforced server-side), and it
+  cannot be combined with other fields. `set quantity=0` is
   rejected client-side (that is `remove`), `set designators=` with an
   empty value clears the column (the key is always sent), `set
-  variants=` needs >= 1 name and reuses `shared._resolve_variant` (the
+  variantIDs=` needs >= 1 name and reuses `shared._resolve_variant` (the
   same helper `assign` uses). The
   `variantIDs` key is always present (`null` = keep) so a
-  qty/designators PUT cannot touch the assignments. The old flat
+  quantity/designators PUT cannot touch the assignments. The old flat
   `/bom/<root>/<child>` form and the "node with several parents → path
-  parent" rule are gone (hard cut).
+  parent" rule are gone (hard cut); the old subcommand tokens (`set rohs
+  status=…`, `set qty=`, `set variants=`, `set tag=`) fail with a
+  replacement hint (`_REMOVED_SUBS`/`_RENAMED_KEYS` in `cmd/set.py` —
+  the hint fires only AFTER a failed target resolution, so a real object
+  named like an old subcommand is not blocked).
 - **`set` on an MPN row** (`/parts/<cat>/<ipn>/mparts/<mpn>`): edits the
-  manufacturer part row itself (`desc`/`url`/`mpn`/`company`); the
+  manufacturer part row itself (`description`/`url`/`mpn`/
+  `manufacturerId` — or the name-only shorthand `manufacturerName`, both
+  end in the same payload key, an explicit `manufacturerId` wins when
+  both are given; field-oriented since 2026-12-31, the old `desc`/
+  `company` subcommands are gone); the
   supplier rows are the collection below (`…/sparts`), not an attribute.
   The PUT always carries the (possibly unchanged) `mpn` number (server
   requires it); `set url=` (empty) clears the URL, a non-blank URL must
   use http(s) (client-side prefix check, exit 1; full validation server-
-  side, exit 4). `company=` resolves via `_find_company` from
-  `contexts/shared.py` (the MPN set handler lives in `contexts/part.py`).
-  The
+  side, exit 4). `manufacturerId=` resolves via `_find_company` from
+  `contexts/shared.py` (name OR numeric id; the MPN set handler lives in
+  `contexts/part.py`). The
   current object of the `mpn` kind is the row itself (`get` returns
   `resolved["mpn"]`, not the supplier list).
-- **Location rewrite:** `set tag=` / `set ipn=` / `set category=` (part) /
-  `set name=` (product/variant/master-data entry) / `set mpn=` (MPN row)
-  rewrite `sess.location`/`sess.resolved` to the new RAW path (hard cut
-  2026-12-31 — the name IS the segment, no sanitizing) — validate first
-  via `Location.parse` + `model.resolve` — and announce
-  `location now: …` (raw, unquoted). **No back-stack push** (it is not a
+- **Location rewrite (rename fields):** `set revisionTag=` / `set ipn=` /
+  `set categoryId=` (part) / `set name=` (product/variant/master-data
+  entry) / `set mpn=` (MPN row) announce the new RAW path via
+  `shared._announce_set_move` (peek-aware; hard cut 2026-12-31 — the name
+  IS the segment, no sanitizing): OUTSIDE target mode
+  `sess.location`/`sess.resolved` are rewritten (validated first via
+  `Location.parse` + `model.resolve`, `_rewrite_location`) and the CLI
+  announces `location now: …` (raw, unquoted); in TARGET mode
+  (`set <target> …`, `sess.target_peek`) the session stays put and the
+  derived path is only validated + reported (`new path: …`). A derivation
+  that fails (a name that is not a usable path segment — `ModelError`
+  from `path_segment`) warns instead (`the new path could not be derived`);
+  the write itself already succeeded. **No back-stack push** (it is not a
   `cd`; single-shot has no stack).
 - **Resolver choice:** lookups in write commands use the `NotFound`-based
   `Model.find_*` methods (unknown → exit 3 with candidates), never
@@ -420,7 +452,9 @@ Verified 2026-12-26/27 against `PlmMgrParts::update`,
 - **Master-data entry set (R3 Change 3,
   breaking hard cut 2026-12-30):** `set` works AT the entry location
   (`/masterdata/<sub>/<name>` → kind `masterdata-entry`): `name=`/
-  `desc <text>`/`active=0|1`/`sortorder=<n>` on every enum; part
+  `description=`/`active=0|1`/`sortorder=<n>` on every enum (field-
+  oriented since 2026-12-31 — the old `desc <text>` two-token form is
+  gone); part
   categories also `composite=0|1`/`rohsRequired=0|1`/`reachRequired=0|1`
   (`_MD_ENTRY_FIELDS`, keyed by the resolved long sub — wrong flag on
   wrong enum → exit 1 with a hint; companies have no active/sortorder
@@ -432,9 +466,10 @@ Verified 2026-12-26/27 against `PlmMgrParts::update`,
   (`PlmMgrCompanies::update` always writes name (required) /
   description / typeId — a missing key would CLEAR them — the full live
   payload is sent). `set name=` renames: collision check against the
-  enum list (`match_name`, own id excluded → exit 3), then location
-  rewrite to the new RAW segment (`_rewrite_location`/
-  `_announce_move`).
+  enum list (`match_name`, own id excluded → exit 3), then the
+  peek-aware rename announcement `_announce_set_move` (outside target
+  mode: location rewrite to the new RAW segment; in `set <target>` mode:
+  only reported).
 
 ## 7. Location model
 

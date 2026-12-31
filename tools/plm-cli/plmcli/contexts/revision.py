@@ -25,8 +25,10 @@ The hooks map to the plan §3.2 contract:
 
     list_content(sess, long)   # the `list` renderer for this context's kinds
     current_json(sess)         # the `get` data object (cmd/get.py renders it)
-    do_set(sess, args, flags)  # the `set` handler (rev fields everywhere;
-                               # edge fields only with an edge context)
+    do_set(sess, fields, flags)  # the `set` handler (fields: dict[str, str],
+                                 # parsed + roughly validated by cmd/set.py;
+                                 # rev fields everywhere, edge fields only
+                                 # with an edge context)
     delete_info(sess, loc, tctx)  # the `delete` Target (contract: delete_info)
 
 Import rules (AGENTS.md §3.1): `..session` names only from above the
@@ -38,6 +40,7 @@ cross-context helpers come from `.shared`.
 import os
 
 from ..display import kv_table, qty_text, render_table
+from ..fields import EDGE_FIELDS
 from ..location import ModelError, composite_segment, path_segment, quote_segment
 from ..session import (
     COMPLIANCE_STATUSES,
@@ -54,28 +57,18 @@ from ..cmd.errors import UsageError
 from .shared import (
     Target,
     _DELETE_ROUTE,
-    _announce_move,
+    _announce_set_move,
     _bom_target_path,
     _current_refs_object,
     _emit_listing,
     _find_status,
     _finish,
-    _kv,
     _node_label,
-    _normalize,
     _part_path,
     _resolve_variant,
-    _rewrite_location,
     _seg,
-    _single_value,
-    _subcommand,
     _target_segment,
 )
-
-# The valid subcommands per context (named in the usage errors).
-_REV_SUBS = ("rohs", "reach", "tag", "status", "logo")
-_BOM_SUBS = ("qty", "designators", "variants")
-_ALL_SUBS = _REV_SUBS + _BOM_SUBS
 
 
 # -- list (cmd/list.py) ----------------------------------------------------------
@@ -381,20 +374,13 @@ def _rev_path_with_tag(sess, new_tag):
     return "/".join([base, new_seg])
 
 
-def _set_revision_logo(sess, rev, rest):
-    """`set logo <file>`: upload/replace the revision logo image.
+def _set_revision_logo(sess, rev, value):
+    """`set logo=<file>`: upload/replace the revision logo image.
 
     The one revision write that is NOT a content/revs PUT: a
     multipart POST logo/<id> (field `file`). The server replaces an
-    existing logo on re-upload — there is no in-place edit."""
-    if len(rest) != 1:
-        raise UsageError(
-            "usage: set logo <file>",
-            "e.g. set logo logo.png (re-uploading replaces the current logo)",
-        )
-    value = rest[0]
-    if value.startswith("logo="):
-        value = value.split("=", 1)[1]
+    existing logo on re-upload — there is no in-place edit. It cannot be
+    combined with other fields (do_set enforces that)."""
     if not value.strip():
         raise UsageError("the logo path must not be empty")
     if not os.path.isfile(value):
@@ -413,38 +399,22 @@ def _set_revision_logo(sess, rev, rest):
     emit(sess, text, json_data=result)
 
 
-def _set_revision(sess, args):
-    model, pal = sess.model, sess.pal
-    sub, rest = _subcommand(_normalize(args, _REV_SUBS), _REV_SUBS, "a revision")
-    rev = sess.resolved["revision"]
+def _revision_payload(sess, kv):
+    """Build the partial content/revs PUT payload from the revision fields
+    (plan 2026-12-31 set-fields — no more per-field subcommands: only the
+    given keys ride along). Returns (payload, new_tag); new_tag is the
+    renamed tag or None. Fine validation per AGENTS.md §6: the tag must be
+    non-empty and '/'-free (path-addressing convention, the server rejects
+    it too); status resolves to its id via _find_status (unknown → exit 3);
+    the compliance statuses are the server enum — reviewed_conform/
+    non_conform require a comment, but the SERVER enforces that (exit 4
+    with its message), no client pre-check. An empty comment value clears
+    the comment column."""
+    model = sess.model
     payload = {}
     new_tag = None
-
-    if sub == "logo":
-        _set_revision_logo(sess, rev, rest)
-        return
-
-    if sub in ("rohs", "reach"):
-        kv = _kv(rest, ("status", "comment"), sub)
-        if not kv:
-            raise UsageError(
-                "'set %s' needs at least one of status=, comment=" % sub,
-                "e.g. set %s status=reviewed_conform comment=checked" % sub,
-            )
-        status = kv.get("status")
-        if status is not None:
-            if status not in COMPLIANCE_STATUSES:
-                raise UsageError(
-                    "invalid status '%s'" % status,
-                    "valid: %s" % ", ".join(COMPLIANCE_STATUSES),
-                )
-            payload[sub + "Status"] = status
-        if "comment" in kv:
-            payload[sub + "Comment"] = kv["comment"]
-        # reviewed_conform/non_conform require a comment - the server
-        # enforces that (exit 4 with its message), no client pre-check.
-    elif sub == "tag":
-        value = _single_value(sub, rest)
+    if "revisionTag" in kv:
+        value = kv["revisionTag"]
         if not value.strip():
             raise UsageError("the revision tag must not be empty")
         if "/" in value:
@@ -452,15 +422,35 @@ def _set_revision(sess, args):
                 "the revision tag must not contain '/'",
                 "path-addressing convention (the server rejects it too)",
             )
-        payload = {"revisionTag": value}
+        payload["revisionTag"] = value
         new_tag = value
-    else:  # status
-        value = _single_value(sub, rest)
+    if "status" in kv:
+        value = kv["status"]
         if not value.strip():
             raise UsageError("set status needs a name or id")
         status = _find_status(model, value)  # NotFound -> exit 3
-        payload = {"statusId": status["id"]}
+        payload["statusId"] = status["id"]
+    for key in ("rohsStatus", "reachStatus"):
+        if key in kv:
+            if kv[key] not in COMPLIANCE_STATUSES:
+                raise UsageError(
+                    "invalid %s '%s'" % (key, kv[key]),
+                    "valid: %s" % ", ".join(COMPLIANCE_STATUSES),
+                )
+            payload[key] = kv[key]
+    for key in ("rohsComment", "reachComment"):
+        if key in kv:
+            payload[key] = kv[key]
+    return payload, new_tag
 
+
+def _set_revision(sess, built):
+    """Write the built revision payload (ONE partial PUT content/revs/<id>;
+    the builder is _revision_payload) and announce it — rename-aware via
+    _announce_set_move."""
+    model, pal = sess.model, sess.pal
+    rev = sess.resolved["revision"]
+    payload, new_tag = built
     # The revision PUT is partial: only the changed keys are sent.
     result = _put_with_confirm(
         sess, "content/revs/%s" % rev.get("id"), payload
@@ -475,78 +465,80 @@ def _set_revision(sess, args):
         + ", ".join("%s=%s" % (k, v) for k, v in payload.items())
     )
     if new_tag is not None:
-        new = None
+        # peek-aware: in target mode (`set <target> …`) the session stays
+        # put and only the new path is reported (plan 2026-12-31 §3.2).
+        # The derivation may fail (a tag of '.'/'..'/'/'-carrying name is
+        # not a usable path segment) — the write itself already succeeded.
         try:
-            new = _rewrite_location(sess, _rev_path_with_tag(sess, new_tag))
+            derived = _rev_path_with_tag(sess, new_tag)
         except ModelError:
-            new = None
-        text = _announce_move(text, pal, new)
+            derived = None
+        text = _announce_set_move(sess, text, derived)
     emit(sess, text, json_data=result)
 
 
-def _set_edge(sess, args):
-    """The edge subcommands (qty/designators/variants) edit the BOM link of
-    the unique edge the current location stands on
-    (`resolved["edge"]` — plan 2026-12-30 §2.5): the old "path parent" rule
-    is gone, the edge IS the link."""
-    model, pal = sess.model, sess.pal
-    sub, rest = _subcommand(_normalize(args, _BOM_SUBS), _BOM_SUBS, "a BOM edge")
+def _edge_payload(sess, kv):
+    """Build the content/bom/<childId> PUT payload from the edge fields
+    (quantity/designators/variantIDs — the field names `get` reads since
+    plan 2026-12-31 set-fields). They edit the BOM link of the unique edge
+    the location stands on (`resolved["edge"]` — plan 2026-12-30 §2.5):
+    the old "path parent" rule is gone, the edge IS the link. Validation
+    only — no write (do_set builds both payloads up front so a bad value
+    aborts BEFORE any write). Returns (payload, changes, parent_id,
+    child_id)."""
+    model = sess.model
     edge = sess.resolved["edge"]
     parent_id = edge["parent_id"]
     child_id = edge["child_id"]
-
-    if sub == "qty":
-        value = _single_value(sub, rest)
+    # The variantIDs key must ALWAYS be present (the server reads it via
+    # direct subscript): null = keep the current assignments, never []
+    # (an empty list would delete all variant assignments of the node).
+    # The server preserves the designators when their key is absent.
+    payload = {"parentId": parent_id, "variantIDs": None}
+    changes = {}
+    if "quantity" in kv:
+        value = kv["quantity"]
         if not value.strip().isdigit():
             raise UsageError(
-                "qty must be an integer", "got '%s'" % value
+                "quantity must be an integer", "got '%s'" % value
             )
         qty = int(value)
         if qty < 1:
             raise UsageError(
-                "qty must be a positive integer (got %s)" % qty,
-                "qty=0 would DELETE the BOM row — use 'remove <node>' "
+                "quantity must be a positive integer (got %s)" % qty,
+                "quantity=0 would DELETE the BOM row — use 'remove <node>' "
                 "instead",
             )
-        # The server preserves the designators when the key is absent and
-        # skips the variant processing when variantIDs is null (the key
-        # itself must always be present — direct subscript; null, never
-        # [], an empty list would delete all variant assignments).
-        payload = {
-            "parentId": parent_id,
-            "quantity": qty,
-            "variantIDs": None,
-        }
-        changes = {"quantity": qty}
-    elif sub == "designators":
-        value = _single_value(sub, rest)
+        payload["quantity"] = qty
+        changes["quantity"] = qty
+    if "designators" in kv:
+        value = kv["designators"]
         # Server semantics: an empty string explicitly clears the column;
         # an absent key would preserve it — so the key is always sent.
-        payload = {
-            "parentId": parent_id,
-            "designators": value,
-            "variantIDs": None,
-        }
-        changes = {"designators": value if value else "(cleared)"}
-    else:  # variants
-        value = _single_value(sub, rest)
-        names = [n.strip() for n in value.split(",") if n.strip()]
+        payload["designators"] = value
+        changes["designators"] = value if value else "(cleared)"
+    if "variantIDs" in kv:
+        names = [n.strip() for n in kv["variantIDs"].split(",") if n.strip()]
         if not names:
             raise UsageError(
-                "set variants needs at least one variant name",
-                "e.g. set variants=Euro,US — clearing all variant "
+                "set variantIDs needs at least one variant name",
+                "e.g. set variantIDs=Euro,US — clearing all variant "
                 "assignments is not a set operation",
             )
         # Name resolution as in 'assign --variants' (casefolded, global;
         # ambiguity/miss -> exit 3 with candidates). Replace semantics on
         # the server: all current assignments of the node are removed and
         # the resolved ids are assigned.
-        payload = {
-            "parentId": parent_id,
-            "variantIDs": [_resolve_variant(model, n) for n in names],
-        }
-        changes = {"variantIDs": payload["variantIDs"]}
+        payload["variantIDs"] = [_resolve_variant(model, n) for n in names]
+        changes["variantIDs"] = payload["variantIDs"]
+    return payload, changes, parent_id, child_id
 
+
+def _put_edge(sess, built):
+    """Write the built edge payload (one PUT content/bom/<childId>) and
+    announce it with the link context."""
+    model, pal = sess.model, sess.pal
+    payload, changes, parent_id, child_id = built
     result = _put_with_confirm(sess, "content/bom/%s" % child_id, payload)
     model.client.clear_caches()
     _refresh_resolved(sess)
@@ -567,34 +559,55 @@ def _set_edge(sess, args):
     emit(sess, text, json_data=result)
 
 
-def do_set(sess, args, flags):
-    """The `set` hook: the revision fields (rohs/reach/tag/status) work on
-    EVERY revision node (any tree, with or without an edge context); the
-    edge fields (qty/designators/variants) additionally only where the
-    current location resolves an edge (`resolved["edge"]` set)."""
+def do_set(sess, fields, flags):
+    """The `set` hook (contract: `do_set(sess, fields, flags)`, fields a
+    dict parsed + roughly validated by cmd/set.py — plan 2026-12-31
+    set-fields): the revision fields (revisionTag/status/rohsStatus/
+    rohsComment/reachStatus/reachComment/logo) work on EVERY revision node
+    (any tree, with or without an edge context); the edge fields
+    (quantity/designators/variantIDs) additionally only where the location
+    resolves an edge (`resolved["edge"]` set).
+
+    One payload per endpoint: the revision fields ride in one partial
+    PUT content/revs/<id>, the edge fields in one PUT content/bom/
+    <childId> — an edge node with both field families therefore does TWO
+    PUTs, each with its own REPL confirm (deliberately explicit). Both
+    payloads are built BEFORE any write, so a validation error (bad
+    status, quantity=0, unknown variant name, ...) aborts before the
+    first write. `logo=<file>` is the one standalone multipart write and
+    cannot be combined with other fields."""
     kind = sess.location.kind
-    ctx = sess.resolved
-    if kind == "revision":
-        norm = _normalize(args, _ALL_SUBS)
-        first = norm[0] if norm else None
-        if first in _BOM_SUBS:
-            if ctx["edge"] is not None:
-                _set_edge(sess, norm)
-            else:
-                raise UsageError(
-                    "'set %s' needs an edge context" % first,
-                    "qty/designators/variants edit the BOM link — cd into "
-                    "<parent>/assigned/<child> (or <child>/used-in/<parent>) "
-                    "and set them there",
-                )
-        else:
-            _set_revision(sess, norm)
+    if kind != "revision":
+        raise UsageError(
+            "'set' does not apply to the %s folder" % kind,
+            "cd into the revision itself or an edge node "
+            "(<rev>/assigned/<child>) to set attributes",
+        )
+    rev = sess.resolved["revision"]
+    rev_fields = {k: v for k, v in fields.items() if k not in EDGE_FIELDS}
+    edge_fields = {k: v for k, v in fields.items() if k in EDGE_FIELDS}
+    if edge_fields and sess.resolved["edge"] is None:
+        raise UsageError(
+            "the fields %s edit the BOM link — they need an edge context"
+            % ", ".join(sorted(edge_fields)),
+            "cd into <parent>/assigned/<child> (or <child>/used-in/<parent>) "
+            "to set them",
+        )
+    if "logo" in rev_fields:
+        if len(rev_fields) > 1 or edge_fields:
+            raise UsageError(
+                "logo cannot be combined with other fields",
+                "set logo=<file> is a standalone multipart upload "
+                "(re-uploading replaces the current logo)",
+            )
+        _set_revision_logo(sess, rev, rev_fields["logo"])
         return
-    raise UsageError(
-        "'set' does not apply to the %s folder" % kind,
-        "cd into the revision itself or an edge node "
-        "(<rev>/assigned/<child>) to set attributes",
-    )
+    rev_built = _revision_payload(sess, rev_fields) if rev_fields else None
+    edge_built = _edge_payload(sess, edge_fields) if edge_fields else None
+    if rev_built is not None:
+        _set_revision(sess, rev_built)
+    if edge_built is not None:
+        _put_edge(sess, edge_built)
 
 
 # -- delete (cmd/delete.py) -------------------------------------------------------

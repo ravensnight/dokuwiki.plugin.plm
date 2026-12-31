@@ -13,7 +13,8 @@ map to the plan §3.2 contract:
 
     list_content(sess, long)   # the `list` renderer for this context's kinds
     current_json(sess)         # the `get` data object (cmd/get.py renders it)
-    do_set(sess, args, flags)  # the `set` handler
+    do_set(sess, fields, flags)  # the `set` handler (fields: dict[str, str],
+                                 # parsed + roughly validated by cmd/set.py)
     delete_info(sess, loc, tctx)  # the `delete` Target (contract: delete_info)
 
 Import rules (AGENTS.md §3.1): `..session` names only from above the
@@ -35,13 +36,7 @@ from .shared import (
     Target,
     _current_refs_object,
     _emit_listing,
-    _normalize,
-    _single_value,
-    _subcommand,
 )
-
-# The valid subcommands per context (named in the usage errors).
-_DOC_SUBS = ("category", "fileName")
 
 
 # -- list (cmd/list.py) ----------------------------------------------------------
@@ -177,14 +172,17 @@ def current_json(sess):
 # -- set (cmd/set.py) -------------------------------------------------------------
 
 
-def _set_document(sess, args):
+def _set_document(sess, kv):
+    """The document fields (plan 2026-12-31 set-fields — the names `get`
+    reads; the old `category` subcommand is now `categoryId`): categoryId
+    / fileName in ONE partial PUT (PlmMgrDocuments::update guards both
+    keys with isset(): only the changed keys are sent)."""
     model, pal = sess.model, sess.pal
-    sub, rest = _subcommand(_normalize(args, _DOC_SUBS), _DOC_SUBS, "a document")
     rev = sess.resolved["revision"]
     doc = sess.resolved["document"]
-    value = _single_value(sub, rest)
-
-    if sub == "category":
+    payload = {}
+    if "categoryId" in kv:
+        value = kv["categoryId"]
         if value == UNCAT or not value.strip():
             raise UsageError(
                 "the category cannot be cleared via the API",
@@ -192,11 +190,12 @@ def _set_document(sess, args):
                 "(empty values are rejected)",
             )
         cat = model.find_doc_category(value)  # NotFound -> exit 3
-        payload = {"categoryId": cat["id"]}
-    else:  # fileName
+        payload["categoryId"] = cat["id"]
+    if "fileName" in kv:
+        value = kv["fileName"]
         if not value.strip():
             raise UsageError("fileName must not be empty")
-        payload = {"fileName": value}
+        payload["fileName"] = value
 
     # The document PUT is partial: only the changed keys are sent.
     result = _put_with_confirm(
@@ -216,10 +215,12 @@ def _set_document(sess, args):
     )
 
 
-def do_set(sess, args, flags):
-    """The `set` hook: change one document attribute (category/fileName)."""
+def do_set(sess, fields, flags):
+    """The `set` hook (contract: `do_set(sess, fields, flags)`, fields a
+    dict parsed + roughly validated by cmd/set.py — plan 2026-12-31
+    set-fields): change document attributes (categoryId/fileName)."""
     if sess.location.kind == "document":
-        _set_document(sess, args)
+        _set_document(sess, fields)
     else:
         raise UsageError(
             "'set' does not apply to %s locations" % sess.location.kind

@@ -17,7 +17,8 @@ rendering directly):
 
     list_content(sess, long)   # the `list` renderer for this context's kinds
     current_json(sess)         # the `get` data object (cmd/get.py renders it)
-    do_set(sess, args, flags)  # the `set` handler
+    do_set(sess, fields, flags)  # the `set` handler (fields: dict[str, str],
+                                 # parsed + roughly validated by cmd/set.py)
     delete_info(sess, loc, tctx)  # the `delete` Target (contract: delete_info)
 
 Import rules (AGENTS.md §3.1): `..session` names only from above the
@@ -39,26 +40,18 @@ from ..cmd.errors import NotFoundError, UsageError
 from .shared import (
     Target,
     _DELETE_ROUTE,
-    _announce_move,
+    _announce_set_move,
     _cat_seg,
     _current_refs_object,
     _emit_listing,
     _find_company,
     _finish,
     _mpn_seg,
-    _normalize,
     _part_path,
-    _rewrite_location,
     _seg_or_id,
     _seg_or_none,
-    _single_value,
-    _subcommand,
     _target_segment,
 )
-
-# The valid subcommands per context (named in the usage errors).
-_PART_SUBS = ("desc", "ipn", "category")
-_MPN_SUBS = ("desc", "url", "mpn", "company")
 
 
 # -- list (cmd/list.py) ----------------------------------------------------------
@@ -225,36 +218,43 @@ def current_json(sess):
 # -- set (cmd/set.py) -------------------------------------------------------------
 
 
-def _set_part(sess, args):
+def _set_part(sess, kv):
+    """The part fields (plan 2026-12-31 set-fields — the names `get`
+    reads): description / ipn / categoryId in ONE full PUT (the part PUT
+    is NOT partial — PlmMgrParts::update always writes ipn, description
+    and categoryId, so the live part is GET-ted first and the full payload
+    with the changed fields is sent). ipn=/categoryId= move the part's
+    path (/parts/<cat>/<ipn>) — announced peek-aware."""
     model, pal = sess.model, sess.pal
-    sub, rest = _subcommand(_normalize(args, _PART_SUBS), _PART_SUBS, "a part")
     part = sess.resolved["part"]
     part_id = part.get("id")
-
-    if sub == "desc":
-        text = " ".join(rest).strip()
+    changes = {}
+    if "description" in kv:
+        text = kv["description"].strip()
         if not text:
-            raise UsageError("set desc needs text", "e.g. set desc 10k resistor 1%")
-        changes = {"description": text}
-    else:
-        value = _single_value(sub, rest)
+            raise UsageError(
+                "set description needs text",
+                'e.g. set description="10k resistor 1%"',
+            )
+        changes["description"] = text
+    if "ipn" in kv:
+        value = kv["ipn"]
         if not value.strip():
-            raise UsageError("set %s needs a value" % sub)
-        if sub == "ipn":
-            changes = {"ipn": value}
-        else:  # category
-            if value == UNCAT or not value.strip():
-                raise UsageError(
-                    "the category cannot be cleared via the API",
-                    "set it to an existing category instead "
-                    "(empty values are rejected)",
-                )
-            cat = model.find_category(value)  # NotFound -> exit 3
-            changes = {"categoryId": cat["id"]}
+            raise UsageError("set ipn needs a value")
+        changes["ipn"] = value
+    if "categoryId" in kv:
+        value = kv["categoryId"]
+        if value == UNCAT or not value.strip():
+            raise UsageError(
+                "the category cannot be cleared via the API",
+                "set it to an existing category instead "
+                "(empty values are rejected)",
+            )
+        cat = model.find_category(value)  # NotFound -> exit 3
+        changes["categoryId"] = cat["id"]
 
-    # The part PUT is NOT partial (PlmMgrParts::update always writes ipn,
-    # description and categoryId): GET the live part and send the full
-    # payload with the changed field.
+    # The part PUT is NOT partial: GET the live part and send the full
+    # payload with the changed fields.
     live = model.client.get("content/parts/%s" % part_id)
     payload = {
         "id": part_id,
@@ -274,43 +274,51 @@ def _set_part(sess, args):
         + ", ".join("%s=%s" % (k, v) for k, v in changes.items())
     )
     if "ipn" in changes or "categoryId" in changes:
-        new = None
+        # both fields move the part's path — derive it from the (possibly
+        # new) category name + ipn; a name that is not a usable path
+        # segment (ModelError) leaves the session untouched (the write
+        # itself already succeeded).
+        derived = None
         cat = model.category_by_id(payload["categoryId"])
         cat_name = (cat or {}).get("name")
         if cat_name:
             try:
-                new = _rewrite_location(
-                    sess,
-                    "/parts/%s/%s"
-                    % (
-                        path_segment(cat_name),
-                        path_segment(str(payload["ipn"])),
-                    ),
+                derived = "/parts/%s/%s" % (
+                    path_segment(cat_name),
+                    path_segment(str(payload["ipn"])),
                 )
             except ModelError:
-                new = None
-        text = _announce_move(text, pal, new)
+                derived = None
+        text = _announce_set_move(sess, text, derived)
     emit(sess, text, json_data=result)
 
 
-def _set_mpn(sess, args):
+def _set_mpn(sess, kv):
+    """The MPN row fields (plan 2026-12-31 set-fields — the names `get`
+    reads): description / url / mpn / manufacturerId (or the
+    name-only shorthand manufacturerName) in ONE PUT. The PUT requires
+    id + mpn (the server reads mpn unguarded and rejects empty values;
+    the id rides in from the URL path); the other keys are
+    isset()-guarded, so only the changed keys ride along with the live
+    MPN number. mpn= moves the row's path — announced peek-aware."""
     model, pal = sess.model, sess.pal
-    sub, rest = _subcommand(_normalize(args, _MPN_SUBS), _MPN_SUBS, "an MPN row")
     mpn = sess.resolved["mpn"]
     mpn_id = mpn.get("id")
     live_mpn = str(mpn.get("mpn") or "")
+    payload = {}
+    changes = []
 
-    if sub == "desc":
-        text = " ".join(rest).strip()
+    if "description" in kv:
+        text = kv["description"].strip()
         if not text:
             raise UsageError(
-                "set desc needs text",
-                "e.g. set desc order code, suffix per package size",
+                "set description needs text",
+                "e.g. set description=order code, suffix per package size",
             )
-        payload = {"description": text}
-        changes = ["desc=%s" % text]
-    elif sub == "url":
-        url = _single_value(sub, rest).strip()
+        payload["description"] = text
+        changes.append("description=%s" % text)
+    if "url" in kv:
+        url = kv["url"].strip()
         if url and not url.lower().startswith(("http://", "https://")):
             raise UsageError(
                 "URL must use the http or https scheme",
@@ -319,28 +327,39 @@ def _set_mpn(sess, args):
             )
         # The server normalizes a blank URL to null (clears the column)
         # and validates a non-blank one (invalid -> server error, exit 4).
-        payload = {"url": url}
-        changes = ["url=%s" % (url or "(cleared)")]
-    elif sub == "mpn":
-        value = _single_value(sub, rest).strip()
+        payload["url"] = url
+        changes.append("url=%s" % (url or "(cleared)"))
+    if "mpn" in kv:
+        value = kv["mpn"].strip()
         if not value:
             raise UsageError(
                 "set mpn needs a value",
                 "the MPN number cannot be cleared (it identifies the row)",
             )
-        payload = {"mpn": value}
-        changes = ["mpn=%s" % value]
-    else:  # company
-        value = _single_value(sub, rest).strip()
-        if not value:
-            raise UsageError("set company needs a value")
-        company = _find_company(model, value)  # NotFound -> exit 3
-        payload = {"manufacturerId": company["id"]}
-        changes = ["company=%s" % company.get("name")]
+        payload["mpn"] = value
+        changes.append("mpn=%s" % value)
+    if "manufacturerId" in kv or "manufacturerName" in kv:
+        # Both keys are accepted (EDITABLE_FIELDS["mpn"]): manufacturerId
+        # takes a name OR a numeric id (_find_company), manufacturerName
+        # is the name-only shorthand — both end in the same
+        # manufacturerId payload key (an explicit manufacturerId wins
+        # when both are given).
+        ref = kv.get("manufacturerId")
+        if ref is None:
+            ref = kv["manufacturerName"]
+        ref = ref.strip()
+        if not ref:
+            raise UsageError(
+                "set manufacturerId needs a value",
+                "e.g. set manufacturerName=Resistor-King (or a numeric id)",
+            )
+        company = _find_company(model, ref)  # NotFound -> exit 3
+        payload["manufacturerId"] = company["id"]
+        changes.append("manufacturer=%s" % company.get("name"))
 
     # The MPN PUT requires id + mpn (the server reads mpn unguarded and
     # rejects empty values; the id rides in from the URL path); the other
-    # keys are isset()-guarded, so only the changed key rides along with
+    # keys are isset()-guarded, so only the changed keys ride along with
     # the live MPN number.
     payload.setdefault("mpn", live_mpn)
     result = _put_with_confirm(
@@ -355,30 +374,35 @@ def _set_mpn(sess, args):
         + ": "
         + ", ".join(changes)
     )
-    if sub == "mpn":
+    if "mpn" in kv:
         loc = sess.location
-        new = _rewrite_location(
-            sess,
-            "/parts/%s/%s/mparts/%s"
-            % (
+        # the new number must be a usable path segment (a '/'-carrying
+        # one is not — the row stays addressable by its old path/ID and
+        # the session is left untouched; the write already succeeded)
+        derived = None
+        try:
+            derived = "/parts/%s/%s/mparts/%s" % (
                 loc.category,
                 loc.part_ipn,
                 path_segment(str(payload["mpn"])),
-            ),
-        )
-        text = _announce_move(text, pal, new)
+            )
+        except ModelError:
+            derived = None
+        text = _announce_set_move(sess, text, derived)
     emit(sess, text, json_data=result)
 
 
-def do_set(sess, args, flags):
-    """The `set` hook: change one part-context attribute. The part takes
-    desc/ipn/category; the MPN row takes desc/url/mpn/company."""
+def do_set(sess, fields, flags):
+    """The `set` hook (contract: `do_set(sess, fields, flags)`, fields a
+    dict parsed + roughly validated by cmd/set.py — plan 2026-12-31
+    set-fields): the part takes description/ipn/categoryId; the MPN row
+    takes description/url/mpn/manufacturerId (or manufacturerName)."""
     kind = sess.location.kind
     if kind in ("part", "rev-part"):
         # rev-part is the <rev>/part hard link — set edits the part itself
-        _set_part(sess, args)
+        _set_part(sess, fields)
     elif kind == "mpn":
-        _set_mpn(sess, args)
+        _set_mpn(sess, fields)
     else:
         raise UsageError("'set' does not apply to %s locations" % kind)
 

@@ -162,7 +162,7 @@ COMMANDS = [
             "it the server default applies. The upload endpoint accepts "
             "exactly the multipart fields file and category, so any other "
             "KEY=VALUE token is a usage error. Re-categorise or rename "
-            "afterwards on the document object: set category=<other> / "
+            "afterwards on the document object: set categoryId=<other> / "
             "set fileName=<name>."
         ),
     ),

@@ -18,7 +18,8 @@ rendering directly):
 
     list_content(sess, long)   # the `list` renderer for this context's kinds
     current_json(sess)         # the `get` data object (cmd/get.py renders it)
-    do_set(sess, args, flags)  # the `set` handler
+    do_set(sess, fields, flags)  # the `set` handler (fields: dict[str, str],
+                                 # parsed + roughly validated by cmd/set.py)
     delete_info(sess, loc, tctx)  # the `delete` Target (contract: delete_info)
 
 Import rules (AGENTS.md §3.1): `..session` names only from above the
@@ -40,23 +41,15 @@ from ..cmd.errors import UsageError
 from .shared import (
     Target,
     _DELETE_ROUTE,
-    _announce_move,
+    _announce_set_move,
     _current_refs_object,
     _emit_listing,
     _find_revision_ref,
     _finish,
-    _normalize,
-    _rewrite_location,
     _seg,
     _seg_or_none,
-    _single_value,
-    _subcommand,
     _target_segment,
 )
-
-# The valid subcommands per context (named in the usage errors).
-_PROD_SUBS = ("desc", "name")
-_VAR_SUBS = ("desc", "name")
 
 
 # -- list (cmd/list.py) ----------------------------------------------------------
@@ -192,29 +185,33 @@ def current_json(sess):
 # -- set (cmd/set.py) -------------------------------------------------------------
 
 
-def _set_product(sess, args):
+def _set_product(sess, kv):
+    """The product fields (plan 2026-12-31 set-fields — the names `get`
+    reads): description / name in ONE full PUT (the product PUT is NOT
+    partial — PlmMgrProducts::update always writes name + description, so
+    the live product is GET-ted first and the full payload with the
+    changed field is sent, same pattern as the part PUT). name= moves the
+    product's path — announced peek-aware."""
     model, pal = sess.model, sess.pal
-    sub, rest = _subcommand(_normalize(args, _PROD_SUBS), _PROD_SUBS, "a product")
     product = sess.resolved["product"]
     product_id = product.get("id")
-
-    if sub == "desc":
-        text = " ".join(rest).strip()
+    changes = {}
+    if "description" in kv:
+        text = kv["description"].strip()
         if not text:
             raise UsageError(
-                "set desc needs text",
-                "e.g. set desc a bench power supply",
+                "set description needs text",
+                "e.g. set description=a bench power supply",
             )
-        changes = {"description": text}
-    else:  # name
-        value = _single_value(sub, rest)
+        changes["description"] = text
+    if "name" in kv:
+        value = kv["name"]
         if not value.strip():
             raise UsageError("set name needs a value")
-        changes = {"name": value}
+        changes["name"] = value
 
-    # The product PUT is NOT partial (PlmMgrProducts::update always writes
-    # name + description): GET the live product and send the full payload
-    # with the changed field (same pattern as the part PUT).
+    # The product PUT is NOT partial: GET the live product and send the
+    # full payload with the changed field.
     live = model.client.get("content/products/%s" % product_id)
     payload = {
         "id": product_id,
@@ -235,38 +232,39 @@ def _set_product(sess, args):
         + ", ".join("%s=%s" % (k, v) for k, v in changes.items())
     )
     if "name" in changes:
+        derived = None
         try:
-            new = _rewrite_location(
-                sess, "/products/%s" % path_segment(str(payload["name"]))
-            )
+            derived = "/products/%s" % path_segment(str(payload["name"]))
         except ModelError:
-            new = None
-        text = _announce_move(text, pal, new)
+            derived = None
+        text = _announce_set_move(sess, text, derived)
     emit(sess, text, json_data=result)
 
 
-def _set_variant(sess, args):
+def _set_variant(sess, kv):
+    """The variant fields (plan 2026-12-31 set-fields): description / name
+    in ONE partial PUT (PlmMgrVariants::update guards every key with
+    isset(): only the changed keys are sent). name= moves the variant's
+    path — announced peek-aware."""
     model, pal = sess.model, sess.pal
-    sub, rest = _subcommand(_normalize(args, _VAR_SUBS), _VAR_SUBS, "a variant")
     variant = sess.resolved["variant"]
     variant_id = variant.get("id")
-
-    if sub == "desc":
-        text = " ".join(rest).strip()
+    payload = {}
+    if "description" in kv:
+        text = kv["description"].strip()
         if not text:
             raise UsageError(
-                "set desc needs text",
-                "e.g. set desc the Euro mains variant",
+                "set description needs text",
+                "e.g. set description=the Euro mains variant",
             )
-        payload = {"description": text}
-    else:  # name
-        value = _single_value(sub, rest)
+        payload["description"] = text
+    if "name" in kv:
+        value = kv["name"]
         if not value.strip():
             raise UsageError("set name needs a value")
-        payload = {"name": value}
+        payload["name"] = value
 
-    # The variant PUT is partial (PlmMgrVariants::update guards every key
-    # with isset()): only the changed keys are sent.
+    # The variant PUT is partial: only the changed keys are sent.
     result = _put_with_confirm(
         sess, "content/variants/%s" % variant_id, payload
     )
@@ -280,29 +278,28 @@ def _set_variant(sess, args):
         + ", ".join("%s=%s" % (k, v) for k, v in payload.items())
     )
     if "name" in payload:
+        derived = None
         try:
-            new = _rewrite_location(
-                sess,
-                "/products/%s/%s"
-                % (
-                    sess.location.product_name,
-                    path_segment(str(payload["name"])),
-                ),
+            derived = "/products/%s/%s" % (
+                sess.location.product_name,
+                path_segment(str(payload["name"])),
             )
         except ModelError:
-            new = None
-        text = _announce_move(text, pal, new)
+            derived = None
+        text = _announce_set_move(sess, text, derived)
     emit(sess, text, json_data=result)
 
 
-def do_set(sess, args, flags):
-    """The `set` hook: change one product-context attribute. Product and
-    variant take desc/name (a rename rewrites the location)."""
+def do_set(sess, fields, flags):
+    """The `set` hook (contract: `do_set(sess, fields, flags)`, fields a
+    dict parsed + roughly validated by cmd/set.py — plan 2026-12-31
+    set-fields): product and variant take description/name (a rename is
+    announced peek-aware)."""
     kind = sess.location.kind
     if kind == "product":
-        _set_product(sess, args)
+        _set_product(sess, fields)
     elif kind == "variant":
-        _set_variant(sess, args)
+        _set_variant(sess, fields)
     else:
         raise UsageError("'set' does not apply to %s locations" % kind)
 

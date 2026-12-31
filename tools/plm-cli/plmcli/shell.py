@@ -497,7 +497,8 @@ class Shell:
                 break
             try:
                 # POSIX tokenization (quotes!) so values with spaces can be
-                # passed: `set tag="Rev. B"`, `set fileName="my doc.pdf"`.
+                # passed: `set revisionTag="Rev. B"`,
+                # `set fileName="my doc.pdf"`.
                 # A plain split() broke every single-value setter whose
                 # value contained a space (the revision-tag convention
                 # "Rev. A" always does).

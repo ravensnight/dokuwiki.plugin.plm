@@ -215,74 +215,6 @@ def _resolve_variant(model, name):
     )
 
 
-# -- set parsing (set.py) ---------------------------------------------------------
-
-
-def _normalize(args, allowed):
-    """Accept the documented single-token form `sub=<value>` next to the
-    two-token forms `sub <value>` (desc) and `sub sub=<value>`: when the
-    first token carries '=' and its key is a known subcommand, split it
-    into [key, key=<value>, ...] so _subcommand/_single_value see the
-    canonical shape. (Found by the live round-3 test: `set ipn=NEW` was
-    rejected as an unknown subcommand although help documents it.)
-    `desc` is exempt: it takes free text, not a KEY=VALUE token, so
-    `set desc=...` stays an unknown-subcommand error (help: set desc <text>)."""
-    if args and "=" in args[0]:
-        key = args[0].split("=", 1)[0]
-        if key in allowed and key != "desc":
-            return [key, args[0]] + list(args[1:])
-    return args
-
-
-def _subcommand(args, allowed, what):
-    """The subcommand token (first positional) or a context-specific usage
-    error naming the valid subcommands of this object type."""
-    if not args:
-        raise UsageError(
-            "usage: set <subcommand> [KEY=VALUE ...]",
-            "%s: %s" % (what, ", ".join(allowed)),
-        )
-    sub = args[0]
-    if sub not in allowed:
-        raise UsageError(
-            "unknown subcommand '%s' for %s" % (sub, what),
-            "valid: %s" % ", ".join(allowed),
-        )
-    return sub, args[1:]
-
-
-def _single_value(sub, rest):
-    """Exactly one `<sub>=<value>` token (the setter syntax of set)."""
-    if len(rest) != 1 or not rest[0].startswith(sub + "="):
-        raise UsageError(
-            "usage: set %s <value>" % sub,
-            "e.g. set %s=<value>" % sub,
-        )
-    return rest[0].split("=", 1)[1]
-
-
-def _kv(tokens, allowed, sub):
-    """Parse KEY=VALUE tokens (the set rohs/reach syntax)."""
-    out = {}
-    for tok in tokens:
-        if "=" not in tok:
-            raise UsageError(
-                "expected KEY=VALUE, got '%s'" % tok,
-                "set %s takes: %s"
-                % (sub, ", ".join("%s=<value>" % k for k in allowed)),
-            )
-        key, value = tok.split("=", 1)
-        if key not in allowed:
-            raise UsageError(
-                "unknown key '%s' for 'set %s'" % (key, sub),
-                "valid keys: %s" % ", ".join(allowed),
-            )
-        if key in out:
-            raise UsageError("duplicate key '%s'" % key)
-        out[key] = value
-    return out
-
-
 # -- resolvers (set.py) -------------------------------------------------------------
 
 
@@ -421,18 +353,27 @@ def _md_rows(model, long_sub):
 # -- location rewrite (set.py) ------------------------------------------------------
 
 
-def _rewrite_location(sess, new_path):
-    """Point the session at the new path (validated via Location.parse +
-    model.resolve first; the old location is kept when the new one cannot be
-    derived or resolved). Returns the new path or None. No back-stack push
-    (it is not a cd; single-shot has no stack)."""
+def _validate_relocation(sess, new_path):
+    """Validate a derived new path (Location.parse + model.resolve).
+    Returns the Location or None when it cannot be derived or resolved."""
     try:
         loc = Location.parse(new_path)
-        ctx = sess.model.resolve(loc)
+        sess.model.resolve(loc)
+        return loc
     except (ModelError, ApiError):
         return None
+
+
+def _rewrite_location(sess, new_path):
+    """Point the session at the new path (validated via _validate_relocation
+    first; the old location is kept when the new one cannot be derived or
+    resolved). Returns the new path or None. No back-stack push (it is not a
+    cd; single-shot has no stack)."""
+    loc = _validate_relocation(sess, new_path)
+    if loc is None:
+        return None
     sess.location = loc
-    sess.resolved = ctx
+    sess.resolved = sess.model.resolve(loc)
     return loc.path
 
 
@@ -442,6 +383,33 @@ def _announce_move(text, pal, new):
     return text + "\n" + pal.orange(
         "location unchanged (the new path could not be derived)"
     )
+
+
+def _announce_set_move(sess, text, new_path):
+    """Rename announcement for `set` (plan 2026-12-31 set-fields): in
+    target-peek mode (`set <target> …`) the session stays where it is —
+    the derived path is validated and REPORTED ('new path: …') without
+    moving. Outside peek mode the session is rewritten to the new path
+    (the classic 'location now: …' announcement).
+
+    `new_path` may be None (the derivation failed — e.g. the new name
+    carries '/'): the orange 'could not be derived' warning is shown and
+    the session stays where it is."""
+    pal = sess.pal
+    if new_path is not None:
+        if sess.target_peek:
+            loc = _validate_relocation(sess, new_path)
+            if loc is not None:
+                return text + "\n" + "new path: %s" % loc.path
+        else:
+            new = _rewrite_location(sess, new_path)
+            if new is not None:
+                return text + "\n" + "location now: %s" % new
+    if sess.target_peek:
+        return text + "\n" + pal.orange(
+            "the new path could not be derived (session untouched)"
+        )
+    return _announce_move(text, pal, None)
 
 
 # -- create finisher (create handlers in the context modules) ---------------------

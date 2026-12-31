@@ -38,7 +38,7 @@ RoHS/REACH compliance (plm-kicad-export exports only): the export's per-row
 `compliance` findings are turned into plan targets — an explicit `conform`
 signal becomes an `auto_conform` status + composed comment for the
 corresponding regulation on the new auto-revision (`plm set /bom/<rev>
-rohs|reach status=… comment=…`). The auto-set happens
+rohsStatus=… rohsComment=…`, reach analogously). The auto-set happens
 only when the revision's stored status is still `unknown`; a manual
 reviewed_conform / non_conform is never overwritten (the skipped row is
 reported). `non_conform`/`mention` signals are review notes only.
@@ -273,12 +273,11 @@ class PlmCli:
         return self.run(args)
 
     def set_part(self, cat, ipn, field, value):
-        """Part edit: `set <path> desc <text>` (positional) or
-        `set <path> <field>=<value>` (ipn/category) — one call per field;
-        the CLI merges the full part payload internally."""
+        """Part edit: `set <path> <field>=<value>` (description/ipn/
+        categoryId) — one call per field; the CLI merges the full part
+        payload internally. Field-oriented set form (plm-cli hard cut
+        2026-12-31: the old positional `desc <text>` form is gone)."""
         path = f"/parts/{cat}/{ipn}"
-        if field == "desc":
-            return self.run(["set", path, "desc", value])
         return self.run(["set", path, f"{field}={value}"])
 
     def upload_document(self, rev_id, file_path, category):
@@ -286,11 +285,16 @@ class PlmCli:
                          f"category={category}", file_path])
 
     def set_logo(self, rev_id, file_path):
-        return self.run(["set", f"/bom/{rev_id}", "logo", file_path])
+        return self.run(["set", f"/bom/{rev_id}", f"logo={file_path}"])
 
     def set_compliance(self, rev_id, reg, status, comment):
-        return self.run(["set", f"/bom/{rev_id}", reg,
-                         f"status={status}", f"comment={comment}"])
+        """Compliance set: `set <path> <reg>Status=<status>
+        <reg>Comment=<comment>` — field-oriented set form (plm-cli hard
+        cut 2026-12-31: the old `<reg> status=… comment=…` subcommand
+        form is gone)."""
+        return self.run(["set", f"/bom/{rev_id}",
+                         f"{reg}Status={status}",
+                         f"{reg}Comment={comment}"])
 
     def assign_bom(self, parent_rev_id, child_rev_id, qty, designators=""):
         args = ["assign", f"/bom/{parent_rev_id}", str(child_rev_id),
@@ -1503,7 +1507,7 @@ def apply_plan(plan, cfg, cli):
                         raise ContentError(f"line {line}: no IPN available for "
                                            f"part {part_id}")
                     if upd.get("description"):
-                        cli.set_part(*part_path(idx, part_id), "desc",
+                        cli.set_part(*part_path(idx, part_id), "description",
                                      new_desc or "")
                     if upd.get("ipn"):
                         cli.set_part(*part_path(idx, part_id), "ipn", new_ipn)
