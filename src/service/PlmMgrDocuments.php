@@ -187,6 +187,36 @@ class PlmMgrDocuments extends PlmMgrBase {
     }
 
     /**
+     * Remove all documents of a revision: DB rows + stored files.
+     *
+     * Called by the part/revision delete cascade (plan
+     * 2026-12-31-plm-delete-cascade): SQLite FK enforcement is off, so the
+     * delete path has to clean up itself. Best effort — a missing file
+     * (or directory) never aborts the cascade.
+     */
+    public function deleteForRevision(int $revisionId): void
+    {
+        $db = PlmDB::get();
+        $docs = Document::byRevisionId($db, $revisionId);
+        if ($docs === null) {
+            return;
+        }
+        foreach ($docs as $doc) {
+            $abs = $this->resolve($doc->mediaPath);
+            if ($abs !== null && is_file($abs)) {
+                @unlink($abs);
+            }
+            $doc->delete($db, true);
+        }
+
+        // Best effort: drop the (now empty) per-revision directory.
+        $dir = $this->dataDir() . '/' . self::STORED_ROOT . '/' . $revisionId;
+        if (is_dir($dir)) {
+            @rmdir($dir);
+        }
+    }
+
+    /**
      * Remove a document: DB row + stored file.
      */
     #[Override]

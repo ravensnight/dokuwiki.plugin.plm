@@ -26,7 +26,7 @@ node itself fails with exit 3. `remove` resolves against the current
 children (`model.find_bom_node`, composite segment or numeric id).
 """
 
-from ..location import composite_segment
+from ..contexts.shared import _node_label, _resolve_variant
 from ..session import (
     _put_with_confirm,
     _refresh_resolved,
@@ -35,13 +35,6 @@ from ..session import (
 )
 from .command import Command
 from .errors import NotFoundError, UsageError
-
-
-def _node_label(node):
-    """The composite display segment of a BOM node payload ('<ipn> - <tag>')."""
-    return composite_segment(
-        str(node.get("part_ipn") or "?"), str(node.get("revisionTag") or "?")
-    )
 
 
 def _candidates(nodes):
@@ -75,37 +68,6 @@ def _find_assignable(rows, seg):
         "'%s' is not assignable to this BOM (ancestors and the node itself "
         "are excluded; candidates: %s)" % (seg, _candidates(rows)),
         "see 'list candidates' for the full candidate list",
-    )
-
-
-def _resolve_variant(model, name):
-    """Variant name -> id (casefolded, global over all variants; the
-    assign command does not know a product scope). Ambiguity and misses
-    are NotFound-based errors with candidates."""
-    variants = model.all_variants()
-    hits = [
-        v
-        for v in variants
-        if str(v.get("name") or "").casefold() == name.casefold()
-    ]
-    if len(hits) == 1:
-        return hits[0].get("id")
-    if len(hits) > 1:
-        raise NotFoundError(
-            "variant '%s' is ambiguous (candidates: %s)"
-            % (
-                name,
-                ", ".join(
-                    "%s (id %s)" % (v.get("name"), v.get("id")) for v in hits
-                ),
-            )
-        )
-    raise NotFoundError(
-        "no variant named '%s' (known: %s)"
-        % (
-            name,
-            ", ".join(str(v.get("name")) for v in variants) or "-",
-        )
     )
 
 

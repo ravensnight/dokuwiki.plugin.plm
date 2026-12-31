@@ -96,7 +96,7 @@ class BomNode extends PageFragment {
             return;
         }
 
-        var revApi = new Api('content/versions');
+        var revApi = new Api('content/revs');
         var rev = await revApi.get(revisionId);
 
         await this.assign(rev);
@@ -219,7 +219,7 @@ class BomNode extends PageFragment {
      * RoHS/REACH status dots for the tree row: one dot per regulation the
      * part's category requires, colored by the node's calculated subtree
      * aggregate (rohsAgg/reachAgg from the BOM payload). The root node's
-     * payload comes from the BOM-independent content/versions endpoint, so
+     * payload comes from the BOM-independent content/revs endpoint, so
      * for it the aggregate is read from the controller's variant-level
      * fetch (control.rootCompliance).
      */

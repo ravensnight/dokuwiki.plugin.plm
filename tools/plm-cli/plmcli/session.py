@@ -49,6 +49,9 @@ class Session:
     confirm: object = None  # REPL passes a confirmation callable, single-shot None
     repl: bool = False  # True in the interactive shell (gates repl-only commands)
     back_stack: list = None  # location history for 'cd -'/'back' (REPL only)
+    target_peek: bool = False  # True while a `set <target>` peek runs (the
+    # session stays put: rename fields report the new path instead of
+    # rewriting the location — cmd/set.py, plan 2026-12-31 set-fields)
 
 
 def emit(sess, text=None, json_data=None):

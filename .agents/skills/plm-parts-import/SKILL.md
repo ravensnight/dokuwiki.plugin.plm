@@ -1,12 +1,11 @@
 ---
 name: plm-parts-import
-description: Step 2 of the PLM PCB workflow. Import a canonical PLM BOM (<stem>-export.json from the plm-kicad-export skill, with the per-row datasheet/image references, RoHS/REACH compliance findings and per-provider supplier product-page links embedded, or a foreign BOM CSV with a column mapping) into the PLM exclusively via the REST API: MPN-first existence check, generated IPNs (per-kind templates from the config `naming` block) and generated English part descriptions — for re-imports of existing parts, IPN/description migration with a collision check —, manufacturer company + MPN link, datasheet as document (category "Datasheet", auto-created), image as revision logo, and — for export artifacts only — auto-set of RoHS/REACH `auto_conform` statuses on the new revision (never overwriting a manual status) and best-effort creation of one supplier link row per providing provider (supplier company type SUP, SPN + product-page URL, attached to the MPN row). Optionally links every non-DNP row as BOM child of a parent part revision (`plan --parent-revision <rev>`; KiCad references → `designators`); `apply --dry-run` simulates the full run without writing anything. Import artifacts are named per source (<stem>-import-plan.json etc.); --source picks the source when several exports exist. Always plan first, present the proposal, and only apply after the user accepts. Use when the user wants to import a BOM into the PLM, sync parts from a KiCad export, register manufacturers/MPNs, push export compliance findings into the PLM, or collect supplier product-page links.
+description: Step 2 of the PLM PCB workflow. Import a canonical PLM BOM (<stem>-export.json from the plm-kicad-export skill, with the per-row datasheet/image references, RoHS/REACH compliance findings and per-provider supplier product-page links embedded, or a foreign BOM CSV with a column mapping) into the PLM exclusively via the plm CLI (tools/plm-cli, driven as a subprocess): MPN-first existence check, generated IPNs (per-kind templates from the config `naming` block) and generated English part descriptions — for re-imports of existing parts, IPN/description migration with a collision check —, manufacturer company + MPN link, datasheet as document (category "Datasheet", auto-created), image as revision logo, and — for export artifacts only — auto-set of RoHS/REACH `auto_conform` statuses on the new revision (never overwriting a manual status) and best-effort creation of one supplier link row per providing provider (supplier company type SUP, SPN + product-page URL, attached to the MPN row). Optionally links every non-DNP row as BOM child of a parent part revision (`plan --parent-revision <rev>`; KiCad references → `designators`); `apply --dry-run` simulates the full run without writing anything. Import artifacts are named per source (<stem>-import-plan.json etc.); --source picks the source when several exports exist. Always plan first, present the proposal, and only apply after the user accepts. Use when the user wants to import a BOM into the PLM, sync parts from a KiCad export, register manufacturers/MPNs, push export compliance findings into the PLM, or collect supplier product-page links.
 ---
 
-# plm-parts-import — PLM BOM → PLM (REST API only)
+# plm-parts-import — PLM BOM → PLM (plm CLI only)
 
-Step 2 of the two-step workflow (master plan:
-`.agents/plans/pcb-bom-import-skill-plan.md`). Step 1 is the `plm-kicad-export`
+Step 2 of the two-step workflow. Step 1 is the `plm-kicad-export`
 skill, which produces a single `<stem>-export.json` (full BOM rows with the
 per-row datasheet/image references) under the PLM plugin's
 `build/plm-kicad-export/` directory, named after the source schematic file. All
@@ -15,10 +14,11 @@ import artifacts carry the same `<stem>`: `<stem>-import-plan.json`,
 `<stem>-import-result.json` under `build/plm-parts-import/`.
 
 The script is `plm_parts_import.py` next to this file. Python 3 standard library
-only. **All PLM access goes through the REST API** (`doku.php?plm=/api/v1/…`)
-with HTTP Basic Auth — the script never touches the database, the media
-folder, the KiCad project dir, or any file outside the PLM plugin's `build/`
-dir.
+only. **All PLM access goes through the plm CLI** (`tools/plm-cli` in the same
+repo, driven as a subprocess; password via the `PLM_CLI_PASSWORD` env, wiki URL
+and user from the config) — the script has no REST plumbing of its own and
+never touches the database, the media folder, the KiCad project dir, or any
+file outside the PLM plugin's `build/` dir.
 
 The export artifact's rows are already in the **canonical import format**
 (the exact row dicts this script reads: `csv_row`, `references`, `value`,
@@ -46,8 +46,8 @@ relative path strings (resolved against the artifact dir); `datasheet_url` /
   re-present.
 - **Existence check is MPN-first.** KiCad files carry only the MPN; IPN /
   description matching is only a fallback for rows without an MPN.
-- **Fail closed.** Missing config, unreadable auth file, or HTTP 401/403
-  aborts with exit 2 — never proceed with a guessed login.
+- **Fail closed.** Missing config, unreadable auth file, or a CLI auth
+  failure (exit 2) aborts with exit 2 — never proceed with a guessed login.
 - **Stop on the first failure during apply** and report it; the run is
   idempotent, so the user can fix the cause and re-run `apply` — already
   created parts are detected as existing and skipped.
@@ -59,10 +59,12 @@ relative path strings (resolved against the artifact dir); `datasheet_url` /
 1. **Preconditions:** the global config
    `<plm-plugin>/build/plm-config.json` exists (created by the plm-kicad-export
    `init` wizard — it holds `wiki_url`, `auth_file`, `default_category`,
-   `datasheet_category`, `company_type`, `naming`). The optional per-project
-   config `<plm-plugin>/build/<projekt>/kicad-config.json` adds
-   `field_mapping` / `column_mapping` when they deviate from the defaults.
-   The auth file (two lines: username / password, chmod 600) is readable.
+   `datasheet_category`, `company_type`, `naming`, and optionally `plm_cli`
+   (plm CLI location override; default `<plm-plugin>/tools/plm-cli`)). The
+   optional per-project config `<plm-plugin>/build/<projekt>/kicad-config.json`
+   adds `field_mapping` / `column_mapping` when they deviate from the
+   defaults. The auth file (two lines: username / password, chmod 600) is
+   readable.
 2. **Plan:**
    ```sh
    python3 plm_parts_import.py plan --source <stem> [--parent-revision <rev>]
@@ -73,8 +75,8 @@ relative path strings (resolved against the artifact dir); `datasheet_url` /
    no guessing which BOM to import).
    - Reads `<plm-plugin>/build/plm-kicad-export/<stem>-export.json` (assets
      are embedded per row, resolved relative to the artifact directory)
-     and probes the live PLM (`categories`, `companies`, `companytypes`,
-     `documentcategories`, `parts` incl. their MPN links).
+     and probes the live PLM (`pcats`, `firms`, `ctypes`,
+     `dcats`, `parts` incl. their MPN links).
    - Resolves each row: existing by MPN → `skip`; new → `create` with
      generated IPN (config `naming`: prefix, per-class templates,
      `normalization` map) or the IPN from the CSV for foreign BOMs.
@@ -88,7 +90,7 @@ relative path strings (resolved against the artifact dir); `datasheet_url` /
    - Exit 1 if any row is flagged (e.g. IPN collision without MPN match).
    - `--parent-revision <rev>` (optional): the **pk** of the parent part
      revision (e.g. the main board's revision — the BOM is imported *into*
-     that assembly). Validated via `GET content/versions/<id>` (missing
+     that assembly). Validated via `GET content/revs/<id>` (missing
      revision → error, exit 1). When set, the plan stores
      `parent_revision` (+ tag/IPN for display, shown in the proposal
      header) and every non-DNP row carries a planned BOM link:
@@ -106,7 +108,7 @@ relative path strings (resolved against the artifact dir); `datasheet_url` /
    `<stem>` resolution as for `plan` (unique plan → default, several →
    required). Re-checks preconditions against the live PLM (IPN still free),
    then per
-   row: create part (auto-revision "… / Rev. A"), resolve/create the
+   row: create part (auto-revision "Rev. A" — tags are IPN-free, no `/`), resolve/create the
    manufacturer company (type from config, default `MAN`), link the MPN
    (globally unique in the PLM), upload the datasheet as a document into the
    (auto-created) "Datasheet" document category, upload the image as the
@@ -152,7 +154,7 @@ The per-row `compliance` object of the export (`{"rohs": {"signal", "source",
 "value", "date"}, "reach": {...}}` — see the plm-kicad-export skill) is read
 by `plan` and turned into a `compliance` block on the plan row. Only an
 explicit `conform` signal becomes a target: the apply step issues
-`PUT content/versions/<revisionId>` with `rohsStatus: "auto_conform"` /
+`PUT content/revs/<revisionId>` with `rohsStatus: "auto_conform"` /
 `reachStatus: "auto_conform"` plus the composed comment
 (`Auto: <source>[, <date>]: <value>`), **only** when the revision's stored
 status for that regulation is still `unknown` — a manual `reviewed_conform` /
@@ -176,10 +178,10 @@ manufacturer type — live type name `SUP`, overridable per config as
 
 Apply attaches each link to the row's **MPN row** (`plm_manufacturer_part`):
 create rows → the MPN row just linked; matched rows (action `skip`) → the
-part's existing MPN row resolved via `GET content/partmanu?partId=`
+part's existing MPN row resolved via `GET content/mparts?partId=`
 (MPN match first, then manufacturer name). Without an MPN row the links are
 logged and skipped. Each link: dedupe check against `GET
-content/partsup?mpnId=<mpnRowId>`, then `POST content/partsup` with
+content/sparts?mpnId=<mpnRowId>`, then `POST content/sparts` with
 `{mpnId, supplierId, spn, description, url}`. Conflicts (supplier already
 assigned to the MPN row, SPN already used by the supplier) and other API
 errors are logged per link and **never abort the import** — the links are a
@@ -284,23 +286,27 @@ row's description unchanged.
 
 ## API facts relied on (verified against the plugin source)
 
+The skill drives the **plm CLI**, which talks to the very same endpoints —
+the facts below still hold and are what the CLI commands (`list` / `get` /
+`create` / `set` / `upload` / `assign`) rest on:
+
 - `POST content/parts` requires `ipn`, `description`, `categoryId` (a part
   category id — `default_category` from the config is the fallback) and
   **auto-creates** an active revision; the response carries the part `id`.
-- The revision is resolved via `GET content/versions?partId=<id>` (pick
+- The revision is resolved via `GET content/revs?partId=<id>` (pick
   `statusId == 1`).
-- `POST content/partmanu` needs `partId` + `manufacturerId` + `mpn`; the MPN
+- `POST content/mparts` needs `partId` + `manufacturerId` + `mpn`; the MPN
   is **globally unique** — a collision is a hard error from the API. The
   response carries the MPN row's `id` (`mpnId`).
-- `GET content/partmanu?partId=<id>` lists a part's MPN rows (`{id,
+- `GET content/mparts?partId=<id>` lists a part's MPN rows (`{id,
   partId, manufacturerId, manufacturerName, mpn, description, url}`).
-- Supplier links: `GET content/partsup?mpnId=<mpnRowId>` (MPN-scoped
-  listing) and `POST content/partsup` with `{mpnId, supplierId, spn,
+- Supplier links: `GET content/sparts?mpnId=<mpnRowId>` (MPN-scoped
+  listing) and `POST content/sparts` with `{mpnId, supplierId, spn,
   description?, url?}` — the (supplier, MPN-row) pair and the per-supplier
   SPN are each unique; violations are API errors the skill logs and skips.
-- `POST content/companies` needs `name` + `typeId` (resolved live from
-  `GET content/companytypes` by the config `company_type` name, default MAN).
-- Document upload: `POST documents/<revisionId>` multipart field `file`,
+- `POST content/firms` needs `name` + `typeId` (resolved live from
+  `GET content/ctypes` by the config `company_type` name, default MAN).
+- Document upload: `POST docs/<revisionId>` multipart field `file`,
   form field `category` = **name** of the document category (unknown names
   fall back to the default — so the script pre-creates "Datasheet" with
   `active: true`; created categories are inactive by default).
@@ -311,10 +317,10 @@ row's description unchanged.
   row (quantity + designators). `variantIDs: null` is **required** in
   the body: the service reads the key unconditionally; `null` skips the
   variant block.
-- `GET content/versions/<id>` answers **200 with body `null`** for a
+- `GET content/revs/<id>` answers **200 with body `null`** for a
   missing revision (not 404) — validation must check the body, not the
   status code.
-- Part category create: `POST content/categories` with `active: true`
+- Part category create: `POST content/pcats` with `active: true`
   (also inactive by default).
 - All read shapes: parts `{id, ipn, description, categoryId,
   manufacturer: [{manufacturerId, mpn}]}`.

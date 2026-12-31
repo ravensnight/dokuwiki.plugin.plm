@@ -71,6 +71,12 @@ class PlmMgrVersions extends PlmMgrBase {
             throw new Exception(("Version not found for id: " . $id));
         }
 
+        // Per-revision file-backed data (documents + logo) before the
+        // revision row — see plan 2026-12-31-plm-delete-cascade. The
+        // revision's BOM-link cascade itself lives in Revision::delete().
+        (new PlmMgrDocuments())->deleteForRevision((int) $v->pk);
+        (new PlmMgrRevisionLogo())->deleteForRevision((int) $v->pk);
+
         $v->delete($db, true);
     }
 

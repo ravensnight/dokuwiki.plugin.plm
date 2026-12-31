@@ -174,10 +174,26 @@ interactive shell.
 `<rev>` is any revision path (the three forms above are interchangeable —
 `cd /bom/<seg>` and `cd /parts/<cat>/<ipn>/revs/<tag>` land on the same
 revision); `<seg>` is the one composite BOM-node segment `<IPN> - <tag>`,
-sanitized (`/` and whitespace become `-`). Revisions are addressed by their
-**tag** (e.g. `Rev.-A`); the numeric revision ID is a fallback. Documents
-are addressed by file name (numeric doc ID fallback), MPN rows by MPN
-number.
+built from the RAW names (`ASY-MC1210F - Rev. A`). Revisions are addressed
+by their RAW **tag** (`Rev. A`); the numeric revision ID is a fallback.
+Documents are addressed by file name (numeric doc ID fallback), MPN rows by
+MPN number.
+
+**Names are raw — a path segment may contain spaces** (hard cut
+2026-12-31; `/` is the only forbidden character, names carrying it stay
+addressable by numeric ID). Type a blank-carrying segment shell-style, in
+either form: double-quoted (`revs/"Rev. A"`) or backslash-escaped
+(`revs/Rev.\ A`) — both arrive as one token (the REPL tokenizes
+shlex-style, single-shot gets the shell's argv). Unquoted, unescaped
+blanks split the path into several tokens — the first fragment is
+resolved on its own and typically fails with exit 3, whose candidate
+list shows the raw name (`known: Rev. A (id 30)`). `ls` shows
+blank-carrying entries double-quoted (`"Rev. A"`) —
+that form is directly reusable as input. `pwd` and the prompt stay RAW
+and unquoted (`/parts/MAN/My Part/revs/Rev. A`); with a blank in a
+segment a `pwd` line is therefore not re-typeable as-is — use the
+quoted `ls` form or quote the path yourself. Tab completion inserts the
+backslash-escaped form (`revs/Rev.\ A`).
 
 Every revision looks and behaves the same in all three trees: the
 sub-folders `assigned`/`candidates`/`used-in`/`docs` and the `part`
@@ -223,7 +239,7 @@ segments; `pwd` always shows the full canonical path.
 | `search <text>` | substring search over part IPNs/descriptions + product names |
 | `create <target> [key=value …]` | create an object mkdir-style: the target's last segment is the name, the parent folder decides the kind (write) |
 | `delete <target> [--yes]` | delete the single object at a target path, resolved like a `create` target (write) |
-| `set <subcommand> [KEY=VALUE ...]` | change one attribute of the current part/revision/document/product/variant/BOM edge/MPN row/master-data entry (write) |
+| `set [target] KEY=VALUE [...]` | change attributes of the current part/revision/document/product/variant/BOM edge/MPN row/master-data entry — the field names are the ones `get` reads; `set <target> KEY=VALUE …` peeks at a target like `get <target>` does (write) |
 | `upload [category=<name\|id>] <src>...` | import local files or http(s) URLs as documents of the current revision (write) |
 | `assign <node> [--qty N] [--des D1,D2,...] [--variants NAME,...]` | upsert a BOM child of the current revision (write) |
 | `remove <node>` | remove a BOM child from the current revision (write) |
@@ -267,22 +283,21 @@ Optional attributes per kind (from `plm help create`): `desc=`, `active=0|1`
 ```text
 plm:/parts/MAN$ create CLI-PART desc='10k 1%'
 plm:/parts/MAN$ create "CLI Test Part" desc='10k 1%'   (quoted → verbatim)
-plm:…/CLI-PART/revs$ create Rev.-B status=In Progress
+plm:…/CLI-PART/revs$ create "Rev. B" status=In Progress
 plm:…/CLI-PART/mparts$ create ABC-123 company=Murata Electronics
 plm:/products/MC1210F$ create variant-a root=ELP-R10k-0805-0.125W/'Rev. A'
 plm$ create /masterdata/pcats/RES desc='resistors'    (absolute, anywhere)
 ```
 
-A name is one path segment. Without spaces it follows the sanitized
-convention (a revision tag is written `Rev.-B`; the display form
-`Rev. B` can be set afterwards with `set tag="Rev. B"`). **Names with
-spaces are shell-quoted and taken verbatim** (R3, 2026-12-30):
-`create /parts/MAN "CLI Test Part"` stores the IPN exactly as typed
-(spaces included), `create "Rev. CLI"` in a `revs/` folder stores the
-tag `Rev. CLI` — the quoted segment may also be the whole path
-(`create "/parts/MAN/CLI Test Part"`), and leading tokens are joined
-into the target. Created objects stay addressable by that name
-(`get "/parts/MAN/CLI Test Part"`). Reserved names are rejected
+A name is one path segment, taken **verbatim** (raw since 2026-12-31 —
+no sanitizing): `create /parts/MAN "CLI Test Part"` stores the IPN
+exactly as typed (spaces included), `create "Rev. B"` in a `revs/`
+folder stores the tag `Rev. B` — the quoted name may also be the whole
+path (`create "/parts/MAN/CLI Test Part"`), and leading tokens are
+joined into the target. Backslash escaping works the same way
+(`create Rev.\ B` … as one REPL token). Created objects stay
+addressable by that raw name (`get "/parts/MAN/CLI Test Part"` or
+`get /parts/MAN/CLI\ Test\ Part`). Reserved names are rejected
 (exit 1): revision tags
 `bom`/`docs`/`used-in`/`assigned`/`part` and an MPN number `sparts` (they
 would collide with sub-paths). Locations without an implied kind (`/`,
@@ -319,29 +334,39 @@ not to a BOM edge. `delete` on an edge node (`<rev>/assigned/<seg>` or
 `assigned`/`used-in` folders and the `<rev>/part` hard link are not
 deletable objects.
 
-Deleting a **part** also deletes all its revisions; deleting an **MPN**
-also deletes its supplier rows; deleting a **document** removes the
-stored file. The server does **not** cascade otherwise (variant rows of
-a deleted product, MPN rows referencing a deleted company and parts in a
-deleted category are left behind — the CLI warns where the count is
-known). In the interactive shell a confirmation is asked
-(`Proceed? [y/N]`, cascade note included); single-shot requires `--yes`
-(checked before any request — a `delete` without `--yes` exits 1 with a
-hint). Deleting the object of the current location (or one below it)
-moves you to a parent (`location now: …`).
+Deleting a **part** also deletes all its revisions (with their BOM links,
+documents and logo), its MPN/supplier rows and substitute links; deleting
+an **MPN** also deletes its supplier rows; deleting a **document** removes
+the stored file; deleting a **product** also deletes its variants. A
+**company** delete is rejected while manufacturer/supplier links reference
+it (remove those rows first). Parts in a deleted category are still left
+behind (the CLI warns where the count is known). In the interactive shell a
+confirmation is asked (`Proceed? [y/N]`, cascade note included);
+single-shot requires `--yes` (checked before any request — a `delete`
+without `--yes` exits 1 with a hint). Deleting the object of the current
+location (or one below it) moves you to a parent (`location now: …`).
 
-`set` adapts its subcommands to what you are standing on:
+`set` is **field-oriented**: `set field=value …` changes attributes of
+what you are standing on, and the field names are exactly the ones `get`
+reads. Several fields ride in one call; a value carrying spaces needs
+shell quoting (`set description="10k resistor 1%"`). `set <target>
+field=value …` works from anywhere — the target is resolved like a
+`get <target>` target (PEEK: the session stays put), so a rename there
+only reports `new path: …` instead of moving. The old subcommand forms
+(`set rohs status=…`, `set tag=`, `set desc <text>`, `set qty=`,
+`set variants=`, `set category=`, `set company=`) are gone (breaking
+change 2026-12-31).
 
-| Context | Subcommands |
+| Context | Fields |
 |---|---|
-| part (`/parts/<cat>/<ipn>`) | `set desc <text>` · `set ipn=<new>` · `set category=<name\|id>` |
-| revision (ANY tree: `…/revs/<tag>`, `/bom/<seg>`, `/products/<name>/<variant>/<seg>`) | `set rohs status=<s> [comment=<c>]` · `set reach status=<s> [comment=<c>]` · `set tag=<tag>` · `set status=<name\|id>` |
-| document (`…/docs/<cat>/<doc>`) | `set category=<name\|id>` · `set fileName=<name>` |
-| product (`/products/<name>`) | `set desc <text>` · `set name=<new>` |
-| variant (`/products/<prod>/<var>`) | `set desc <text>` · `set name=<new>` |
-| BOM edge (`<parent>/assigned/<child>` or `<child>/used-in/<parent>`) | the revision fields **plus** `set qty=<n>` · `set designators=<D1,D2,...>` · `set variants=<NAME,...>` (the attributes of the unique link you stand on) |
-| MPN row (`…/mparts/<mpn>`) | `set desc <text>` · `set url=<url>` · `set mpn=<new>` · `set company=<name\|id>` |
-| master-data entry (`/masterdata/<sub>/<name>`) | `set desc <text>` · `set name=<new>` · `active=0\|1` · `sortorder=<n>` (part categories also: `composite=0\|1` · `rohsRequired=0\|1` · `reachRequired=0\|1`; companies: `name`/`desc` only) |
+| part (`/parts/<cat>/<ipn>`) | `set description=<text>` · `set ipn=<new>` · `set categoryId=<name\|id>` |
+| revision (ANY tree: `…/revs/<tag>`, `/bom/<seg>`, `/products/<name>/<variant>/<seg>`) | `set revisionTag=<tag>` · `set status=<name\|id>` · `set rohsStatus=<s>` · `set rohsComment=<c>` · `set reachStatus=<s>` · `set reachComment=<c>` · `set logo=<file>` (standalone upload — cannot be combined with other fields) |
+| document (`…/docs/<cat>/<doc>`) | `set categoryId=<name\|id>` · `set fileName=<name>` |
+| product (`/products/<name>`) | `set description=<text>` · `set name=<new>` |
+| variant (`/products/<prod>/<var>`) | `set description=<text>` · `set name=<new>` |
+| BOM edge (`<parent>/assigned/<child>` or `<child>/used-in/<parent>`) | the revision fields **plus** `set quantity=<n>` · `set designators=<D1,D2,...>` · `set variantIDs=<NAME,...>` (the attributes of the unique link you stand on) |
+| MPN row (`…/mparts/<mpn>`) | `set description=<text>` · `set url=<url>` · `set mpn=<new>` · `set manufacturerId=<name\|id>` (or the name-only shorthand `set manufacturerName=<name>`) |
+| master-data entry (`/masterdata/<sub>/<name>`) | `set description=<text>` · `set name=<new>` · `active=0\|1` · `sortorder=<n>` (part categories also: `composite=0\|1` · `rohsRequired=0\|1` · `reachRequired=0\|1`; companies: `name`/`description` only) |
 
 Master-data entries are set AT the entry (`cd /masterdata/pcats/ELP`,
 then `set active=0` — the old kind-token form `set category ELP active=0`
@@ -351,9 +376,12 @@ inactive enum entries (e.g. a category set to `active=0` in the web UI and
 back to `1` here) — and the only path to rename one.
 
 Compliance status values: `unknown`, `auto_conform`, `reviewed_conform`,
-`non_conform`. The last two require a comment — the server rejects them
-without one (exit 4 with its message). Categories cannot be cleared via the
-API; empty category values are rejected client-side (exit 1).
+`non_conform` — settable via `rohsStatus=`/`reachStatus=`. The comments
+are settable fields themselves (`set rohsComment=<c>` /
+`set reachComment=<c>`; an empty value clears the comment).
+`reviewed_conform`/`non_conform` require a comment — the server rejects
+them without one (exit 4 with its message). Categories cannot be cleared
+via the API; empty category values are rejected client-side (exit 1).
 
 `upload` takes local files and http(s) URLs, one request per file; the
 optional `category=` key takes a document-category name or id, without it
@@ -369,26 +397,30 @@ variant assignments (omit both to keep the current ones).
 Standing *on* a BOM edge (`<parent>/assigned/<child>` or
 `<child>/used-in/<parent>` — the edge context is the unique link you
 stand on) you can change the link attributes with `set` on top of the
-revision fields: `set qty=<n>` (must be >= 1 — `qty=0` would delete the
-row, use `remove` for that), `set designators=<D1,D2,...>` (an empty
-value clears the column) and `set variants=<NAME,...>` (replaces the
-node's variant assignments, at least one name). The old flat
+revision fields: `set quantity=<n>` (must be >= 1 — `quantity=0` would
+delete the row, use `remove` for that), `set designators=<D1,D2,...>` (an
+empty value clears the column) and `set variantIDs=<NAME,...>` (replaces
+the node's variant assignments, at least one name). An edge node with
+both field families does two PUTs (one per endpoint), each with its own
+confirmation in the interactive shell. The old flat
 `/bom/<root>/<child>` form is gone (breaking change 2026-12-30) — drill
 down with `<seg>/assigned/<seg>` steps instead.
 
 Standing *on* an MPN row (`/parts/<cat>/<ipn>/mparts/<mpn>`) you can
-change the row itself with `set`: `set desc <text>`, `set url=<url>` (a
-non-empty URL must use http(s); `set url=` with an empty value clears the
-URL), `set mpn=<new>` and `set company=<name|id>` (the manufacturer). The
-MPN number is sent with every update (the server requires it); MPN numbers
-are globally unique and a part may only carry one row per manufacturer —
-a duplicate is rejected by the server (exit 4 with its message). The
-supplier rows of the MPN are a collection below it (`…/sparts`), not an
-attribute of the row.
+change the row itself with `set`: `set description=<text>`, `set
+url=<url>` (a non-empty URL must use http(s); `set url=` with an empty
+value clears the URL), `set mpn=<new>` and `set manufacturerId=<name|id>`
+(or `set manufacturerName=<name>` — the manufacturer). The MPN number is
+sent with every update (the server requires it); MPN numbers are globally
+unique and a part may only carry one row per manufacturer — a duplicate is
+rejected by the server (exit 4 with its message). The supplier rows of the
+MPN are a collection below it (`…/sparts`), not an attribute of the row.
 
-`set tag=`, `set ipn=`, `set category=` (on a part), `set name=`
-(product/variant/master-data entry) and `set mpn=` (MPN row) move you to
-the new path (`location now: …`); the caches are cleared after every write.
+`set revisionTag=`, `set ipn=`, `set categoryId=` (on a part),
+`set name=` (product/variant/master-data entry) and `set mpn=` (MPN row)
+move you to the new path (`location now: …`); in target mode
+(`set <target> …`) the session stays put and the new path is only reported
+(`new path: …`). The caches are cleared after every write.
 
 In the interactive shell, write commands (`create`, `delete`, `set`,
 `upload`, `assign`, `remove`) are confirmed before the request is sent
@@ -417,4 +449,6 @@ the implementation.
 - History of the interactive shell is stored under
   `$XDG_CACHE_HOME/plm-cli/history` (or `~/.cache/plm-cli/history`).
 - With `--json`, every command's output is the raw JSON payload (machine
-  readable), e.g. `python3 plm get --json /parts/ELP/R10k-0805/revs/Rev.-A | jq .`.
+  readable), e.g.
+  `python3 plm get --json "/parts/ELP/R10k-0805/revs/Rev. A" | jq .`
+  (blank-carrying segments shell-quoted — see "Path grammar" above).

@@ -181,7 +181,7 @@ documents / compliance cards).
 ### 5.1 `BomControl` (the Alpine provider)
 
 State: `searchQuery`/`searching`, `expandBusy`, `refreshing`, `rootCompliance`,
-the cached `content/categories` payload. Notable methods:
+the cached `content/pcats` payload. Notable methods:
 
 | Method | Behavior |
 |---|---|
@@ -238,7 +238,7 @@ The row is a grid: `chevron | type glyph | label | meta`.
 |---|---|---|
 | `Products` | `products` | product/variant table, variant-parts table (category cell with icon), navigation into `parts`/`revision` views |
 | `Parts` | `parts` | part table + the part-manufacturer / part-supplier sub-containers, category cell with icon |
-| `Revision` | `revision` | the revision editor + tabs: **Documents** (default), **Children**, **Compliance**, **Logo** — tab from the URL param `tab` (only `documents` / `structure` / `compliance` / `logo` are honored). `docList` is an `ItemContainer` over `documents/<revisionId>` (edit = name + category, delete = row + file); `childList` is an `ItemContainer` with the `{'parentId': …}` hard filter; `saveCompliance()` issues a partial PUT of the four compliance fields; the Logo tab manages the per-revision logo upload/replace/remove |
+| `Revision` | `revision` | the revision editor + tabs: **Documents** (default), **Children**, **Compliance**, **Logo** — tab from the URL param `tab` (only `documents` / `structure` / `compliance` / `logo` are honored). `docList` is an `ItemContainer` over `docs/<revisionId>` (edit = name + category, delete = row + file); `childList` is an `ItemContainer` with the `{'parentId': …}` hard filter; `saveCompliance()` issues a partial PUT of the four compliance fields; the Logo tab manages the per-revision logo upload/replace/remove |
 | `Masterdata` | `masterdata` | the enum tables (categories with the icon upload widget, status, company types, document categories, companies) |
 
 All of them extend `Application` (base class: `loadHtml(view)` =

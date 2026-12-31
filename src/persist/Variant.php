@@ -111,6 +111,11 @@ class Variant extends DbObject {
      */
     public function fetchRevision(PlmDB $db): ?Revision
     {
+        // A variant may exist without a root revision (nullable
+        // part_version_id) — guard the null pk before the DAO call.
+        if ($this->revisionId === null) {
+            return null;
+        }
         return Revision::byPK($db, $this->revisionId);
     }
 

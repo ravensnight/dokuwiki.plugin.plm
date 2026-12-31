@@ -34,7 +34,7 @@ class CategoryIconApi extends AbstractApi {
         // categoryicon/<categoryId>
         if (count($nodePath) === 1) {
             $categoryId = $this->positiveInt($nodePath[0], 'categoryId');
-            $data = PlmMgrService::get()->getData('categoryicon', ['categoryId' => $categoryId]);
+            $data = PlmMgrService::get()->getData('pcats-icon', ['categoryId' => $categoryId]);
             $this->out->write(json_encode($data));
             return;
         }
@@ -56,7 +56,7 @@ class CategoryIconApi extends AbstractApi {
 
         // The file arrives as multipart (field "file"); this path does NOT
         // read php://input JSON.
-        $data = PlmMgrService::get()->create('categoryicon', ['categoryId' => $categoryId]);
+        $data = PlmMgrService::get()->create('pcats-icon', ['categoryId' => $categoryId]);
         $this->out->write(json_encode($data));
     }
 
@@ -79,7 +79,7 @@ class CategoryIconApi extends AbstractApi {
 
         $categoryId = $this->positiveInt($nodePath[0], 'categoryId');
 
-        PlmMgrService::get()->delete('categoryicon', ['categoryId' => $categoryId]);
+        PlmMgrService::get()->delete('pcats-icon', ['categoryId' => $categoryId]);
         $this->out->write(json_encode(null));
     }
 

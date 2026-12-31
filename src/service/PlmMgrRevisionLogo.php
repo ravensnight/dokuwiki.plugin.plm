@@ -152,6 +152,36 @@ class PlmMgrRevisionLogo extends PlmMgrBase {
     }
 
     /**
+     * Remove the logo of a revision if one exists: stored file + DB row.
+     *
+     * Called by the part/revision delete cascade (plan
+     * 2026-12-31-plm-delete-cascade): SQLite FK enforcement is off, so the
+     * delete path has to clean up itself. Best effort — a missing file
+     * never aborts the cascade.
+     */
+    public function deleteForRevision(int $revisionId): void
+    {
+        $db = PlmDB::get();
+        $logo = RevisionLogo::byRevisionId($db, $revisionId);
+        if ($logo === null) {
+            return;
+        }
+
+        $abs = $this->resolve($logo->mediaPath);
+        if ($abs !== null && is_file($abs)) {
+            @unlink($abs);
+        }
+
+        $logo->delete($db, true);
+
+        // Best effort: drop the (now empty) per-revision directory.
+        $dir = $this->dataDir() . '/' . self::STORED_ROOT . '/' . $revisionId;
+        if (is_dir($dir)) {
+            @rmdir($dir);
+        }
+    }
+
+    /**
      * Remove the logo for a revision: stored file + DB row.
      */
     #[Override]

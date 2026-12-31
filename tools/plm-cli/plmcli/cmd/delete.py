@@ -32,18 +32,22 @@ any network round); in the REPL the command confirms with a question
 naming the object and any cascade (`Proceed? [y/N]`), which `--yes` also
 skips. Bare `delete` (no target) shows the context overview.
 
-Server-side cascade behaviour (verified 2026-12-29 against the plugin
+Server-side cascade behaviour (verified 2026-12-31 against the plugin
 source; SQLite foreign-key enforcement is OFF, so only the explicit PHP
-cascades apply):
+cascades apply — plugin plan 2026-12-31-plm-delete-cascade):
 - part  → all of its revisions are deleted first (PlmMgrParts::delete);
-  revisions that root a variant leave a rootless variant row (server
-  behaviour, not a CLI fix).
+  with each revision its BOM links, documents and logo (rows AND stored
+  files); the part's MPN rows (with their SPN rows) and substitute links
+  go first as well.
 - mpn   → its SPN rows are deleted first (PlmMgrPartManufacturer::delete).
 - document → the stored file is removed with the row (PlmMgrDocuments).
-- product / company / category / enums → the server does NOT cascade:
-  variant rows of a deleted product, MPN/SPN rows referencing a deleted
-  company and parts in a deleted category are left behind (server
-  behaviour; the CLI warns where the count is known).
+- product → its variants (and their link rows) are deleted first
+  (PlmMgrProducts::delete).
+- company → the server REJECTS the delete while manufacturer/supplier
+  links reference the company (PlmMgrCompanies::delete, exit 4).
+- category / enums → the server does NOT cascade: parts in a deleted
+  category are left behind (server behaviour; the CLI warns where the
+  count is known).
 
 After a successful delete: caches are cleared; when the current location
 pointed at the deleted object (or below it) the location is rewritten to
@@ -79,8 +83,8 @@ KINDS = (
     Kind(
         name="part",
         target="/parts/<category>/<ipn>",
-        note="deletes all of the part's revisions; a revision that roots a "
-        "variant leaves a rootless variant row (server behaviour)",
+        note="deletes all of the part's revisions (with their BOM links, "
+        "documents and logo), its MPN/SPN rows and substitute links",
     ),
     Kind(
         name="revision",
@@ -104,8 +108,7 @@ KINDS = (
     Kind(
         name="product",
         target="/products/<name>",
-        note="the server does NOT delete the product's variant rows "
-        "(they become orphans)",
+        note="deletes the product's variants (and their link rows) first",
     ),
     Kind(
         name="variant",
@@ -115,8 +118,8 @@ KINDS = (
     Kind(
         name="company",
         target="/masterdata/firms/<name>",
-        note="the server does NOT delete the MPN/SPN rows referencing the "
-        "company",
+        note="REJECTED while manufacturer/supplier links reference the "
+        "company — remove those rows first (exit 4 with the counts)",
     ),
     Kind(
         name="company-type",
@@ -299,13 +302,15 @@ def _help_detail():
         lines.append("    note: " + kind.note)
     lines.append("")
     lines.append(
-        "Server cascades (verified): a part delete removes all of its "
-        "revisions; an MPN delete removes its SPN rows; a document delete "
-        "removes the stored file. The server does NOT cascade otherwise "
-        "(SQLite FK enforcement is off): variant rows of a deleted product, "
-        "MPN/SPN rows referencing a deleted company and parts in a deleted "
-        "category are left behind. Deleting the object of the current "
-        "location (or one below it) moves you to a parent ('location now: …')."
+        "Server cascades (verified 2026-12-31): a part delete removes all of "
+        "its revisions (with their BOM links, documents and logo), its "
+        "MPN/SPN rows and substitute links; an MPN delete removes its SPN "
+        "rows; a document delete removes the stored file; a product delete "
+        "removes its variants. A company delete is REJECTED while "
+        "manufacturer/supplier links reference it. Parts in a deleted "
+        "category are still left behind (no category cascade). Deleting the "
+        "object of the current location (or one below it) moves you to a "
+        "parent ('location now: …')."
     )
     return "\n".join(lines)
 

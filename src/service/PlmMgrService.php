@@ -30,7 +30,7 @@ class PlmMgrService {
                     $this->registry[$name] = new PlmMgrParts();
                     break;
 
-                case 'versions':
+                case 'revs':
                     $this->registry[$name] = new PlmMgrVersions();
                     break;
 
@@ -42,35 +42,35 @@ class PlmMgrService {
                     $this->registry[$name] = new PlmMgrVariants();
                     break;
 
-                case 'companies':
+                case 'firms':
                     $this->registry[$name] = new PlmMgrCompanies();
                     break;
 
-                case 'status':
+                case 'stats':
                     $this->registry[$name] = new PlmMgrStatus();
                     break;
 
-                case 'companytypes':
+                case 'ctypes':
                     $this->registry[$name] = new PlmMgrCompanyTypes();
                     break;
 
-                case 'categories':
+                case 'pcats':
                     $this->registry[$name] = new PlmMgrCategories();
                     break;
 
-                case 'documents':
+                case 'docs':
                     $this->registry[$name] = new PlmMgrDocuments();
                     break;
 
-                case 'documentcategories':
+                case 'dcats':
                     $this->registry[$name] = new PlmMgrDocumentCategories();
                     break;
 
-                case 'partmanu':
+                case 'mparts':
                     $this->registry[$name] = new PlmMgrPartManufacturer();
                     break;
 
-                case 'partsup':
+                case 'sparts':
                     $this->registry[$name] = new PlmMgrPartSupplier();
                     break;
 
@@ -78,11 +78,11 @@ class PlmMgrService {
                     $this->registry[$name] = new PlmMgrBOM();
                     break;
 
-                case 'revisionlogo':
+                case 'logo':
                     $this->registry[$name] = new PlmMgrRevisionLogo();
                     break;
 
-                case 'categoryicon':
+                case 'pcats-icon':
                     $this->registry[$name] = new PlmMgrCategoryIcon();
                     break;
 
@@ -146,7 +146,7 @@ class PlmMgrService {
      */
     public function downloadDocument(int $docId) : array {
         /** @var PlmMgrDocuments $subService */
-        $subService = $this->getSubService('documents');
+        $subService = $this->getSubService('docs');
         return $subService->download($docId);
     }
 
@@ -156,7 +156,7 @@ class PlmMgrService {
      */
     public function downloadLogo(int $revisionId) : array {
         /** @var PlmMgrRevisionLogo $subService */
-        $subService = $this->getSubService('revisionlogo');
+        $subService = $this->getSubService('logo');
         return $subService->download($revisionId);
     }
 
@@ -166,7 +166,7 @@ class PlmMgrService {
      */
     public function downloadCategoryIcon(int $categoryId) : array {
         /** @var PlmMgrCategoryIcon $subService */
-        $subService = $this->getSubService('categoryicon');
+        $subService = $this->getSubService('pcats-icon');
         return $subService->download($categoryId);
     }
 }

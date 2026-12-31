@@ -18,10 +18,10 @@ class Products {
 
     async setup() {
 
-        var api = new Api('content/categories');
+        var api = new Api('content/pcats');
         this.categories = await api.all();
 
-        api = new Api('content/status');
+        api = new Api('content/stats');
         this.statusList = await api.all();
 
         this.products = new ItemContainer(
@@ -135,7 +135,7 @@ class Products {
 
         if (!this.variantParts) {
             this.variantParts = new ItemContainer(
-                'content/versions',
+                'content/revs',
                 {
                     "title": null, // title is in html
                     'select': (partVersion, field) => this.selectRevision(partVersion, field),
@@ -215,7 +215,7 @@ class Products {
 
     /**
      * Table cell for a category field: `<icon> <name>`. The icon is the
-     * category's own image from the cached content/categories payload
+     * category's own image from the cached content/pcats payload
      * (iconUrl/iconName — the authed download-route URL only, never a
      * filesystem path). Falls back to the plain name when the category has no
      * icon, and '' when the row has no/unknown category.

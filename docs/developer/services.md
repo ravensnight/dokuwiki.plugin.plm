@@ -27,20 +27,20 @@ The 15 sub-service names and their classes:
 | Name | Class |
 |---|---|
 | `parts` | `PlmMgrParts` |
-| `versions` | `PlmMgrVersions` |
+| `revs` | `PlmMgrVersions` |
 | `products` | `PlmMgrProducts` |
 | `variants` | `PlmMgrVariants` |
-| `companies` | `PlmMgrCompanies` |
-| `status` | `PlmMgrStatus` |
-| `companytypes` | `PlmMgrCompanyTypes` |
-| `categories` | `PlmMgrCategories` |
-| `documents` | `PlmMgrDocuments` |
-| `documentcategories` | `PlmMgrDocumentCategories` |
-| `partmanu` | `PlmMgrPartManufacturer` |
-| `partsup` | `PlmMgrPartSupplier` |
+| `firms` | `PlmMgrCompanies` |
+| `stats` | `PlmMgrStatus` |
+| `ctypes` | `PlmMgrCompanyTypes` |
+| `pcats` | `PlmMgrCategories` |
+| `docs` | `PlmMgrDocuments` |
+| `dcats` | `PlmMgrDocumentCategories` |
+| `mparts` | `PlmMgrPartManufacturer` |
+| `sparts` | `PlmMgrPartSupplier` |
 | `bom` | `PlmMgrBOM` |
-| `revisionlogo` | `PlmMgrRevisionLogo` |
-| `categoryicon` | `PlmMgrCategoryIcon` |
+| `logo` | `PlmMgrRevisionLogo` |
+| `pcats-icon` | `PlmMgrCategoryIcon` |
 
 ---
 
@@ -55,7 +55,7 @@ The 15 sub-service names and their classes:
   (`Function "create" not implemented.` → 400). A read-only sub-service
   therefore needs no extra code.
 - **`normalizeUrl($value)`** — for the product-page URL fields on
-  `partmanu`/`partsup` rows: `null` → `null`, blank → `null`, anything that
+  `mparts`/`sparts` rows: `null` → `null`, blank → `null`, anything that
   fails `filter_var(…, FILTER_VALIDATE_URL)` → exception.
 - **`transformEnum` / `transformEnumList`** — render a `DbEnum` row as
   `{id, name, description, sortorder, active}` (list variant: array of those).
@@ -104,7 +104,7 @@ message. The rules (✅ verified against the `throw` statements):
 - IPN uniqueness is enforced by the database (UNIQUE index), not re-checked
   in the service.
 
-### 4.2 `versions`
+### 4.2 `revs`
 
 - `id` required and must resolve.
 - `partId` / `statusId` (when present) must resolve to existing rows.
@@ -120,14 +120,14 @@ message. The rules (✅ verified against the `throw` statements):
 - variants: `name` required; `productId` and `partVersionId` must resolve
   when present.
 
-### 4.4 `companies` / `status` / `companytypes` / `categories`
+### 4.4 `firms` / `stats` / `ctypes` / `pcats`
 
 - The four `DbEnum`-backed sub-services share the same shape: `name`
   required; enum rows carry `description`, `sortorder`, `active`.
-- `categories` additionally exposes `isComposite` (1 = assembly-capable) and
+- `pcats` additionally exposes `isComposite` (1 = assembly-capable) and
   the RoHS/REACH requirement flags `rohsRequired` / `reachRequired` (1/0).
 
-### 4.5 `partmanu` (manufacturer link rows)
+### 4.5 `mparts` (manufacturer link rows)
 
 - `partId`, `manufacturerId`, `mpn` required; the part and the company must
   exist.
@@ -138,7 +138,7 @@ message. The rules (✅ verified against the `throw` statements):
     index is a backstop.
 - `url` (product page) passes `normalizeUrl()`.
 
-### 4.6 `partsup` (supplier link rows)
+### 4.6 `sparts` (supplier link rows)
 
 - `mpnId` (the manufacturer-link row id), `supplierId`, `spn` required.
 - The same supplier may be assigned to a manufacturer part at most once;
@@ -158,7 +158,7 @@ message. The rules (✅ verified against the `throw` statements):
   ([data-model.md §4.2](data-model.md#42-cycle-guard)); the assignable list
   (`?parentId=…`) excludes the parent and all of its ancestors.
 
-### 4.8 `documents`
+### 4.8 `docs`
 
 - `revisionId` required and must exist; a revision with no such row →
   "Revision not found: …".
@@ -169,13 +169,13 @@ message. The rules (✅ verified against the `throw` statements):
 - update: `fileName` / `categoryId` optional; an unknown category resolves
   to the default `Other` row.
 
-### 4.9 `revisionlogo` / `categoryicon`
+### 4.9 `logo` / `pcats-icon`
 
 - Image extensions only; one row per revision/category (replace-on-reupload).
 - `getData` returns `null` when no logo/icon is attached (the front-end
   renders the placeholder in that case).
 
-### 4.10 `documentcategories`
+### 4.10 `dcats`
 
 - Plain CRUD on the seeded category table (see
   [data-model.md §6](data-model.md#6-seed-data)); the `Other` row is the

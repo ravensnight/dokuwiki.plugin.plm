@@ -23,7 +23,7 @@ class PlmMgrCategories extends PlmMgrBase {
             // Icon metadata for the Master Data UI and the BOM tree; both are
             // null when no icon is attached. The on-disk path is never exposed.
             "iconUrl" => ($icon !== null)
-                ? "/doku.php?plm=/api/v1/categoryicon/{$cat->pk}/download"
+                ? "/doku.php?plm=/api/v1/pcats-icon/{$cat->pk}/download"
                 : null,
             "iconName" => ($icon !== null) ? $icon->fileName() : null
         ];

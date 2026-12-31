@@ -42,6 +42,38 @@ def _list_target(sess, target, long):
 # -- dispatch -------------------------------------------------------------------
 
 
+# The location kinds `list` supports (the per-kind logic lives in the
+# context modules — contexts/__init__.py `_KIND_MODULE` maps kind ->
+# module; this set is the command's gate, the dispatch is one call).
+_LIST_KINDS = frozenset(
+    {
+        "root",
+        "parts",
+        "category",
+        "bom-root",  # workspaces
+        "part",
+        "rev-part",
+        "revs",
+        "mparts",
+        "mpn",  # part
+        "revision",
+        "assigned",
+        "candidates",
+        "used-in",  # revision
+        "sparts",
+        "spn",  # supplier
+        "products",
+        "product",
+        "variant",  # product
+        "masterdata",
+        "masterdata-sub",  # masterdata
+        "docs",
+        "docs-cat",
+        "document",  # document
+    }
+)
+
+
 def cmd_list(sess, args, flags):
     long = bool(flags.get("long"))
     if args:
@@ -65,36 +97,9 @@ def cmd_list(sess, args, flags):
         )
 
     kind = sess.location.kind
-    if kind in ("root", "parts", "category", "bom-root"):
-        # the workspaces context owns these (contexts/workspaces.py list_content)
-        contexts.for_kind(kind).list_content(sess, long)
-        return
-    if kind in ("part", "rev-part", "revs", "mparts", "mpn"):
-        # the part context owns these (contexts/part.py list_content;
-        # rev-part is the <rev>/part hard link - the part object itself)
-        contexts.for_kind(kind).list_content(sess, long)
-        return
-    if kind in ("revision", "assigned", "candidates", "used-in"):
-        # the revision context owns these (contexts/revision.py list_content)
-        contexts.for_kind(kind).list_content(sess, long)
-        return
-    if kind in ("sparts", "spn"):
-        # the supplier context owns these (contexts/supplier.py list_content)
-        contexts.for_kind(kind).list_content(sess, long)
-        return
-    if kind in ("products", "product", "variant"):
-        # the product context owns these (contexts/product.py list_content)
-        contexts.for_kind(kind).list_content(sess, long)
-        return
-    if kind in ("masterdata", "masterdata-sub"):
-        # the masterdata context owns these (contexts/masterdata.py list_content)
-        contexts.for_kind(kind).list_content(sess, long)
-        return
-    if kind in ("docs", "docs-cat", "document"):
-        # the document context owns these (contexts/document.py list_content)
-        contexts.for_kind(kind).list_content(sess, long)
-        return
-    raise UsageError("list is not supported here")
+    if kind not in _LIST_KINDS:
+        raise UsageError("list is not supported here")
+    contexts.for_kind(kind).list_content(sess, long)
 
 
 COMMANDS = [

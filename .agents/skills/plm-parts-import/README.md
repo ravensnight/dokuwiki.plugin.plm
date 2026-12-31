@@ -1,9 +1,10 @@
-# plm-parts-import — PLM-BOM → PLM (nur per REST-API)
+# plm-parts-import — PLM-BOM → PLM (nur per plm-CLI)
 
 **Step 2** des zwei-Schritte-PLM-PCB-Workflows. Importiert eine PLM-BOM
 (entweder das `<stem>-export.json`-Artefakt aus Step 1 `plm-kicad-export`,
 oder eine fremde BOM-CSV mit Spalten-Mapping) **ausschließlich über die
-REST-API** ins PLM: MPN-first-Existenzcheck, generierte IPNs, Hersteller-
+plm-CLI** (`tools/plm-cli` im selben Repo, als Subprocess aufgerufen) ins
+PLM: MPN-first-Existenzcheck, generierte IPNs, Hersteller-
 Firma + MPN-Link, Datasheet als Dokument, Image als Revision-Logo — und bei
 Export-Artefakten die RoHS/REACH-Feststellungen als `auto_conform`-Status
 auf der neuen Revision (nie über einen manuellen Status drüber) sowie
@@ -43,6 +44,9 @@ Provider, an die MPN-Zeile gehängt).
 ## Voraussetzungen
 
 - Python 3 (nur Standardbibliothek).
+- Die **plm-CLI** (`tools/plm-cli` im selben Repo — der Skill hat kein
+  eigenes REST-Plumbing mehr; Aufruf als Subprocess, Passwort über das
+  `PLM_CLI_PASSWORD`-Env; Override per Config-Key `plm_cli`).
 - Globale Config `<plm-plugin>/build/plm-config.json` (wird vom
   [`plm-kicad-export`](../plm-kicad-export/README.md) `init`-Wizard angelegt:
   `wiki_url`, `auth_file`, `default_category`, …) + lesbares Auth-File
@@ -88,7 +92,7 @@ Vollständige Hilfe: `python3 plm_parts_import.py plan --help` bzw.
   `<stem>-import-result.json` (was erstellt/gelinkt wurde, inkl.
   `supplier_links`-Outcomes pro Part und gesamt).
 - **Exit-Codes:** `0` ok (bzw. dry-run ohne would-fail) · `1` Fehler /
-  would-fail-Zeile · `2` Umgebungsfehler (Config/Auth/401/403).
+  would-fail-Zeile · `2` Umgebungsfehler (Config/Auth, CLI-Login-Fehler).
 
 ## Wichtige Regeln (Kurzfassung)
 
@@ -96,12 +100,12 @@ Vollständige Hilfe: `python3 plm_parts_import.py plan --help` bzw.
   Akzept** `apply`.
 - **MPN-first:** Die Existenzprüfung läuft über das MPN; IPN/Description nur
   als Fallback.
-- **Fail closed:** Fehlende Config, unlesbares Auth oder HTTP 401/403 →
-  Abbruch mit exit 2, nie mit geratenem Login.
+- **Fail closed:** Fehlende Config, unlesbares Auth oder CLI-Login-Fehler
+  (CLI exit 2) → Abbruch mit exit 2, nie mit geratenem Login.
 - **CSRF:** Die PLM-API schützt sessionbasierte Schreib-Requests mit dem
-  Header `X-Plm-Csrf` (seit 2026-12-15). Dieses Skill nutzt **Basic Auth**
-  und ist davon strukturell **befreit** — kein Header nötig, keine
-  Anpassung (Doku: `AGENTS.md` §3.8 im Plugin).
+  Header `X-Plm-Csrf` (seit 2026-12-15). Die plm-CLI authentifiziert sich
+  per **Basic Auth** und ist davon strukturell **befreit** — kein Header
+  nötig, keine Anpassung (Doku: `AGENTS.md` §3.8 im Plugin).
 - **Stop on first failure** während `apply`; der Lauf ist **idempotent**
   (schon erstellte Parts werden erkannt und übersprungen) → Ursache beheben
   und einfach erneut `apply`en.

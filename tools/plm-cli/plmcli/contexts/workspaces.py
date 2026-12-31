@@ -23,7 +23,7 @@ are fine; never a `cmd/` module except the self-contained `cmd.errors`;
 cross-context helpers come from `.shared`.
 """
 
-from ..location import ROOT_ENTRIES, UNCAT, sanitize_segment
+from ..location import ROOT_ENTRIES, UNCAT, path_segment, quote_segment
 from ..session import _cat_name
 from ..cmd.errors import UsageError
 from .shared import (
@@ -59,11 +59,11 @@ def _list_parts(sess, long):
         cid = p.get("categoryId")
         counts[cid] = counts.get(cid, 0) + 1
     cats = sorted(model.categories(), key=lambda c: str(c.get("name") or "").casefold())
-    # the cd-able form: the path segment is sanitized (names with spaces
-    # are addressed by their sanitized segment)
+    # the cd-able form: the path segment is the RAW name (blanks
+    # included — quote or backslash-escape it at the shell)
     names = [_cat_seg(c) for c in cats]
     rows = [
-        [pal.for_kind("category", _cat_seg(c)), str(counts.get(c.get("id"), 0))]
+        [pal.for_kind("category", quote_segment(_cat_seg(c))), str(counts.get(c.get("id"), 0))]
         for c in cats
     ]
     json_data = [
@@ -98,7 +98,7 @@ def _list_category(sess, long):
     ]
     parts.sort(key=lambda p: str(p.get("ipn") or "").casefold())
     names = [str(p.get("ipn") or "") for p in parts]
-    rows = [[pal.for_kind("part", str(p.get("ipn") or "")), p.get("description") or ""] for p in parts]
+    rows = [[pal.for_kind("part", quote_segment(str(p.get("ipn") or ""))), p.get("description") or ""] for p in parts]
     _emit_listing(
         sess,
         long,
@@ -109,7 +109,7 @@ def _list_category(sess, long):
             {
                 "ipn": p.get("ipn"),
                 "description": p.get("description"),
-                "path": "/parts/%s/%s" % (sanitize_segment(str(cat_seg or UNCAT)), p.get("ipn")),
+                "path": "/parts/%s/%s" % (path_segment(str(cat_seg or UNCAT)), p.get("ipn")),
             }
             for p in parts
         ],
@@ -123,7 +123,7 @@ def _list_bom_root(sess, long):
     names = [_seg(n) for n in nodes]
     rows = [
         [
-            pal.for_kind("revision", _seg(n)),
+            pal.for_kind("revision", quote_segment(_seg(n))),
             _cat_name(model, n.get("part_categoryId")),
         ]
         for n in nodes

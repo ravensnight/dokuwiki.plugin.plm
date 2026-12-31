@@ -21,22 +21,22 @@ class Parts {
 
     async setup() {
         if (this.categories == null) {
-            var api = new Api('content/categories');
+            var api = new Api('content/pcats');
             this.categories = await api.all();
         }
 
         if (this.statusList == null) {
-            var api = new Api('content/status');
+            var api = new Api('content/stats');
             this.statusList = await api.all();
         }
 
         if (this.companyTypes == null) {
-            var api = new Api('content/companytypes');
+            var api = new Api('content/ctypes');
             this.companyTypes = await api.all();
         }
 
         if (this.companies == null) {
-            var api = new Api('content/companies');
+            var api = new Api('content/firms');
             this.companies = await api.all();
         }
 
@@ -126,7 +126,7 @@ class Parts {
 
     /**
      * Table cell for a category field: `<icon> <name>`. The icon is the
-     * category's own image, resolved against the cached content/categories
+     * category's own image, resolved against the cached content/pcats
      * payload (iconUrl/iconName — the authed download-route URL only, never a
      * filesystem path). Falls back to the plain name when the category has no
      * icon, and '' when the part has no/unknown category. Read-only display —
@@ -195,7 +195,7 @@ class Parts {
         if (this.revisions == null) {
 
             this.revisions = new ItemContainer(
-                'content/versions',
+                'content/revs',
                 {
                     "title" : "Part Revisions",
                     'select': (item, field) => this.revisionSelect(item, field),
@@ -261,7 +261,7 @@ class Parts {
 
         if (this.manufacturers == null) {
             this.manufacturers = new ItemContainer(
-                'content/partmanu',
+                'content/mparts',
                 {
                     "title": null,
                     'select': (item, field) => this.selectManufacturer(item, field),
@@ -358,7 +358,7 @@ class Parts {
 
         if (this.suppliers == null) {
             this.suppliers = new ItemContainer(
-                'content/partsup',
+                'content/sparts',
                 {
                     "title": null,
                     'select': null,

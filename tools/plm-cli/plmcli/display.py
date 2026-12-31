@@ -7,6 +7,7 @@ all structure/virtual folders are dim gray. The defaults live in
 `colors` block overrides single groups (`build_kind_colors`)."""
 
 import re
+from typing import Dict, Optional, Tuple
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -44,13 +45,21 @@ NAMED_COLORS = {
     "white": WHITE,
 }
 
+# One KIND_COLORS entry: (ANSI truecolor code or None, dim flag). The code
+# is None when a group is disabled via the config `colors` block (plain
+# rendering); the defaults below never contain that case, so without this
+# annotation a type checker infers tuple[str, bool] from the literal and
+# rejects the (None, False) that _parse_color_spec returns for a disabled
+# group.
+KindSpec = Tuple[Optional[str], bool]
+
 # The default object-kind colors (plan 2026-12-30 object-colors §1): one
 # color per object kind, the same everywhere (prompt, pwd, listings).
 # spec = (ANSI code or None, dim flag); None = render plain. Every
 # structure/virtual folder is dim gray — in a listing only the objects
 # should jump out. The config file's `colors` block overrides single
 # groups (build_kind_colors); a group set to null renders plain.
-KIND_COLORS = {
+KIND_COLORS: Dict[str, KindSpec] = {
     "category": (VIOLET, False),
     "part": (BLUE, False),
     "revision": (GREEN_LIGHT, False),
@@ -253,6 +262,23 @@ def _visible_length(text):
     # pads pre-colored cells with this, so counting the escape codes would
     # shift every column after a colored cell (found in the round-3 test).
     return len(_ANSI_RE.sub("", str(text)))
+
+
+def readline_wrap(text):
+    """Wrap every ANSI SGR escape in `text` with readline's non-printing
+    markers (\\001 ... \\002) so readline measures the string at its
+    VISIBLE width.
+
+    readline (unlike the terminal) does not know that escape bytes produce
+    no columns: an unmarked colored prompt is counted at its RAW length, so
+    every later redisplay — history recall (UP), arrow-key editing, line
+    wrapping — is positioned against the wrong width and leaves stale
+    characters on screen (the 2026-12-31 history-recall garble: the
+    recalled entry appeared appended to the old line instead of replacing
+    it, while the executed buffer was always correct). ONLY for strings
+    handed to readline as a prompt — \\001/\\002 are control characters
+    and must never reach ordinary output (`pwd`, listings, tables)."""
+    return _ANSI_RE.sub(lambda m: "\001" + m.group(0) + "\002", text)
 
 
 def render_table(pal, headers, rows):

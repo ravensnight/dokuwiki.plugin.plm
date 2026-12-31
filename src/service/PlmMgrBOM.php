@@ -62,7 +62,7 @@ class PlmMgrBOM extends PlmMgrBase {
         // RoHS/REACH aggregate of the whole variant BOM (root seed only) —
         // the BOM view fetches this together with the part count and uses
         // it for the root node, whose payload otherwise comes from the
-        // BOM-independent content/versions endpoint.
+        // BOM-independent content/revs endpoint.
         $agg = PartItemRef::compliancePairs($db, $variant->revisionId, $variantId);
         $pair = $agg[$variant->revisionId] ?? null;
 

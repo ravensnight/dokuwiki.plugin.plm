@@ -5,8 +5,7 @@ description: Step 1 of the PLM PCB workflow. Export a KiCad schematic (*.kicad_s
 
 # plm-kicad-export — KiCad → PLM BOM
 
-Step 1 of a two-step workflow (master plan:
-`.agents/plans/pcb-bom-import-skill-plan.md`):
+Step 1 of a two-step workflow:
 
 1. **`plm-kicad-export`** (this skill): `*.kicad_sch` → a single
    `<stem>-export.json` (full BOM rows + per-row datasheet/image references)
@@ -15,7 +14,7 @@ Step 1 of a two-step workflow (master plan:
    file — different schematics of one project never overwrite each other;
    the KiCad project dir is never written to).
 2. **`plm-parts-import`** (separate skill): `<stem>-export.json` → PLM,
-   exclusively via the REST API.
+   exclusively via the plm CLI.
 
 `<stem>` = the source file name without `.kicad_sch` (e.g. `board-main` from
 `board-main.kicad_sch`); when several input files are exported in one run the
@@ -26,7 +25,10 @@ no third-party packages; the RoHS/REACH datasheet classification additionally
 uses **`pdftotext`** (Poppler, `poppler-utils` on Debian/Ubuntu) as an
 external binary — if it is missing, the doc fallback is skipped with a note
 and the export still succeeds. It never touches the PLM database or media
-folder.
+folder. This skill talks to the PLM **only through the plm CLI**
+(`tools/plm-cli` in the same repo, driven as a subprocess) — and only for the
+two read-only checks in `init` (auth probe + category list); the export
+itself is offline. There is no REST plumbing of its own.
 
 ## Hard rules
 
@@ -55,9 +57,10 @@ python3 plm_kicad_export.py init
 The wizard creates the **global** config `<plm-plugin>/build/plm-config.json`
 (shared by all projects — everything wiki/PLM-related) and the auth file
 (default `~/.config/dokuwiki/plm/credentials`, chmod 600, two lines:
-username / password) and verifies the login against the wiki API. If the PLM
-API does not answer (e.g. plugin not active on the wiki), the wizard prints a
-warning and still writes the config — the export itself works offline.
+username / password) and verifies the login against the PLM through the plm
+CLI (`list /parts`). If the PLM does not answer (e.g. plugin not active on the
+wiki, or the CLI is missing), the wizard prints a warning and still writes the
+config — the export itself works offline.
 
 **Config split:** the global file holds the wiki/PLM-related fields, the
 KiCad-specific ones (field/column mappings) live in an **optional**
@@ -69,6 +72,9 @@ Global config essentials (`build/plm-config.json`):
 
 - `wiki_url` — explicit, required, e.g. `https://wiki.example.org/doku.php`
 - `auth_file` — path of the credentials file
+- `plm_cli` — optional plm CLI location override (default:
+  `<plm-plugin>/tools/plm-cli`, same repo); used by the two read-only
+  checks in `init`
 - `default_category` — PLM part category name (e.g. `ELP`); KiCad has no
   category field, so the export fills the BOM `category` column with it
   (rows without a category are flagged when it is empty)
@@ -198,10 +204,13 @@ Sources, in precedence order (first hit per regulation wins, provider order
 from the config):
 
 1. **Provider structured fields** — Mouser: `ROHSStatus`
-   (`Compliant`/`Non-Compliant`/`NA`…), `REACH-SVHC` (empty or
-   `No SVHC (<date>)` = conform, non-empty SVHC list = mention), plus the
+   (`Compliant`/`Non-Compliant`/`NA`…), plus the
    free-text pool `ProductCompliance` + `RestrictionMessage` classified by
    keywords (fills only a regulation the structured fields left unresolved).
+   **Mouser provides no REACH data at all** — the `REACH-SVHC` key is absent
+   from its `search/partnumber` responses (live-verified; the reader stays
+   defensive), so REACH always falls through to Farnell or the document
+   parsing below.
    Farnell: `rohsStatusCode`, `rohsPhthalatesCompliant`, and an `SVHC`
    product attribute (best-effort, the attribute container shape is read
    defensively from dict or list forms).

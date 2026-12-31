@@ -2,35 +2,27 @@
 
 All list fetches are cached per session (cleared by the `refresh`
 command and after every write). The path grammar, the `Location`
-class, the sanitization helpers and the error types live in
+class, the segment helpers and the error types live in
 `plmcli.location`.
 """
 
 from .location import (
     MASTERDATA_SUBS,
     UNCAT,
-    ModelError,
     NotFound,
     composite_segment,
-    sanitize_segment,
 )
 
 
 def match_name(segment, display):
     """True when a path segment addresses a display name.
 
-    Two forms match: the raw casefolded equality (a quoted name keeps its
-    spaces - 'CLI Test Part' addresses the object of that exact name) or
-    the sanitized-segment equality ('Rev.-B' addresses 'Rev. B', the
-    pre-quoting convention). Names that cannot be sanitized ('/', only
-    whitespace, '-') are only matchable in raw form."""
-    display = str(display or "")
-    if segment.casefold() == display.casefold():
-        return True
-    try:
-        return sanitize_segment(display).casefold() == segment.casefold()
-    except ModelError:
-        return False
+    RAW equality only (hard cut 2026-12-31): casefolded string equality -
+    a shell-quoted or backslash-escaped segment keeps the name's spaces
+    ('Rev. A' addresses the revision tagged 'Rev. A'). The old
+    sanitized-segment form ('Rev.-A') is gone; names carrying '/' are not
+    matchable at all (address them by numeric ID)."""
+    return str(segment or "").casefold() == str(display or "").casefold()
 
 
 class Model:
@@ -50,25 +42,25 @@ class Model:
         return self._list("parts", "content/parts")
 
     def versions(self):
-        return self._list("versions", "content/versions")
+        return self._list("versions", "content/revs")
 
     def products(self):
         return self._list("products", "content/products")
 
     def categories(self):
-        return self._list("categories", "content/categories")
+        return self._list("categories", "content/pcats")
 
     def doc_categories(self):
-        return self._list("doccats", "content/documentcategories")
+        return self._list("doccats", "content/dcats")
 
     def companies(self):
-        return self._list("companies", "content/companies")
+        return self._list("companies", "content/firms")
 
     def company_types(self):
-        return self._list("companytypes", "content/companytypes")
+        return self._list("companytypes", "content/ctypes")
 
     def statuses(self):
-        return self._list("status", "content/status")
+        return self._list("status", "content/stats")
 
     def variants_for_product(self, product_id):
         return self._list(
@@ -109,14 +101,14 @@ class Model:
 
     def part_manufacturers(self, part_id):
         return self._list(
-            "partmanu/%s" % part_id, "content/partmanu?partId=%s" % part_id
+            "partmanu/%s" % part_id, "content/mparts?partId=%s" % part_id
         )
 
     def mpn_suppliers(self, mpn_id):
-        return self._list("partsup/%s" % mpn_id, "content/partsup?mpnId=%s" % mpn_id)
+        return self._list("partsup/%s" % mpn_id, "content/sparts?mpnId=%s" % mpn_id)
 
     def documents(self, revision_id):
-        return self._list("docs/%s" % revision_id, "documents/%s" % revision_id)
+        return self._list("docs/%s" % revision_id, "docs/%s" % revision_id)
 
     def logo(self, revision_id):
         return self.client.get("logo/%s" % revision_id)
@@ -138,9 +130,8 @@ class Model:
     # -- lookups ----------------------------------------------------------
 
     def find_category(self, ref):
-        """Resolve a part category: name (raw or sanitized segment form,
-        casefolded) or numeric ID. `_uncategorized` (a part without
-        category) resolves to None."""
+        """Resolve a part category: name (raw, casefolded) or numeric ID.
+        `_uncategorized` (a part without category) resolves to None."""
         if ref is None or ref == UNCAT:
             return None
         cats = self.categories()
@@ -184,11 +175,10 @@ class Model:
         raise NotFound("no part with IPN '%s' in this category" % ipn)
 
     def find_revision(self, part_id, ref):
-        """Resolve a revision of a part: the tag is primary (raw or
-        sanitized segment form, casefolded), the numeric revision ID the
-        fallback. A tag containing '/' can never be addressed (numeric ID
-        only); two revisions whose tags collide after sanitization are
-        never resolved silently."""
+        """Resolve a revision of a part: the tag is primary (raw,
+        casefolded), the numeric revision ID the fallback. A tag containing
+        '/' can never be addressed (numeric ID only); two revisions with
+        the same tag are never resolved silently."""
         revs = [r for r in self.versions() if r.get("part_id") == part_id]
         hits = []
         for r in revs:
@@ -297,9 +287,10 @@ class Model:
 
     def find_bom_node(self, parent_id, variant_id, seg):
         """Resolve one composite BOM segment under a parent node: casefolded
-        match against the sanitized composites computed from the live data
+        match against the raw composites computed from the live data
         (computed vs. computed), the numeric revision ID as fallback.
-        Collisions after sanitization are an error with the candidate list."""
+        Two nodes with the same composite are an error with the candidate
+        list."""
         children = self.bom_children(parent_id, variant_id)
         hits = [
             c
@@ -426,7 +417,7 @@ class Model:
     def find_doc_category(self, ref):
         """Resolve a document category reference: `_uncategorized` means no
         category, a numeric ID is matched first, then the category name
-        (raw or sanitized segment form, casefolded)."""
+        (raw, casefolded)."""
         if ref == UNCAT:
             return None
         cats = self.doc_categories()
@@ -449,8 +440,8 @@ class Model:
 
     def find_document(self, docs, ref):
         """Resolve a document within a category's document list: the file
-        name (raw or sanitized segment form, casefolded) is primary, the
-        numeric docId the fallback."""
+        name (raw, casefolded) is primary, the numeric docId the
+        fallback."""
         hits = [d for d in docs if match_name(ref, d.get("fileName"))]
         if len(hits) == 1:
             return hits[0]
@@ -475,9 +466,8 @@ class Model:
         )
 
     def find_mpn(self, rows, ref):
-        """Resolve an MPN row of a part: the MPN number (raw or sanitized
-        segment form, casefolded) is primary, the numeric row ID the
-        fallback."""
+        """Resolve an MPN row of a part: the MPN number (raw, casefolded)
+        is primary, the numeric row ID the fallback."""
         hits = [m for m in rows if match_name(ref, m.get("mpn"))]
         if len(hits) == 1:
             return hits[0]
@@ -500,9 +490,9 @@ class Model:
         )
 
     def find_spn(self, rows, ref):
-        """Resolve an SPN row of an MPN: the SPN number (raw or sanitized
-        segment form, casefolded) is primary, the numeric row ID the
-        fallback (mirrors find_mpn)."""
+        """Resolve an SPN row of an MPN: the SPN number (raw, casefolded)
+        is primary, the numeric row ID the fallback (mirrors
+        find_mpn)."""
         hits = [s for s in rows if match_name(ref, s.get("spn"))]
         if len(hits) == 1:
             return hits[0]
@@ -526,8 +516,8 @@ class Model:
 
     def find_md_entry(self, sub, ref):
         """Resolve one master-data enum entry (the /masterdata/<sub>/<name>
-        location): the display name (raw or sanitized segment form,
-        casefolded) first, the numeric ID the fallback."""
+        location): the display name (raw, casefolded) first, the numeric ID
+        the fallback."""
         fetch = {
             "categories": self.categories,
             "companies": self.companies,

@@ -202,15 +202,55 @@ class Revision extends DbObject {
     }
 
     /**
-     * Delete the referenced object
+     * Delete the referenced object.
+     *
+     * Cascades the BOM link rows that reference this revision before
+     * removing it (plan 2026-12-31-plm-delete-cascade): SQLite FK
+     * enforcement is off (SQList never sets PRAGMA foreign_keys), so the
+     * declared ON DELETE clauses are not applied by the database and the
+     * delete path has to clean up itself:
+     *
+     *  1. plm_part_item_variant rows of the affected plm_part_item rows
+     *  2. plm_part_item rows in BOTH directions (this revision as parent
+     *     or as child)
+     *  3. plm_product_variant.part_version_id set to NULL (the declared
+     *     ON DELETE SET NULL semantics)
+     *  4. plm_product_variant_item rows keyed on this revision (the
+     *     declared RESTRICT cannot hold — version_id is NOT NULL, so the
+     *     rows cannot survive the revision; cascade them as link data)
+     *
+     * Filesystem-backed per-revision data (documents, logo) is NOT handled
+     * here — the persistence layer never touches the filesystem; the
+     * service layer (PlmMgrDocuments/PlmMgrRevisionLogo::deleteForRevision)
+     * removes rows + files before this method runs.
      */
     public function delete(PlmDB $db, bool $approve): void
     {
         if (!$approve || empty($this->pk)) {
             return;
         }
+        $params = ['id' => $this->pk];
+
+        $q = "DELETE FROM plm_part_item_variant
+              WHERE part_item_id IN (
+                  SELECT id FROM plm_part_item
+                  WHERE parent_version_id = :id OR child_version_id = :id
+              )";
+        $db->querySingle($q, $params);
+
+        $q = "DELETE FROM plm_part_item
+              WHERE parent_version_id = :id OR child_version_id = :id";
+        $db->querySingle($q, $params);
+
+        $q = "UPDATE plm_product_variant SET part_version_id = NULL
+              WHERE part_version_id = :id";
+        $db->querySingle($q, $params);
+
+        $q = "DELETE FROM plm_product_variant_item WHERE version_id = :id";
+        $db->querySingle($q, $params);
+
         $q = "DELETE FROM plm_part_revision WHERE id = :id";
-        $db->querySingle($q, ['id' => $this->pk]);
+        $db->querySingle($q, $params);
     }
 }
 

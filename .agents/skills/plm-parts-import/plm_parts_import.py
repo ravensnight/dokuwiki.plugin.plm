@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""plm_parts_import.py — canonical PLM BOM → PLM via REST API (skill: plm-parts-import).
+"""plm_parts_import.py — canonical PLM BOM → PLM via the plm CLI (skill: plm-parts-import).
 
-Step 2 of the two-step PLM PCB workflow (plan: .agents/plans/pcb-bom-import-skill-plan.md).
+Step 2 of the two-step PLM PCB workflow.
 Reads the canonical <stem>-export.json (full BOM rows with the per-row
 datasheet/image asset references embedded) produced by the plm-kicad-export skill,
 or a foreign BOM CSV with an explicit column mapping, and imports everything
-into the PLM exclusively through the REST API — no database or media-folder
-access anywhere.
+into the PLM exclusively through the plm CLI (tools/plm-cli in the same repo,
+driven as a subprocess) — no REST plumbing of its own, no database or
+media-folder access anywhere.
 
 The export artifact's rows are already in the canonical PLM BOM format (the
 exact row dicts this script reads: csv_row, references, value, description,
@@ -28,43 +29,40 @@ Two-phase, interactive by design:
 
 BOM link (optional, plan --parent-revision <rev>): when a parent part-revision
 is given, every created/matched (non-DNP) row is also linked into it as a BOM
-child — the import issues PUT content/bom/<childRevision> with the row's
-quantity and designators (the row's references). Created rows use their
+child — the import issues `plm assign /bom/<parentRev> <childRev>` with the
+row's quantity and designators (the row's references). Created rows use their
 auto-revision; matched rows default to the latest revision (editable in the
 plan). Without the flag, no BOM links are created.
 
 RoHS/REACH compliance (plm-kicad-export exports only): the export's per-row
 `compliance` findings are turned into plan targets — an explicit `conform`
 signal becomes an `auto_conform` status + composed comment for the
-corresponding regulation on the new auto-revision (PUT
-content/versions/<revId>, only the compliance fields). The auto-set happens
+corresponding regulation on the new auto-revision (`plm set /bom/<rev>
+rohsStatus=… rohsComment=…`, reach analogously). The auto-set happens
 only when the revision's stored status is still `unknown`; a manual
 reviewed_conform / non_conform is never overwritten (the skipped row is
 reported). `non_conform`/`mention` signals are review notes only.
 
-Python 3 standard library only.
+Python 3 standard library only (subprocess drives the plm CLI).
 
 Exit codes:
   0  success (or dry-run with nothing to fail)
-  1  content error (bad CSV, unresolved rows, precondition failed) or
-     dry-run with at least one would-fail row
-  2  environment error (config missing, auth failed, wiki unreachable)
+  1  content error (bad CSV, unresolved rows, precondition failed, PLM
+     server error or wiki unreachable — the CLI reports both as its exit
+     4, mapped here to ContentError) or dry-run with at least one
+     would-fail row
+  2  environment error (config missing, auth failed — the CLI's exit 2)
 """
 
 import argparse
-import base64
 import csv
 import json
 import os
 import re
+import subprocess
 import sys
-import uuid
-import urllib.error
-import urllib.parse
-import urllib.request
 from datetime import datetime
 
-USER_AGENT = "plm-parts-import/1.0 (Python stdlib urllib)"
 SUPPORTED_VERSIONS_NOTE = "KiCad 7/8"  # informational, handled by plm-kicad-export
 
 # Build layout: all artifacts live in the PLM plugin's build/ dir (never in the
@@ -102,6 +100,8 @@ CSV_COLUMNS = ["references", "value", "description", "mpn", "manufacturer",
 DEFAULT_CONFIG = {
     "wiki_url": "",
     "auth_file": "~/.config/dokuwiki/plm/credentials",
+    # plm CLI location (default: <plugin>/tools/plm-cli, same repo)
+    "plm_cli": "",
     "default_category": "",
     "datasheet_category": "Datasheet",
     "company_type": "MAN",
@@ -117,16 +117,6 @@ DEFAULT_CONFIG = {
         },
         "normalization": {},
     },
-}
-MIME_BY_EXT = {
-    "pdf": "application/pdf",
-    "png": "image/png",
-    "jpg": "image/jpeg",
-    "jpeg": "image/jpeg",
-    "webp": "image/webp",
-    "svg": "image/svg+xml",
-    "bmp": "image/bmp",
-    "csv": "text/csv",
 }
 SMD_SIZES = ["01005", "0201", "0402", "0504", "0603", "0805", "1206", "1210",
              "1806", "1812", "2010", "2512", "2816", "3216", "3225", "5127"]
@@ -154,104 +144,164 @@ def slugify(text):
 
 
 # ----------------------------------------------------------------------------
-# HTTP / API plumbing
+# PLM CLI wrapper — the skill's only PLM client
 # ----------------------------------------------------------------------------
 
-class PlmApi:
-    def __init__(self, wiki_url, user, password, timeout=30):
-        self.base = wiki_url.rstrip("/").split("?")[0] + "?plm=/api/v1"
-        self.auth = "Basic " + base64.b64encode(
-            f"{user}:{password}".encode("utf-8")).decode("ascii")
+class PlmCli:
+    """Thin subprocess wrapper around the plm CLI (tools/plm-cli, same repo).
 
-    def _request(self, method, path, headers=None, data=None, timeout=30):
-        url = self.base + "/" + path.lstrip("/")
-        req = urllib.request.Request(url, data=data, method=method)
-        req.add_header("User-Agent", USER_AGENT)
-        req.add_header("Authorization", self.auth)
-        for k, v in (headers or {}).items():
-            req.add_header(k, v)
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.status, resp.read()
-        except urllib.error.HTTPError as e:
-            return e.code, e.read()
-        except urllib.error.URLError as e:
-            raise EnvError(f"cannot reach {wiki_url}: {e.reason}")
+    Every PLM read/write in this skill goes through here; the CLI is the
+    single client implementation and its public interface is the contract.
+    Verified invocation contract (WP0, 2026-12-31):
+      - command: <cli>/plm --url U --user USER --no-color --json <cmd> [path] [flags]
+        (flags outrank $PLM_CLI_URL/$PLM_CLI_USER/$PLM_CLI_CONFIG)
+      - the password rides in the PLM_CLI_PASSWORD env (never argv)
+      - stdout carries only JSON on success; empty output → {}
+      - failure: exit != 0 with an `error:` (+ `hint:`) line on stderr
+      - exit codes: 0 ok / 1 usage / 2 auth / 3 not found / 4 server-or-unreachable
+    Exit 2 maps to EnvError (script exit 2), every other failure to
+    ContentError (script exit 1) — the same split the old REST plumbing had
+    (401/403 vs. any other error).
+    """
 
-    def get(self, path, params=None):
-        if params:
-            path = path + "?" + urllib.parse.urlencode(params)
-        status, body = self._request("GET", path)
-        if status in (401, 403):
-            raise EnvError(f"login failed (HTTP {status}) — check the auth file")
-        if status != 200:
-            raise ContentError(f"GET {path}: HTTP {status}: {body[:300]!r}")
+    def __init__(self, cli_dir, wiki_url, user, password, timeout=180):
+        launcher = os.path.join(cli_dir, "plm")
+        if not os.path.isfile(launcher):
+            raise EnvError(f"plm CLI launcher not found: {launcher} "
+                           f"(config: plm_cli)")
+        self.cmd = [sys.executable, launcher,
+                    "--url", wiki_url, "--user", user,
+                    "--no-color", "--json"]
+        env = dict(os.environ)
+        env["PLM_CLI_PASSWORD"] = password
+        env.pop("PLM_CLI_CONFIG", None)  # flags outrank it; keep it deterministic
+        self.env = env
+        self.timeout = timeout
+
+    def run(self, args):
+        """Run one CLI command; → parsed JSON ({} when the CLI prints nothing)."""
         try:
-            return json.loads(body.decode("utf-8", "replace"))
+            proc = subprocess.run(self.cmd + list(args), env=self.env,
+                                  capture_output=True, text=True,
+                                  timeout=self.timeout)
+        except subprocess.TimeoutExpired:
+            raise EnvError(f"plm CLI timed out after {self.timeout}s: "
+                           f"{' '.join(args[:2])}")
+        except OSError as e:
+            raise EnvError(f"cannot run the plm CLI: {e}")
+        err = (proc.stderr or "").strip()
+        if proc.returncode != 0:
+            msg = err or f"exit {proc.returncode}"
+            for ln in err.splitlines():
+                if ln.startswith("error:"):
+                    msg = ln[len("error:"):].strip()
+                    break
+            if proc.returncode == 2:
+                raise EnvError(f"login failed — check the auth file ({msg})")
+            raise ContentError(f"plm {args[0]}: {msg}")
+        out = (proc.stdout or "").strip()
+        if not out:
+            return {}
+        try:
+            return json.loads(out)
         except json.JSONDecodeError as e:
-            raise ContentError(f"GET {path}: invalid JSON: {e}")
+            raise ContentError(f"plm {args[0]}: invalid JSON on stdout: {e}")
 
-    def post_json(self, path, payload):
-        data = json.dumps(payload).encode("utf-8")
-        status, body = self._request("POST", path,
-                                     headers={"Content-Type": "application/json"},
-                                     data=data)
-        if status in (401, 403):
-            raise EnvError(f"login failed (HTTP {status})")
-        if status >= 400:
-            raise ContentError(f"POST {path}: HTTP {status}: {body[:300]!r}")
-        try:
-            return json.loads(body.decode("utf-8", "replace"))
-        except json.JSONDecodeError:
-            return {}
+    # -- reads ---------------------------------------------------------------
 
-    def put_json(self, path, payload):
-        data = json.dumps(payload).encode("utf-8")
-        status, body = self._request("PUT", path,
-                                     headers={"Content-Type": "application/json"},
-                                     data=data)
-        if status in (401, 403):
-            raise EnvError(f"login failed (HTTP {status})")
-        if status >= 400:
-            raise ContentError(f"PUT {path}: HTTP {status}: {body[:300]!r}")
-        try:
-            return json.loads(body.decode("utf-8", "replace"))
-        except json.JSONDecodeError:
-            return {}
+    def status(self):
+        """Reachability/auth probe (list the parts workspace; exit 0 = ok)."""
+        return self.run(["list", "/parts"])
 
-    def post_multipart(self, path, field_name, file_path, extra_fields=None):
-        """Upload a single file as multipart/form-data. extra_fields: list of
-        (name, value) form fields."""
-        if not os.path.isfile(file_path):
-            raise ContentError(f"asset file not found: {file_path}")
-        with open(file_path, "rb") as f:
-            content = f.read()
-        ext = os.path.splitext(file_path)[1].lstrip(".").lower()
-        ctype = MIME_BY_EXT.get(ext, "application/octet-stream")
-        boundary = "----plm" + uuid.uuid4().hex
-        body = bytearray()
-        for name, value in (extra_fields or []):
-            body += (f"--{boundary}\r\n"
-                     f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
-                     f"{value}\r\n").encode("utf-8")
-        body += (f"--{boundary}\r\n"
-                 f'Content-Disposition: form-data; name="{field_name}"; '
-                 f'filename="{os.path.basename(file_path)}"\r\n'
-                 f"Content-Type: {ctype}\r\n\r\n").encode("utf-8")
-        body += content + b"\r\n"
-        body += f"--{boundary}--\r\n".encode("utf-8")
-        status, raw = self._request(
-            "POST", path,
-            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
-            data=bytes(body))
-        if status in (401, 403):
-            raise EnvError(f"login failed (HTTP {status})")
-        if status >= 400:
-            raise ContentError(f"POST {path}: HTTP {status}: {raw[:300]!r}")
-        try:
-            return json.loads(raw.decode("utf-8", "replace"))
-        except json.JSONDecodeError:
-            return {}
+    def categories(self):
+        return self.run(["get", "/masterdata/pcats"]) or []
+
+    def doc_categories(self):
+        return self.run(["get", "/masterdata/dcats"]) or []
+
+    def companies(self):
+        return self.run(["get", "/masterdata/firms"]) or []
+
+    def company_types(self):
+        return self.run(["get", "/masterdata/ctypes"]) or []
+
+    def parts(self):
+        """Raw part rows {id, ipn, description, categoryId, manufacturer[]}."""
+        return self.run(["get", "/parts"]) or []
+
+    def bom_node(self, rev_id):
+        """Revision object by numeric revision id (exit 3 when missing)."""
+        return self.run(["get", f"/bom/{rev_id}"])
+
+    def part_revs(self, cat, ipn):
+        return (self.run(["list", f"/parts/{cat}/{ipn}/revs"])
+                or {}).get("revisions") or []
+
+    def part_mpn_rows(self, cat, ipn):
+        return self.run(["list", f"/parts/{cat}/{ipn}/mparts"]) or []
+
+    def mpn_spn_rows(self, cat, ipn, mpn):
+        return self.run(["list", f"/parts/{cat}/{ipn}/mparts/{mpn}/sparts"]) or []
+
+    # -- writes ----------------------------------------------------------------
+
+    def create_category(self, name):
+        return self.run(["create", "/masterdata/pcats", name])
+
+    def create_doc_category(self, name):
+        return self.run(["create", "/masterdata/dcats", name])
+
+    def create_company(self, name, type_name):
+        return self.run(["create", "/masterdata/firms", name,
+                         f"type={type_name}"])
+
+    def create_part(self, cat, ipn, description=""):
+        args = ["create", f"/parts/{cat}", ipn]
+        if description:
+            args.append(f"desc={description}")
+        return self.run(args)
+
+    def create_mpn(self, cat, ipn, mpn, company):
+        return self.run(["create", f"/parts/{cat}/{ipn}/mparts", mpn,
+                         f"company={company}"])
+
+    def create_spn(self, cat, ipn, mpn, spn, supplier, url=None):
+        args = ["create", f"/parts/{cat}/{ipn}/mparts/{mpn}/sparts", spn,
+                f"supplier={supplier}"]
+        if url:
+            args.append(f"url={url}")
+        return self.run(args)
+
+    def set_part(self, cat, ipn, field, value):
+        """Part edit: `set <path> <field>=<value>` (description/ipn/
+        categoryId) — one call per field; the CLI merges the full part
+        payload internally. Field-oriented set form (plm-cli hard cut
+        2026-12-31: the old positional `desc <text>` form is gone)."""
+        path = f"/parts/{cat}/{ipn}"
+        return self.run(["set", path, f"{field}={value}"])
+
+    def upload_document(self, rev_id, file_path, category):
+        return self.run(["upload", f"/bom/{rev_id}",
+                         f"category={category}", file_path])
+
+    def set_logo(self, rev_id, file_path):
+        return self.run(["set", f"/bom/{rev_id}", f"logo={file_path}"])
+
+    def set_compliance(self, rev_id, reg, status, comment):
+        """Compliance set: `set <path> <reg>Status=<status>
+        <reg>Comment=<comment>` — field-oriented set form (plm-cli hard
+        cut 2026-12-31: the old `<reg> status=… comment=…` subcommand
+        form is gone)."""
+        return self.run(["set", f"/bom/{rev_id}",
+                         f"{reg}Status={status}",
+                         f"{reg}Comment={comment}"])
+
+    def assign_bom(self, parent_rev_id, child_rev_id, qty, designators=""):
+        args = ["assign", f"/bom/{parent_rev_id}", str(child_rev_id),
+                "--qty", str(qty)]
+        if designators:
+            args += ["--des", designators]
+        return self.run(args)
 
 
 # ----------------------------------------------------------------------------
@@ -359,9 +409,11 @@ def load_credentials(cfg):
     return path, lines[0].strip(), lines[1].strip()
 
 
-def make_api(cfg):
+def make_cli(cfg):
     _, user, password = load_credentials(cfg)
-    return PlmApi(cfg["wiki_url"], user, password)
+    cli_dir = (cfg.get("plm_cli") or "").strip() \
+        or os.path.join(PLUGIN_DIR, "tools", "plm-cli")
+    return PlmCli(cli_dir, cfg["wiki_url"], user, password)
 
 
 # ----------------------------------------------------------------------------
@@ -525,13 +577,13 @@ def read_export(path):
 # PLM indexes
 # ----------------------------------------------------------------------------
 
-def fetch_indexes(api):
+def fetch_indexes(cli):
     """Live read of everything the import needs. → dict of indexes."""
-    cats = api.get("content/categories") or []
-    doc_cats = api.get("content/documentcategories") or []
-    companies = api.get("content/companies") or []
-    ctypes = api.get("content/companytypes") or []
-    parts = api.get("content/parts") or []
+    cats = cli.categories()
+    doc_cats = cli.doc_categories()
+    companies = cli.companies()
+    ctypes = cli.company_types()
+    parts = cli.parts()
 
     def by_name(items, key="name"):
         idx = {}
@@ -549,6 +601,8 @@ def fetch_indexes(api):
                 mpn_index.setdefault(mpn.casefold(), p["id"])
     return {
         "categories": by_name(cats),
+        "categories_by_id": { c["id"]: c for c in cats
+                              if c.get("id") is not None },
         "doc_categories": by_name(doc_cats),
         "companies": by_name(companies),
         "company_types": by_name(ctypes),
@@ -559,12 +613,28 @@ def fetch_indexes(api):
     }
 
 
-def company_type_id(idx, name):
+def part_path(idx, part_id):
+    """→ (category_name, ipn) — the CLI path address of a part. The CLI
+    addresses parts by category path, so a part whose category no longer
+    exists cannot be addressed (ContentError)."""
+    part = idx["parts_by_id"].get(part_id)
+    if not isinstance(part, dict):
+        raise ContentError(f"part {part_id} not found in the live parts index")
+    cat = (idx["categories_by_id"].get(part.get("categoryId")) or {}).get("name")
+    if not cat:
+        raise ContentError(f"part {part_id} ({part.get('ipn') or '?'}): its "
+                           f"category {part.get('categoryId')!r} no longer "
+                           "exists — parts are addressed by category path")
+    return cat, part.get("ipn") or ""
+
+
+def company_type_name(idx, name):
+    """Validate a company type name against the live enum → canonical name."""
     item = idx["company_types"].get((name or "MAN").casefold())
     if item is None:
         raise ContentError(f"company type {name!r} not found (live list: "
                            f"{sorted(idx['company_types'])})")
-    return item["id"]
+    return item.get("name") or name
 
 
 # ----------------------------------------------------------------------------
@@ -866,11 +936,12 @@ def build_description(row, kind):
 # plan command
 # ----------------------------------------------------------------------------
 
-def latest_revision(api, part_id):
+def latest_revision(cli, idx, part_id):
     """→ (revisionId, revisionTag) of the highest-pk revision of a part, or
     (None, None) when the part has no revision (a part always gets an
     auto-revision on create, so this should not happen for created parts)."""
-    revs = api.get("content/versions", {"partId": part_id}) or []
+    cat, ipn = part_path(idx, part_id)
+    revs = cli.part_revs(cat, ipn)
     if not revs:
         return None, None
     latest = max(revs, key=lambda v: v["id"])
@@ -945,14 +1016,15 @@ def plan_supplier_links(row, idx):
     return out, notes
 
 
-def find_mpn_row(api, part_id, mpn, man_name):
+def find_mpn_row(cli, idx, part_id, mpn, man_name):
     """→ the plm_manufacturer_part row (dict, incl. its id) a supplier link
     attaches to on an existing part: MPN match first, then manufacturer-name
     match, else None (the part carries no matching MPN row → no supplier
     links possible for this row)."""
     if part_id is None:
         return None
-    rows = api.get("content/partmanu", {"partId": part_id}) or []
+    cat, ipn = part_path(idx, part_id)
+    rows = cli.part_mpn_rows(cat, ipn)
     if mpn and str(mpn).strip():
         hit = next((m for m in rows
                     if (m.get("mpn") or "").strip().casefold()
@@ -968,9 +1040,9 @@ def find_mpn_row(api, part_id, mpn, man_name):
     return None
 
 
-def build_plan(project, cfg, api, rows, notes, parent_revision=None,
+def build_plan(project, cfg, cli, rows, notes, parent_revision=None,
                parent_tag=None, parent_ipn=None):
-    idx = fetch_indexes(api)
+    idx = fetch_indexes(cli)
     default_category = (cfg.get("default_category") or "").strip()
     if not default_category:
         raise ContentError("config: default_category is empty — no fallback "
@@ -1033,7 +1105,7 @@ def build_plan(project, cfg, api, rows, notes, parent_revision=None,
         if part_id is not None:
             bom = {}
             if parent_revision is not None:
-                rev_id, tag = latest_revision(api, part_id)
+                rev_id, tag = latest_revision(cli, idx, part_id)
                 bom = {"bom_child_revision": rev_id, "bom_child_revision_tag": tag}
                 if rev_id is None:
                     notes_row.append(f"part {part_id} has no revision — "
@@ -1269,15 +1341,15 @@ def cmd_plan(args):
     if not rows:
         raise ContentError(f"no usable rows in {bom}")
 
-    api = make_api(cfg)  # raises EnvError on bad auth
-    api.get("content/status")  # probe: fail closed before planning
+    cli = make_cli(cfg)  # raises EnvError on bad auth
+    cli.status()  # probe: fail closed before planning
 
     # optional BOM parent: validate the revision before planning (a missing
-    # revision comes back as a null body, not a 404)
+    # revision id makes the CLI exit 3 → ContentError with its candidates)
     parent_revision, parent_tag, parent_ipn = None, None, None
     if args.parent_revision is not None:
-        rev = api.get(f"content/versions/{args.parent_revision}")
-        if rev is None:
+        rev = cli.bom_node(args.parent_revision)
+        if not isinstance(rev, dict) or rev.get("id") is None:
             raise ContentError(
                 f"parent revision {args.parent_revision} not found "
                 f"(check the id, or pick the revision in the PLM UI)")
@@ -1285,7 +1357,7 @@ def cmd_plan(args):
         parent_tag = rev.get("revisionTag")
         parent_ipn = rev.get("part_ipn") or "?"
 
-    plan, _ = build_plan(project, cfg, api, rows, notes,
+    plan, _ = build_plan(project, cfg, cli, rows, notes,
                          parent_revision=parent_revision,
                          parent_tag=parent_tag, parent_ipn=parent_ipn)
     for n in notes:
@@ -1320,29 +1392,29 @@ def cmd_plan(args):
 # apply command
 # ----------------------------------------------------------------------------
 
-def apply_plan(plan, cfg, api):
+def apply_plan(plan, cfg, cli):
     # precondition re-check
-    idx = fetch_indexes(api)
-    company_type = company_type_id(idx, plan.get("company_type", "MAN"))
-    supplier_type = company_type_id(idx, cfg.get("supplier_company_type", "SUP"))
+    idx = fetch_indexes(cli)
+    company_type = company_type_name(idx, plan.get("company_type", "MAN"))
+    supplier_type = company_type_name(idx, cfg.get("supplier_company_type", "SUP"))
     datasheet_category = plan.get("datasheet_category", "Datasheet")
 
     # resolve / create shared entities
     def resolve_category(name):
-        item = idx["categories"].get((name or "").casefold())
+        if not (name or "").strip():
+            raise ContentError("plan row has no category")
+        item = idx["categories"].get(name.casefold())
         if item:
-            return item["id"], False
-        created = api.post_json("content/categories",
-                                {"name": name, "active": True})
+            return item, False
+        created = cli.create_category(name)
         idx["categories"][name.casefold()] = created
-        return created["id"], True
+        return created, True
 
     def resolve_doc_category(name):
         item = idx["doc_categories"].get((name or "").casefold())
         if item:
             return item["id"], False
-        created = api.post_json("content/documentcategories",
-                                {"name": name, "active": True})
+        created = cli.create_doc_category(name)
         idx["doc_categories"][name.casefold()] = created
         return created["id"], True
 
@@ -1350,9 +1422,7 @@ def apply_plan(plan, cfg, api):
         item = idx["companies"].get((name or "").casefold())
         if item:
             return item["id"], False
-        created = api.post_json("content/companies",
-                                {"name": name, "typeId": company_type,
-                                 "description": ""})
+        created = cli.create_company(name, company_type)
         idx["companies"][name.casefold()] = created
         return created["id"], True
 
@@ -1361,9 +1431,7 @@ def apply_plan(plan, cfg, api):
         item = idx["companies"].get((name or "").casefold())
         if item:
             return item["id"], False
-        created = api.post_json("content/companies",
-                                {"name": name, "typeId": supplier_type,
-                                 "description": ""})
+        created = cli.create_company(name, supplier_type)
         idx["companies"][name.casefold()] = created
         return created["id"], True
 
@@ -1375,29 +1443,29 @@ def apply_plan(plan, cfg, api):
     for name in plan.get("create_suppliers", []):
         resolve_supplier_company(name)
 
-    def attach_supplier_links(line, mpn_row_id, supplier_links,
+    def attach_supplier_links(line, part, mpn_row, supplier_links,
                               mpn_error=None):
         """Best-effort attach of a row's supplier links to one MPN row
-        (plm_manufacturer_part): dedupe check against
-        GET content/partsup?mpnId=, then POST. Conflicts (supplier already
-        assigned to the MPN row, SPN already used by the supplier) and other
-        API errors are logged, never raised — the links are a convenience,
-        never part of the import itself. → per-link result dicts (result
-        JSON)."""
+        (plm_manufacturer_part): dedupe check against the MPN row's sparts
+        list, then `create spn`. Conflicts (supplier already assigned to the
+        MPN row, SPN already used by the supplier) and other CLI errors are
+        logged, never raised — the links are a convenience, never part of
+        the import itself. → per-link result dicts (result JSON)."""
         results = []
         for sl in supplier_links:
             res = {"provider": sl.get("provider"),
                    "company": sl.get("company"), "spn": sl.get("spn"),
                    "url": sl.get("url"), "created": False, "note": None}
-            if mpn_row_id is None:
+            if mpn_row is None:
                 res["note"] = mpn_error or (
                     "no MPN row on the part (no matching manufacturer "
                     "assignment) — skipped")
             else:
                 try:
                     sup_id, _ = resolve_supplier_company(sl["company"])
-                    existing = api.get("content/partsup",
-                                       {"mpnId": mpn_row_id}) or []
+                    cat, ipn = part_path(idx, part["id"])
+                    mpn_seg = mpn_row.get("mpn") or ""
+                    existing = cli.mpn_spn_rows(cat, ipn, mpn_seg)
                     already = any(e.get("supplierId") == sup_id
                                   and (e.get("spn") or "").strip().casefold()
                                   == (sl.get("spn") or "").casefold()
@@ -1405,13 +1473,8 @@ def apply_plan(plan, cfg, api):
                     if already:
                         res["note"] = "already exists (deduplicated)"
                     else:
-                        api.post_json("content/partsup", {
-                            "mpnId": mpn_row_id,
-                            "supplierId": sup_id,
-                            "spn": sl["spn"],
-                            "description": "",
-                            "url": sl.get("url"),
-                        })
+                        cli.create_spn(cat, ipn, mpn_seg, sl["spn"],
+                                       sl["company"], url=sl.get("url"))
                         res["created"] = True
                 except (ContentError, EnvError) as e:
                     res["note"] = f"skipped: {e}"
@@ -1427,29 +1490,27 @@ def apply_plan(plan, cfg, api):
         line = r["csv_row"]
         try:
             if r["action"] in ("skip", "skip-dnp"):
-                # description/IPN migration (export rows with specs): one PUT
-                # with the full part payload (PlmMgrParts::update always
-                # writes ipn/description/categoryId — missing keys fall back
-                # to '' / categoryId 1, so the live part is re-read first).
+                # description/IPN migration (export rows with specs): the CLI
+                # `set` does the full-payload merge internally (GET live +
+                # merge + PUT), so only the changed field is passed. Desc
+                # first — the path still carries the old IPN.
                 if r.get("updates"):
                     part_id = r.get("existing_part_id")
-                    live = api.get(f"content/parts/{part_id}")
+                    live = idx["parts_by_id"].get(part_id)
                     if not isinstance(live, dict):
                         raise ContentError(f"line {line}: part {part_id} not "
                                            "found while applying updates")
                     upd = r["updates"]
                     new_ipn = (upd.get("ipn") or {}).get("new")
                     new_desc = (upd.get("description") or {}).get("new")
-                    payload = {
-                        "ipn": new_ipn or live.get("ipn") or "",
-                        "description": (new_desc if upd.get("description")
-                                        else live.get("description") or ""),
-                        "categoryId": live.get("categoryId") or 1,
-                    }
-                    if not payload["ipn"]:
+                    if not (new_ipn or live.get("ipn")):
                         raise ContentError(f"line {line}: no IPN available for "
                                            f"part {part_id}")
-                    api.put_json(f"content/parts/{part_id}", payload)
+                    if upd.get("description"):
+                        cli.set_part(*part_path(idx, part_id), "description",
+                                     new_desc or "")
+                    if upd.get("ipn"):
+                        cli.set_part(*part_path(idx, part_id), "ipn", new_ipn)
                     for field in ("ipn", "description"):
                         if upd.get(field):
                             print(f"  line {line}: part {part_id} "
@@ -1460,25 +1521,25 @@ def apply_plan(plan, cfg, api):
                     if upd.get("ipn"):
                         idx["parts_by_ipn"].pop(upd["ipn"]["old"].casefold(),
                                                 None)
-                        idx["parts_by_ipn"][payload["ipn"].casefold()] = {
-                            "id": part_id, "ipn": payload["ipn"]}
-                    live2 = api.get(f"content/parts/{part_id}")
-                    if isinstance(live2, dict):
-                        idx["parts_by_id"][part_id] = live2
+                        idx["parts_by_ipn"][new_ipn.casefold()] = {
+                            "id": part_id, "ipn": new_ipn}
+                        live["ipn"] = new_ipn
+                    if upd.get("description"):
+                        live["description"] = new_desc or ""
                 skipped.append(r)
                 # supplier links attach to the part's existing MPN row
                 # (best-effort; DNP rows carry none)
                 sl = r.get("supplier_links") or []
                 if sl:
-                    mpn_row_id, mpn_err = None, None
+                    part = idx["parts_by_id"].get(r.get("existing_part_id"))
+                    mpn_row, mpn_err = None, None
                     try:
                         mpn_row = find_mpn_row(
-                            api, r.get("existing_part_id"), r.get("mpn"),
-                            r.get("manufacturer"))
-                        mpn_row_id = mpn_row["id"] if mpn_row else None
+                            cli, idx, r.get("existing_part_id"),
+                            r.get("mpn"), r.get("manufacturer"))
                     except (ContentError, EnvError) as e:
                         mpn_err = str(e)
-                    for res in attach_supplier_links(line, mpn_row_id, sl,
+                    for res in attach_supplier_links(line, part, mpn_row, sl,
                                                      mpn_err):
                         supplier_link_results.append({"csv_row": line, **res})
                 continue
@@ -1492,18 +1553,17 @@ def apply_plan(plan, cfg, api):
                                    f"(part {idx['parts_by_ipn'][ipn.casefold()]['id']}) — "
                                    f"change the plan (action → skip) and re-apply")
 
-            # part
-            cat_id, cat_created = resolve_category(r.get("category"))
-            part = api.post_json("content/parts", {
-                "ipn": ipn,
-                "description": r.get("description") or r.get("value", ""),
-                "categoryId": cat_id,
-            })
+            # part (create also creates the auto-revision "Rev. A")
+            cat, cat_created = resolve_category(r.get("category"))
+            cat_name = cat.get("name")
+            part = cli.create_part(cat_name, ipn,
+                                   r.get("description") or r.get("value", ""))
             part_id = part["id"]
             idx["parts_by_ipn"][ipn.casefold()] = part
+            idx["parts_by_id"][part_id] = part
 
             # auto-revision (status 1)
-            revs = api.get("content/versions", {"partId": part_id})
+            revs = cli.part_revs(cat_name, ipn)
             rev = next((v for v in revs if v.get("statusId") == 1), None)
             if rev is None:
                 raise ContentError(f"line {line}: no active revision for new "
@@ -1513,24 +1573,19 @@ def apply_plan(plan, cfg, api):
             # manufacturer + MPN link (create rows carry the plan's dict
             # entry; tolerate a plain name string for hand-edited plans —
             # same defensive handling as dry_run_plan)
-            man_id = None
             man_entry = r.get("manufacturer")
             man_name = (man_entry.get("name") if isinstance(man_entry, dict)
                         else man_entry) or ""
-            mpn_row_id = None
-            if man_name:
-                man_id, _ = resolve_company(man_name)
-            if man_id is not None and r.get("mpn"):
-                mpn_row = api.post_json("content/partmanu", {
-                    "partId": part_id, "manufacturerId": man_id,
-                    "mpn": r["mpn"]})
-                mpn_row_id = (mpn_row or {}).get("id")
+            mpn_row = None
+            if man_name and r.get("mpn"):
+                resolve_company(man_name)  # ensures the company exists
+                mpn_row = cli.create_mpn(cat_name, ipn, r["mpn"], man_name)
                 idx["mpn_index"][r["mpn"].casefold()] = part_id
 
             # supplier product-page links (best-effort, attach to the MPN
             # row just linked — a row without MPN is logged + skipped)
             sl = r.get("supplier_links") or []
-            sl_results = attach_supplier_links(line, mpn_row_id, sl) if sl \
+            sl_results = attach_supplier_links(line, part, mpn_row, sl) if sl \
                 else []
             for res in sl_results:
                 supplier_link_results.append({"csv_row": line, **res})
@@ -1539,26 +1594,25 @@ def apply_plan(plan, cfg, api):
             doc_id = None
             ds = r.get("assets", {}).get("datasheet")
             if ds and os.path.isfile(ds):
-                resp = api.post_multipart(
-                    f"documents/{rev_id}", "file", ds,
-                    extra_fields=[("category", datasheet_category)])
-                doc_id = resp.get("id")
+                resp = cli.upload_document(rev_id, ds, datasheet_category)
+                doc = resp[0] if isinstance(resp, list) and resp else resp
+                doc_id = doc.get("id") if isinstance(doc, dict) else None
             logo = r.get("assets", {}).get("image")
             logo_ok = False
             if logo and os.path.isfile(logo):
-                api.post_multipart(f"logo/{rev_id}", "file", logo)
+                cli.set_logo(rev_id, logo)
                 logo_ok = True
 
-            # RoHS/REACH auto-conform: PUT the compliance targets onto the
+            # RoHS/REACH auto-conform: `set` the compliance target onto the
             # new auto-revision — but only for regulations whose *current*
             # stored status is still unknown (fresh parts always are; a
             # re-run against an existing part can never overwrite a manual
-            # reviewed_conform / non_conform). `rev` above is the live
-            # content/versions payload (carries rohsStatus/reachStatus).
+            # reviewed_conform / non_conform). `rev` above is the live revs
+            # payload (carries rohsStatus/reachStatus).
             comp_applied, comp_skipped = [], []
             pc = r.get("compliance")
             if isinstance(pc, dict):
-                payload = {}
+                targets = {}
                 for reg in ("rohs", "reach"):
                     target = pc.get(reg)
                     if not (isinstance(target, dict)
@@ -1569,12 +1623,13 @@ def apply_plan(plan, cfg, api):
                         comp_skipped.append(f"{reg} — manueller Status vorhanden "
                                             f"({current})")
                         continue
-                    payload[reg + "Status"] = "auto_conform"
-                    payload[reg + "Comment"] = target.get("comment") or ""
-                if payload:
-                    api.put_json(f"content/versions/{rev_id}", payload)
+                    targets[reg] = target
+                if targets:
+                    for reg, target in targets.items():
+                        cli.set_compliance(rev_id, reg, "auto_conform",
+                                           target.get("comment") or "")
                     comp_applied = [reg for reg in ("rohs", "reach")
-                                    if reg + "Status" in payload]
+                                    if reg in targets]
             for s in comp_skipped:
                 print(f"  line {line}: compliance: übersprungen ({s})")
 
@@ -1594,7 +1649,7 @@ def apply_plan(plan, cfg, api):
             break
 
     # BOM links — last step, only when a parent revision is planned and
-    # nothing above failed. Upserts only (addChild); rows are processed in
+    # nothing above failed. Upserts only (`assign`); rows are processed in
     # CSV order, created rows use their auto-revision, matched rows use the
     # plan's bom_child_revision. No delete — removing a link stays manual.
     parent_rev = plan.get("parent_revision")
@@ -1618,14 +1673,9 @@ def apply_plan(plan, cfg, api):
                         raise ContentError(
                             f"line {line}: no created revision available "
                             f"for the BOM link")
-                api.put_json(f"content/bom/{child_rev}", {
-                    "parentId": parent_rev,
-                    "quantity": r.get("quantity") or 1,
-                    "designators": r.get("references") or "",
-                    # null: no variant changes (the service reads the key
-                    # unconditionally)
-                    "variantIDs": None,
-                })
+                cli.assign_bom(parent_rev, child_rev,
+                               r.get("quantity") or 1,
+                               r.get("references") or "")
                 bom_links += 1
             except (ContentError, EnvError) as e:
                 failed.append({"csv_row": line, "error": str(e)})
@@ -1637,8 +1687,8 @@ def apply_plan(plan, cfg, api):
     return created, skipped, failed, idx, bom_links, supplier_link_results
 
 
-def dry_run_plan(plan, idx, api):
-    """Simulate apply_plan: GETs only (status + indexes + per-row MPN rows
+def dry_run_plan(plan, idx, cli):
+    """Simulate apply_plan: CLI reads only (indexes + per-row MPN rows
     for supplier links), no writes at all.
 
     Prints the per-row "would-…" report (incl. the planned BOM links and
@@ -1669,7 +1719,7 @@ def dry_run_plan(plan, idx, api):
                 mpn_row, mpn_err = None, None
                 try:
                     mpn_row = find_mpn_row(
-                        api, r.get("existing_part_id"), r.get("mpn"),
+                        cli, idx, r.get("existing_part_id"), r.get("mpn"),
                         r.get("manufacturer"))
                 except (ContentError, EnvError) as e:
                     mpn_err = str(e)
@@ -1778,18 +1828,18 @@ def cmd_apply(args):
                            f"(lines {', '.join(str(r['csv_row']) for r in flagged)}) — "
                            f"fix them in the plan first")
 
-    api = make_api(cfg)
-    api.get("content/status")
+    cli = make_cli(cfg)
+    cli.status()
 
     if args.dry_run:
-        # simulation only: GETs + report, nothing written (no result file)
-        idx = fetch_indexes(api)
+        # simulation only: CLI reads + report, nothing written (no result file)
+        idx = fetch_indexes(cli)
         print(f"Dry-run — {plan['project']} (plan: {os.path.basename(plan_path)})")
-        created, skipped, failed = dry_run_plan(plan, idx, api)
+        created, skipped, failed = dry_run_plan(plan, idx, cli)
         return 1 if failed else 0
 
     (created, skipped, failed, idx, bom_links,
-     supplier_links) = apply_plan(plan, cfg, api)
+     supplier_links) = apply_plan(plan, cfg, cli)
 
     result = {
         "applied": iso_now(),
@@ -1844,7 +1894,7 @@ def cmd_apply(args):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description="Canonical PLM BOM → PLM via REST API (see SKILL.md)")
+        description="Canonical PLM BOM → PLM via the plm CLI (see SKILL.md)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     common = argparse.ArgumentParser(add_help=False)

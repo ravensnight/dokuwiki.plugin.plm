@@ -23,6 +23,7 @@ cross-context helpers come from `.shared`.
 """
 
 from ..display import kv_table
+from ..location import quote_segment
 from ..session import _post_json_with_confirm, emit
 from ..cmd.errors import UsageError
 from .shared import (
@@ -45,7 +46,7 @@ def _list_sparts(sess, long):
     names = [_spn_seg(s) for s in rows]
     table = [
         [
-            pal.for_kind("spn", _spn_seg(s)),
+            pal.for_kind("spn", quote_segment(_spn_seg(s))),
             s.get("supplierName") or "?",
             s.get("spn") or "",
             s.get("url") or pal.dim("-"),
@@ -151,7 +152,7 @@ def _create_spn(sess, kind, name, ctx, kv):
         "description": kv.get("desc", ""),
         "url": kv.get("url"),
     }
-    result = _post_json_with_confirm(sess, "content/partsup", payload)
+    result = _post_json_with_confirm(sess, "content/sparts", payload)
     # No location rewrite: SPN rows live under the MPN's sparts/ listing
     # (plan §3.4a).
     _finish(sess, "spn", name, result)

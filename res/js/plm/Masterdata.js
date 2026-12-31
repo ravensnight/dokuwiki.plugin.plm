@@ -53,7 +53,7 @@ class Masterdata {
 
         /** Load categories */
         this.categories = new ItemContainer(
-            'content/categories',
+            'content/pcats',
             {
                 'title' : "Category",
                 'actions': {
@@ -177,7 +177,7 @@ class Masterdata {
 
         /** Load status */
         this.status = new ItemContainer(
-            'content/status',
+            'content/stats',
             {
                 'title': "Status",
                 'actions': {
@@ -196,7 +196,7 @@ class Masterdata {
 
         /** Load company types */
         this.companyTypes = new ItemContainer(
-            'content/companytypes',
+            'content/ctypes',
             {
                 'title': "Company Type",
                 'actions': {
@@ -222,7 +222,7 @@ class Masterdata {
         const defaultTypeId = activeTypes.length ? activeTypes[0].id : null;
 
         this.companies = new ItemContainer(
-            'content/companies',
+            'content/firms',
             {
                 'title': 'Company',
                 'select': null,
@@ -268,7 +268,7 @@ class Masterdata {
         // button comes from defaultData, giving full create/edit without a
         // delete action.
         this.documentCategories = new ItemContainer(
-            'content/documentcategories',
+            'content/dcats',
             {
                 'title': "Document Categories",
                 'actions': {
@@ -472,7 +472,7 @@ class Masterdata {
         this.iconErrors[categoryId] = null;
     }
 
-    /** Upload the staged file to the categoryicon route, then refresh rows. */
+    /** Upload the staged file to the pcats-icon route, then refresh rows. */
     async uploadIcon(categoryId, $event) {
         if ($event && $event.preventDefault) $event.preventDefault();
 
@@ -486,7 +486,7 @@ class Masterdata {
         this.iconErrors[categoryId] = null;
 
         try {
-            await new Api('categoryicon/' + categoryId).upload(entry.file);
+            await new Api('pcats-icon/' + categoryId).upload(entry.file);
             // Drop the object URL; the attached image will use the route.
             URL.revokeObjectURL(entry.thumb);
             this.iconFiles[categoryId] = null;
@@ -510,8 +510,8 @@ class Masterdata {
 
         this.iconErrors[categoryId] = null;
         try {
-            // DELETE categoryicon/<categoryId> — id appended by Api.delete.
-            await new Api('categoryicon').delete(categoryId);
+            // DELETE pcats-icon/<categoryId> — id appended by Api.delete.
+            await new Api('pcats-icon').delete(categoryId);
             await this.categories.loadItems(true);
         } catch (e) {
             this.iconErrors[categoryId] = e.message;

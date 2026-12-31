@@ -16,7 +16,7 @@ class BomControl extends Application {
         this.selectedNodeId = null;
         this.switching = false;
         this.detail = { manufacturers: null, documents: null, logo: null };
-        this.nodeApi = new Api('content/versions');
+        this.nodeApi = new Api('content/revs');
         this.categories = null;
         this.statusList = null;
         this.variantList = null;
@@ -38,7 +38,7 @@ class BomControl extends Application {
 
         // RoHS/REACH: variant-level aggregate of the whole BOM, for the
         // ROOT node. The root's payload comes from the BOM-independent
-        // content/versions endpoint (no rohsAgg/reachAgg), so the view reads
+        // content/revs endpoint (no rohsAgg/reachAgg), so the view reads
         // the root's calculated status from here (fetched with the part
         // count in fetchPartCount()).
         this.rootCompliance = { rohsAgg: 'unknown', reachAgg: 'unknown' };
@@ -61,12 +61,12 @@ class BomControl extends Application {
         Api.csrfToken = this.csrf;
 
         if (this.categories == null) {
-            var cat = new Api('content/categories');
+            var cat = new Api('content/pcats');
             this.categories = await cat.all();
         }
 
         if (this.statusList == null) {
-            var stat = new Api('content/status');
+            var stat = new Api('content/stats');
             this.statusList = await stat.all();
         }
 
@@ -280,7 +280,7 @@ class BomControl extends Application {
     async fetchManufacturers(partId) {
         if (partId == null) return [];
 
-        var api = new Api('content/partmanu');
+        var api = new Api('content/mparts');
         const manufacturers = await api.all({ 'partId': partId });
         if (manufacturers == null) return [];
 
@@ -297,20 +297,20 @@ class BomControl extends Application {
     async fetchSuppliers(mpnId) {
         if (mpnId == null) return [];
 
-        var api = new Api('content/partsup');
+        var api = new Api('content/sparts');
         const suppliers = await api.all({ 'mpnId': mpnId });
         return suppliers == null ? [] : suppliers;
     }
 
     /**
      * Fetch the uploaded documents for a revision. The list route is path-based
-     * (documents/<revisionId>), matching how the Revision view loads its own
+     * (docs/<revisionId>), matching how the Revision view loads its own
      * document list.
      */
     async fetchDocuments(revisionId) {
         if (revisionId == null) return [];
 
-        var api = new Api(`documents/${revisionId}`);
+        var api = new Api(`docs/${revisionId}`);
         const documents = await api.all();
         return documents == null ? [] : documents;
     }
@@ -398,7 +398,7 @@ class BomControl extends Application {
      */
     documentUrl(doc) {
         if (this.nodeDetails == null || doc == null) return '#';
-        return new Api('documents').downloadUrl(this.nodeDetails.id, doc.id);
+        return new Api('docs').downloadUrl(this.nodeDetails.id, doc.id);
     }
 
     isDocumentPdf(doc) {

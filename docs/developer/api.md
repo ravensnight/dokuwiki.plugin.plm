@@ -33,7 +33,7 @@ parameter:
 | `content` | `ContentApi` | generic CRUD for all 15 sub-services (§3) |
 | `documents` | `DocumentsApi` | revision document upload/download (§4.1) |
 | `logo` | `LogoApi` | per-revision logo (§4.2) |
-| `categoryicon` | `CategoryIconApi` | per-category icon (§4.3) |
+| `pcats-icon` | `CategoryIconApi` | per-category icon (§4.3) |
 | `pages` | `PagesApi` | HTML fragments for the SPA (§4.4) |
 | *(anything else)* | — | `404 {"status":404,"message":"PLM API not found: <apiName>","trace":null}` |
 
@@ -61,11 +61,11 @@ assignment:
 | Route group | GET | POST / PUT / DELETE |
 |---|---|---|
 | `content/*`, `pages/*` | reader | author |
-| `documents/<rev>` (list) | reader | — |
-| `documents/<rev>` (upload) / `<docId>` (update, delete) | — | author |
-| `documents/<rev>/<docId>/download` | reader | — |
+| `docs/<rev>` (list) | reader | — |
+| `docs/<rev>` (upload) / `<docId>` (update, delete) | — | author |
+| `docs/<rev>/<docId>/download` | reader | — |
 | `logo/<rev>`, `logo/<rev>/download` | reader | — |
-| `logo/<rev>` upload/delete, `categoryicon/*` same | — | author |
+| `logo/<rev>` upload/delete, `pcats-icon/*` same | — | author |
 
 ---
 
@@ -85,9 +85,9 @@ assignment:
 
 The 15 registered sub-services:
 
-`parts` · `versions` · `products` · `variants` · `companies` · `status` ·
-`companytypes` · `categories` · `documents` · `documentcategories` ·
-`partmanu` · `partsup` · `bom` · `revisionlogo` · `categoryicon`
+`parts` · `revs` · `products` · `variants` · `firms` · `stats` ·
+`ctypes` · `pcats` · `docs` · `dcats` ·
+`mparts` · `sparts` · `bom` · `logo` · `pcats-icon`
 
 Notes:
 
@@ -101,7 +101,7 @@ Notes:
   | GET | *(no params)* | all BOM rows |
   | PUT | `<childId>` + body `{parentId, quantity?, designators?, variantIDs?}` | add or update an edge: `quantity > 0` → `addChild`; `quantity` ≤ 0 → `removeChild`; `quantity` omitted + `designators` → update designators only |
 
-- ⚠️ `revisionlogo` and `categoryicon` are *also* reachable as sub-services
+- ⚠️ `logo` and `pcats-icon` are *also* reachable as sub-services
   (`getData` works via `content/…`), but upload/delete must use the
   dedicated routes in §4.2/§4.3 (those read `$_FILES`, not `php://input`).
 - 🟠 An unknown sub-service throws `SubService not defined: <name>` →
@@ -116,11 +116,11 @@ Notes:
 
 | Method | Path | Role | Body |
 |---|---|---|---|
-| GET | `documents/<revisionId>` | reader | — (JSON list) |
-| POST | `documents/<revisionId>` | author | **multipart**, field `file` (optional field `category` = document category id) |
-| PUT | `documents/<revisionId>/<docId>` | author | JSON `{fileName, categoryId}` |
-| DELETE | `documents/<revisionId>/<docId>` | author | — (deletes row + file) |
-| GET | `documents/<revisionId>/<docId>/download` | reader | — (streams `application/octet-stream` + stored file headers) |
+| GET | `docs/<revisionId>` | reader | — (JSON list) |
+| POST | `docs/<revisionId>` | author | **multipart**, field `file` (optional field `category` = document category id) |
+| PUT | `docs/<revisionId>/<docId>` | author | JSON `{fileName, categoryId}` |
+| DELETE | `docs/<revisionId>/<docId>` | author | — (deletes row + file) |
+| GET | `docs/<revisionId>/<docId>/download` | reader | — (streams `application/octet-stream` + stored file headers) |
 
 Response shape of list/upload: `{id, revisionId, fileName, mimeType, size,
 created, uploadedBy, categoryId, categoryName, url}` — `url` is the download
@@ -139,10 +139,10 @@ route; the on-disk path is never exposed.
 ### 4.3 Category icon
 
 Identical shape to §4.2 with `<categoryId>` instead of `<revisionId>`:
-`GET categoryicon/<categoryId>` (reader, object or `null`),
-`POST categoryicon/<categoryId>` (author, multipart `file`, replace),
-`DELETE categoryicon/<categoryId>` (author),
-`GET categoryicon/<categoryId>/download` (reader, inline image bytes).
+`GET pcats-icon/<categoryId>` (reader, object or `null`),
+`POST pcats-icon/<categoryId>` (author, multipart `file`, replace),
+`DELETE pcats-icon/<categoryId>` (author),
+`GET pcats-icon/<categoryId>/download` (reader, inline image bytes).
 `PUT` → 405.
 
 ### 4.4 Pages (SPA fragments)
@@ -211,7 +211,7 @@ plugin implements its own (`src/util/PlmCsrf.php`).
 | 401 | not authenticated |
 | 403 | forbidden (role) or CSRF failure |
 | 404 | unknown `apiName`, unknown fragment, invalid path |
-| 405 | method not allowed (e.g. `PUT` on logo/categoryicon) |
+| 405 | method not allowed (e.g. `PUT` on logo/pcats-icon) |
 | 500 | unexpected error in the dispatch layer (logged, generic message) |
 
 - The response `Content-Type` is `application/json; charset=utf-8` by
@@ -242,7 +242,7 @@ curl -s "http://<wiki>/doku.php?plm=/api/v1/content/parts/7" -u user:pass \
      -H 'Content-Type: application/json' -d '{"description":"updated"}' | jq
 
 # Upload a document (multipart; Basic auth ⇒ CSRF exempt)
-curl -s "http://<wiki>/doku.php?plm=/api/v1/documents/12" -u user:pass \
+curl -s "http://<wiki>/doku.php?plm=/api/v1/docs/12" -u user:pass \
      -F "file=@datasheet.pdf" -F "category=1" | jq
 
 # Download a logo (bytes)

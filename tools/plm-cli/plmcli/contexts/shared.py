@@ -31,7 +31,8 @@ from ..location import (
     NotFound,
     composite_segment,
     join_path,
-    sanitize_segment,
+    path_segment,
+    quote_segment,
 )
 from ..model import match_name
 from ..session import emit, _refresh_resolved
@@ -67,7 +68,8 @@ def _emit_listing(sess, long, names, headers, rows, json_data,
     kind's color). The plain-mode names take `color_key` (a KIND_COLORS
     group); when omitted it is derived from the current location — the
     entries below a location are one uniform kind (plan 2026-12-30
-    object-colors)."""
+    object-colors). Plain-mode entries are rendered in their `ls` display
+    form (a name carrying whitespace is double-quoted — `quote_segment`)."""
     pal = sess.pal
     if color_key is None:
         color_key = child_color_key(
@@ -78,7 +80,7 @@ def _emit_listing(sess, long, names, headers, rows, json_data,
         text += render_table(pal, headers, rows) if rows else pal.dim(empty)
     else:
         text = (
-            "\n".join(pal.for_kind(color_key, n) for n in names)
+            "\n".join(pal.for_kind(color_key, quote_segment(n)) for n in names)
             if names
             else pal.dim(empty)
         )
@@ -91,49 +93,58 @@ def _emit_listing(sess, long, names, headers, rows, json_data,
 
 
 def _seg(node):
-    """The composite BOM-node segment of a revision-like node (sanitized)."""
+    """The composite BOM-node segment of a revision-like node (raw)."""
     return composite_segment(
         str(node.get("part_ipn") or ""), str(node.get("revisionTag") or "")
     )
 
 
-def _seg_or_none(name):
-    """Sanitized path segment for a display name (None when not derivable —
-    e.g. a name of only whitespace or '/'). (delete.py's `_seg`; renamed
-    here because `_seg` is the BOM-node builder above.)"""
+def _seg_or_id(obj, field):
+    """The raw path segment of an object's `field` value, numeric ID as
+    fallback: a name that cannot be a segment (carrying '/', empty, '.')
+    is not path-addressable, and the resolvers accept the numeric ID."""
     try:
-        return sanitize_segment(str(name))
+        return path_segment(str(obj.get(field) or ""))
+    except ModelError:
+        return str(obj.get("id"))
+
+
+def _seg_or_none(name):
+    """Raw path segment for a display name (None when it cannot be a
+    segment — e.g. a name carrying '/' or only whitespace). (delete.py's
+    `_seg`; renamed here because `_seg` is the BOM-node builder above.)"""
+    try:
+        return path_segment(str(name))
     except ModelError:
         return None
 
 
 def _cat_seg(category):
-    """The cd-able path segment of a part category (sanitized name)."""
-    return sanitize_segment(str(category.get("name") or ""))
+    """The cd-able path segment of a part category (raw name, numeric ID
+    as fallback)."""
+    return _seg_or_id(category, "name")
 
 
 def _mpn_seg(m):
-    """The MPN path segment: sanitized MPN, numeric row ID as fallback."""
-    try:
-        return sanitize_segment(str(m.get("mpn") or ""))
-    except ModelError:
-        return str(m.get("id"))
+    """The MPN path segment: raw MPN, numeric row ID as fallback."""
+    return _seg_or_id(m, "mpn")
 
 
 def _spn_seg(s):
     """The SPN path segment (display-only, rows are not addressable):
-    sanitized SPN or '-'."""
-    try:
-        return sanitize_segment(str(s.get("spn") or ""))
-    except ModelError:
-        return "-"
+    raw SPN or the numeric row ID as fallback."""
+    return _seg_or_id(s, "spn")
 
 
 def _parts_prefix(ctx):
     """The '/parts/<category>/<ipn>' prefix of the current part (the
     _uncategorized form when the part has no category)."""
-    cat_name = (ctx.get("category") or {}).get("name") or UNCAT
-    return "/parts/%s/%s" % (sanitize_segment(str(cat_name)), ctx["part"].get("ipn"))
+    cat = ctx.get("category")
+    if not cat or not cat.get("name"):
+        cat_seg = UNCAT
+    else:
+        cat_seg = _seg_or_id(cat, "name")
+    return "/parts/%s/%s" % (cat_seg, ctx["part"].get("ipn"))
 
 
 def _bom_target_path(model, node):
@@ -204,80 +215,11 @@ def _resolve_variant(model, name):
     )
 
 
-# -- set parsing (set.py) ---------------------------------------------------------
-
-
-def _normalize(args, allowed):
-    """Accept the documented single-token form `sub=<value>` next to the
-    two-token forms `sub <value>` (desc) and `sub sub=<value>`: when the
-    first token carries '=' and its key is a known subcommand, split it
-    into [key, key=<value>, ...] so _subcommand/_single_value see the
-    canonical shape. (Found by the live round-3 test: `set ipn=NEW` was
-    rejected as an unknown subcommand although help documents it.)
-    `desc` is exempt: it takes free text, not a KEY=VALUE token, so
-    `set desc=...` stays an unknown-subcommand error (help: set desc <text>)."""
-    if args and "=" in args[0]:
-        key = args[0].split("=", 1)[0]
-        if key in allowed and key != "desc":
-            return [key, args[0]] + list(args[1:])
-    return args
-
-
-def _subcommand(args, allowed, what):
-    """The subcommand token (first positional) or a context-specific usage
-    error naming the valid subcommands of this object type."""
-    if not args:
-        raise UsageError(
-            "usage: set <subcommand> [KEY=VALUE ...]",
-            "%s: %s" % (what, ", ".join(allowed)),
-        )
-    sub = args[0]
-    if sub not in allowed:
-        raise UsageError(
-            "unknown subcommand '%s' for %s" % (sub, what),
-            "valid: %s" % ", ".join(allowed),
-        )
-    return sub, args[1:]
-
-
-def _single_value(sub, rest):
-    """Exactly one `<sub>=<value>` token (the setter syntax of set)."""
-    if len(rest) != 1 or not rest[0].startswith(sub + "="):
-        raise UsageError(
-            "usage: set %s <value>" % sub,
-            "e.g. set %s=<value>" % sub,
-        )
-    return rest[0].split("=", 1)[1]
-
-
-def _kv(tokens, allowed, sub):
-    """Parse KEY=VALUE tokens (the set rohs/reach syntax)."""
-    out = {}
-    for tok in tokens:
-        if "=" not in tok:
-            raise UsageError(
-                "expected KEY=VALUE, got '%s'" % tok,
-                "set %s takes: %s"
-                % (sub, ", ".join("%s=<value>" % k for k in allowed)),
-            )
-        key, value = tok.split("=", 1)
-        if key not in allowed:
-            raise UsageError(
-                "unknown key '%s' for 'set %s'" % (key, sub),
-                "valid keys: %s" % ", ".join(allowed),
-            )
-        if key in out:
-            raise UsageError("duplicate key '%s'" % key)
-        out[key] = value
-    return out
-
-
 # -- resolvers (set.py) -------------------------------------------------------------
 
 
 def _find_status(model, ref):
-    """Resolve a revision status: name (raw or sanitized segment form,
-    casefolded) or numeric ID."""
+    """Resolve a revision status: name (casefolded, raw) or numeric ID."""
     statuses = model.statuses()
     hits = [s for s in statuses if match_name(ref, s.get("name"))]
     if len(hits) == 1:
@@ -303,10 +245,10 @@ def _find_status(model, ref):
 
 
 def _find_company(model, ref):
-    """Resolve a company (manufacturer/supplier): name (raw or sanitized
-    segment form, casefolded) or numeric ID. (Shared copy — the contexts
-    must not import each other's cmd modules; set.py and create.py used
-    to keep identical local copies.)"""
+    """Resolve a company (manufacturer/supplier): name (raw, casefolded)
+    or numeric ID. (Shared copy — the contexts must not import each
+    other's cmd modules; set.py and create.py used to keep identical
+    local copies.)"""
     companies = model.companies()
     hits = [c for c in companies if match_name(ref, c.get("name"))]
     if len(hits) == 1:
@@ -332,9 +274,9 @@ def _find_company(model, ref):
 
 
 def _find_company_type(model, ref):
-    """Resolve a company type: name (raw or sanitized segment form,
-    casefolded) or numeric ID. (Moved from cmd/create.py with the create
-    handlers — the contexts must not import cmd modules.)"""
+    """Resolve a company type: name (raw, casefolded) or numeric ID.
+    (Moved from cmd/create.py with the create handlers — the contexts
+    must not import cmd modules.)"""
     types = model.company_types()
     hits = [t for t in types if match_name(ref, t.get("name"))]
     if len(hits) == 1:
@@ -370,16 +312,15 @@ def _find_revision_ref(model, ref):
     if "/" in ref:
         ipn, _, tag = ref.partition("/")
         part = model.find_part(ipn.strip())
-        # find_revision matches against the sanitized tag (the same
-        # convention model.resolve uses for a path segment), so the
-        # user may type the display form ("Rev. A") or the segment.
-        return model.find_revision(part["id"], sanitize_segment(tag.strip()))
+        # find_revision matches the tag raw (the same convention
+        # model.resolve uses for a path segment), so the user types the
+        # display form ("Rev. A").
+        return model.find_revision(part["id"], tag.strip())
     if ref.isdigit():
         return model.revision_by_id(int(ref))
-    # composite BOM segment: the display form "<IPN> - <Tag>" and the
-    # sanitized segment form are both accepted (computed vs. computed,
-    # the same convention as model.find_bom_node).
-    ref_seg = sanitize_segment(ref).casefold()
+    # composite BOM segment: the display form "<IPN> - <Tag>" (computed
+    # vs. computed, the same convention as model.find_bom_node).
+    ref_seg = ref.casefold()
     hits = [
         r
         for r in model.versions()
@@ -412,18 +353,27 @@ def _md_rows(model, long_sub):
 # -- location rewrite (set.py) ------------------------------------------------------
 
 
-def _rewrite_location(sess, new_path):
-    """Point the session at the new path (validated via Location.parse +
-    model.resolve first; the old location is kept when the new one cannot be
-    derived or resolved). Returns the new path or None. No back-stack push
-    (it is not a cd; single-shot has no stack)."""
+def _validate_relocation(sess, new_path):
+    """Validate a derived new path (Location.parse + model.resolve).
+    Returns the Location or None when it cannot be derived or resolved."""
     try:
         loc = Location.parse(new_path)
-        ctx = sess.model.resolve(loc)
+        sess.model.resolve(loc)
+        return loc
     except (ModelError, ApiError):
         return None
+
+
+def _rewrite_location(sess, new_path):
+    """Point the session at the new path (validated via _validate_relocation
+    first; the old location is kept when the new one cannot be derived or
+    resolved). Returns the new path or None. No back-stack push (it is not a
+    cd; single-shot has no stack)."""
+    loc = _validate_relocation(sess, new_path)
+    if loc is None:
+        return None
     sess.location = loc
-    sess.resolved = ctx
+    sess.resolved = sess.model.resolve(loc)
     return loc.path
 
 
@@ -433,6 +383,33 @@ def _announce_move(text, pal, new):
     return text + "\n" + pal.orange(
         "location unchanged (the new path could not be derived)"
     )
+
+
+def _announce_set_move(sess, text, new_path):
+    """Rename announcement for `set` (plan 2026-12-31 set-fields): in
+    target-peek mode (`set <target> …`) the session stays where it is —
+    the derived path is validated and REPORTED ('new path: …') without
+    moving. Outside peek mode the session is rewritten to the new path
+    (the classic 'location now: …' announcement).
+
+    `new_path` may be None (the derivation failed — e.g. the new name
+    carries '/'): the orange 'could not be derived' warning is shown and
+    the session stays where it is."""
+    pal = sess.pal
+    if new_path is not None:
+        if sess.target_peek:
+            loc = _validate_relocation(sess, new_path)
+            if loc is not None:
+                return text + "\n" + "new path: %s" % loc.path
+        else:
+            new = _rewrite_location(sess, new_path)
+            if new is not None:
+                return text + "\n" + "location now: %s" % new
+    if sess.target_peek:
+        return text + "\n" + pal.orange(
+            "the new path could not be derived (session untouched)"
+        )
+    return _announce_move(text, pal, None)
 
 
 # -- create finisher (create handlers in the context modules) ---------------------
@@ -466,14 +443,12 @@ def _finish(sess, kind_name, label, result, note=None, rewrite_path=None):
 
 
 def _target_segment(name):
-    """The path segment for a location rewrite after create (R3 Change 4):
-    a name carrying whitespace stays VERBATIM (the quoted-name convention -
-    the resolver matches the raw display form, `model.match_name`); a clean
-    name keeps the sanitized-segment convention. (Moved from cmd/create.py
-    with the create handlers.)"""
-    if any(c.isspace() for c in name):
-        return name
-    return sanitize_segment(name)
+    """The path segment for a location rewrite after create: RAW — the
+    name IS the segment (hard cut 2026-12-31; the resolver matches the
+    raw display form, `model.match_name`). The rewrite validates the
+    result ('location unchanged' when it cannot be derived or
+    resolved). (Moved from cmd/create.py with the create handlers.)"""
+    return str(name)
 
 
 # -- delete helpers (delete.py) -------------------------------------------------------
@@ -564,7 +539,7 @@ def _part_path(cur):
 @dataclass
 class Target:
     kind_name: str  # object kind (messages / json)
-    delete_path: str  # the DELETE route (content/<view>/<id> or documents/<rev>/<doc>)
+    delete_path: str  # the DELETE route (content/<view>/<id> or docs/<rev>/<doc>)
     id: object
     label: str
     prompt_suffix: str = ""  # appended to the REPL question (cascade note)
@@ -574,16 +549,16 @@ class Target:
 
 _DELETE_ROUTE = {
     "part": "content/parts",
-    "revision": "content/versions",
-    "mpn": "content/partmanu",
-    "spn": "content/partsup",
+    "revision": "content/revs",
+    "mpn": "content/mparts",
+    "spn": "content/sparts",
     "product": "content/products",
     "variant": "content/variants",
-    "company": "content/companies",
-    "company-type": "content/companytypes",
-    "category": "content/categories",
-    "status": "content/status",
-    "doc-category": "content/documentcategories",
+    "company": "content/firms",
+    "company-type": "content/ctypes",
+    "category": "content/pcats",
+    "status": "content/stats",
+    "doc-category": "content/dcats",
 }
 
 
@@ -762,14 +737,16 @@ def _list_star(sess):
         loc, _ctx = _resolve_target(sess, name)
         # the entries below the sub-directory are one uniform kind
         # (plan 2026-12-30 object-colors); the section header itself is
-        # a folder -> dim gray like every other structural name
+        # a folder -> dim gray like every other structural name. The
+        # displayed names take the ls display form (whitespace -> double
+        # quoted, `quote_segment`); the section JSON stays raw.
         key = child_color_key(loc.kind, loc.masterdata_sub)
         names = [n for n, _folder in _entries(sess, loc)]
         blocks.append(
-            pal.for_kind("folder", name + "/")
+            pal.for_kind("folder", quote_segment(name) + "/")
             + "\n"
             + (
-                "\n".join(pal.for_kind(key, n) for n in names)
+                "\n".join(pal.for_kind(key, quote_segment(n)) for n in names)
                 if names
                 else pal.dim("(no entries)")
             )
