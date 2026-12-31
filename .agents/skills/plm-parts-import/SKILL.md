@@ -1,9 +1,9 @@
 ---
 name: plm-parts-import
-description: Step 2 of the PLM PCB workflow. Import a canonical PLM BOM (<stem>-export.json from the plm-kicad-export skill, with the per-row datasheet/image references, RoHS/REACH compliance findings and per-provider supplier product-page links embedded, or a foreign BOM CSV with a column mapping) into the PLM exclusively via the REST API: MPN-first existence check, generated IPNs (per-kind templates from the config `naming` block) and generated English part descriptions — for re-imports of existing parts, IPN/description migration with a collision check —, manufacturer company + MPN link, datasheet as document (category "Datasheet", auto-created), image as revision logo, and — for export artifacts only — auto-set of RoHS/REACH `auto_conform` statuses on the new revision (never overwriting a manual status) and best-effort creation of one supplier link row per providing provider (supplier company type SUP, SPN + product-page URL, attached to the MPN row). Optionally links every non-DNP row as BOM child of a parent part revision (`plan --parent-revision <rev>`; KiCad references → `designators`); `apply --dry-run` simulates the full run without writing anything. Import artifacts are named per source (<stem>-import-plan.json etc.); --source picks the source when several exports exist. Always plan first, present the proposal, and only apply after the user accepts. Use when the user wants to import a BOM into the PLM, sync parts from a KiCad export, register manufacturers/MPNs, push export compliance findings into the PLM, or collect supplier product-page links.
+description: Step 2 of the PLM PCB workflow. Import a canonical PLM BOM (<stem>-export.json from the plm-kicad-export skill, with the per-row datasheet/image references, RoHS/REACH compliance findings and per-provider supplier product-page links embedded, or a foreign BOM CSV with a column mapping) into the PLM exclusively via the plm CLI (tools/plm-cli, driven as a subprocess): MPN-first existence check, generated IPNs (per-kind templates from the config `naming` block) and generated English part descriptions — for re-imports of existing parts, IPN/description migration with a collision check —, manufacturer company + MPN link, datasheet as document (category "Datasheet", auto-created), image as revision logo, and — for export artifacts only — auto-set of RoHS/REACH `auto_conform` statuses on the new revision (never overwriting a manual status) and best-effort creation of one supplier link row per providing provider (supplier company type SUP, SPN + product-page URL, attached to the MPN row). Optionally links every non-DNP row as BOM child of a parent part revision (`plan --parent-revision <rev>`; KiCad references → `designators`); `apply --dry-run` simulates the full run without writing anything. Import artifacts are named per source (<stem>-import-plan.json etc.); --source picks the source when several exports exist. Always plan first, present the proposal, and only apply after the user accepts. Use when the user wants to import a BOM into the PLM, sync parts from a KiCad export, register manufacturers/MPNs, push export compliance findings into the PLM, or collect supplier product-page links.
 ---
 
-# plm-parts-import — PLM BOM → PLM (REST API only)
+# plm-parts-import — PLM BOM → PLM (plm CLI only)
 
 Step 2 of the two-step workflow. Step 1 is the `plm-kicad-export`
 skill, which produces a single `<stem>-export.json` (full BOM rows with the
@@ -14,10 +14,11 @@ import artifacts carry the same `<stem>`: `<stem>-import-plan.json`,
 `<stem>-import-result.json` under `build/plm-parts-import/`.
 
 The script is `plm_parts_import.py` next to this file. Python 3 standard library
-only. **All PLM access goes through the REST API** (`doku.php?plm=/api/v1/…`)
-with HTTP Basic Auth — the script never touches the database, the media
-folder, the KiCad project dir, or any file outside the PLM plugin's `build/`
-dir.
+only. **All PLM access goes through the plm CLI** (`tools/plm-cli` in the same
+repo, driven as a subprocess; password via the `PLM_CLI_PASSWORD` env, wiki URL
+and user from the config) — the script has no REST plumbing of its own and
+never touches the database, the media folder, the KiCad project dir, or any
+file outside the PLM plugin's `build/` dir.
 
 The export artifact's rows are already in the **canonical import format**
 (the exact row dicts this script reads: `csv_row`, `references`, `value`,
@@ -45,8 +46,8 @@ relative path strings (resolved against the artifact dir); `datasheet_url` /
   re-present.
 - **Existence check is MPN-first.** KiCad files carry only the MPN; IPN /
   description matching is only a fallback for rows without an MPN.
-- **Fail closed.** Missing config, unreadable auth file, or HTTP 401/403
-  aborts with exit 2 — never proceed with a guessed login.
+- **Fail closed.** Missing config, unreadable auth file, or a CLI auth
+  failure (exit 2) aborts with exit 2 — never proceed with a guessed login.
 - **Stop on the first failure during apply** and report it; the run is
   idempotent, so the user can fix the cause and re-run `apply` — already
   created parts are detected as existing and skipped.
@@ -58,10 +59,12 @@ relative path strings (resolved against the artifact dir); `datasheet_url` /
 1. **Preconditions:** the global config
    `<plm-plugin>/build/plm-config.json` exists (created by the plm-kicad-export
    `init` wizard — it holds `wiki_url`, `auth_file`, `default_category`,
-   `datasheet_category`, `company_type`, `naming`). The optional per-project
-   config `<plm-plugin>/build/<projekt>/kicad-config.json` adds
-   `field_mapping` / `column_mapping` when they deviate from the defaults.
-   The auth file (two lines: username / password, chmod 600) is readable.
+   `datasheet_category`, `company_type`, `naming`, and optionally `plm_cli`
+   (plm CLI location override; default `<plm-plugin>/tools/plm-cli`)). The
+   optional per-project config `<plm-plugin>/build/<projekt>/kicad-config.json`
+   adds `field_mapping` / `column_mapping` when they deviate from the
+   defaults. The auth file (two lines: username / password, chmod 600) is
+   readable.
 2. **Plan:**
    ```sh
    python3 plm_parts_import.py plan --source <stem> [--parent-revision <rev>]
@@ -282,6 +285,10 @@ code) and fills the same template tokens; `build_description` returns the
 row's description unchanged.
 
 ## API facts relied on (verified against the plugin source)
+
+The skill drives the **plm CLI**, which talks to the very same endpoints —
+the facts below still hold and are what the CLI commands (`list` / `get` /
+`create` / `set` / `upload` / `assign`) rest on:
 
 - `POST content/parts` requires `ipn`, `description`, `categoryId` (a part
   category id — `default_category` from the config is the fallback) and

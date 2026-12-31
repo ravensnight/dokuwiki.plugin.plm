@@ -37,8 +37,11 @@ der Projektordner-Name).
 - `pdftotext` (Poppler, Paket `poppler-utils`) für die RoHS/REACH-
   Klassifizierung der Datasheets — optional, ohne ihn wird nur der
   Datasheet-Fallback übersprungen (Hinweis statt Fehler).
+- Die **plm-CLI** (`tools/plm-cli` im selben Repo) für die zwei
+  Read-only-Checks in `init` (Login-Check + Kategorie-Liste) — der Export
+  selbst läuft offline, ohne CLI nur mit Warnung.
 - Einmaliges Setup (erstellt die globale Config + das Auth-File und prüft
-  den Login):
+  den Login über die plm-CLI):
 
   ```sh
   python3 plm_kicad_export.py init
