@@ -2,7 +2,7 @@
 of the current revision (round 3 write commands, plan 2026-12-26 §upload).
 
 The transport is the round-1 'doc import' mechanism verbatim (local file /
-http(s) URL into a temp file, multipart POST documents/<revisionId> with
+http(s) URL into a temp file, multipart POST docs/<revisionId> with
 the fields `file` + optional `category`); only the flag syntax is replaced
 by the KEY=VALUE token syntax. The single supported key is
 `category=<name|id>` - the upload endpoint accepts exactly the multipart
@@ -114,7 +114,7 @@ def cmd_upload(sess, args, flags):
             )
             uploaded.append(
                 _post_with_confirm(
-                    sess, "documents/%s" % rev.get("id"), tmp_path, fields, display_name
+                    sess, "docs/%s" % rev.get("id"), tmp_path, fields, display_name
                 )
             )
         finally:

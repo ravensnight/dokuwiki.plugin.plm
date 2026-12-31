@@ -79,13 +79,18 @@ ROOT_ENTRIES = [
     ("masterdata", "master data: pcats, firms, ctypes, dcats, stats"),
 ]
 
-# /masterdata subfolders: CLI short name -> (API sub-service, content path)
+# /masterdata subfolders: CLI short name -> (internal long-form label,
+# content path). The long form is a pure internal dict key (used by
+# _MD_ENTRY_FIELDS/_md_rows/find_md_entry) — since 2026-12-31 it no
+# longer matches the API view name (the API took the CLI short names:
+# content/pcats, content/firms, content/ctypes, content/dcats,
+# content/stats).
 MASTERDATA_SUBS = {
-    "pcats": ("categories", "content/categories"),
-    "firms": ("companies", "content/companies"),
-    "ctypes": ("companytypes", "content/companytypes"),
-    "dcats": ("documentcategories", "content/documentcategories"),
-    "stats": ("status", "content/status"),
+    "pcats": ("categories", "content/pcats"),
+    "firms": ("companies", "content/firms"),
+    "ctypes": ("companytypes", "content/ctypes"),
+    "dcats": ("documentcategories", "content/dcats"),
+    "stats": ("status", "content/stats"),
 }
 
 # the folder name for objects without a (document) category

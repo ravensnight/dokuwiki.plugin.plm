@@ -432,10 +432,10 @@ def delete_info(sess, loc, tctx):
 
 # The enum kinds share one builder: (content view, has composite flag).
 _ENUM_VIEWS = {
-    "category": ("content/categories", True),
-    "status": ("content/status", False),
-    "company-type": ("content/companytypes", False),
-    "doc-category": ("content/documentcategories", False),
+    "category": ("content/pcats", True),
+    "status": ("content/stats", False),
+    "company-type": ("content/ctypes", False),
+    "doc-category": ("content/dcats", False),
 }
 
 
@@ -478,7 +478,7 @@ def _create_company(sess, kind, name, ctx, kv):
         "typeId": ctype["id"],
         "description": kv.get("desc", ""),
     }
-    result = _post_json_with_confirm(sess, "content/companies", payload)
+    result = _post_json_with_confirm(sess, "content/firms", payload)
     # No location rewrite: companies live in the flat /masterdata/firms
     # listing (plan §3.4a).
     _finish(sess, "company", name, result)

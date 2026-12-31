@@ -50,25 +50,25 @@ class Model:
         return self._list("parts", "content/parts")
 
     def versions(self):
-        return self._list("versions", "content/versions")
+        return self._list("versions", "content/revs")
 
     def products(self):
         return self._list("products", "content/products")
 
     def categories(self):
-        return self._list("categories", "content/categories")
+        return self._list("categories", "content/pcats")
 
     def doc_categories(self):
-        return self._list("doccats", "content/documentcategories")
+        return self._list("doccats", "content/dcats")
 
     def companies(self):
-        return self._list("companies", "content/companies")
+        return self._list("companies", "content/firms")
 
     def company_types(self):
-        return self._list("companytypes", "content/companytypes")
+        return self._list("companytypes", "content/ctypes")
 
     def statuses(self):
-        return self._list("status", "content/status")
+        return self._list("status", "content/stats")
 
     def variants_for_product(self, product_id):
         return self._list(
@@ -109,14 +109,14 @@ class Model:
 
     def part_manufacturers(self, part_id):
         return self._list(
-            "partmanu/%s" % part_id, "content/partmanu?partId=%s" % part_id
+            "partmanu/%s" % part_id, "content/mparts?partId=%s" % part_id
         )
 
     def mpn_suppliers(self, mpn_id):
-        return self._list("partsup/%s" % mpn_id, "content/partsup?mpnId=%s" % mpn_id)
+        return self._list("partsup/%s" % mpn_id, "content/sparts?mpnId=%s" % mpn_id)
 
     def documents(self, revision_id):
-        return self._list("docs/%s" % revision_id, "documents/%s" % revision_id)
+        return self._list("docs/%s" % revision_id, "docs/%s" % revision_id)
 
     def logo(self, revision_id):
         return self.client.get("logo/%s" % revision_id)

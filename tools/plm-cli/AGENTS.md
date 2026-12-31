@@ -254,11 +254,11 @@ Verified 2026-12-26/27 against `PlmMgrParts::update`,
   - `PUT content/products/<id>` is **not partial** — it always writes
     `name` (required, empty rejected) + `description`. GET the product
     first, send the full payload with the changed field.
-  - `PUT content/versions/<id>`, `PUT documents/<revId>/<docId>` and
+  - `PUT content/revs/<id>`, `PUT docs/<revId>/<docId>` and
     `PUT content/variants/<id>` **are partial** — send only the changed
     keys (the variant service guards every key with `isset()`; `name`
     must not be empty when present).
-  - `PUT content/partmanu/<id>` **is partial** (`description`/`url`/
+  - `PUT content/mparts/<id>` **is partial** (`description`/`url`/
     `manufacturerId` are isset()-guarded) **but always requires `mpn`** —
     the server reads it unguarded and rejects empty values; the client
     therefore always sends the (possibly unchanged) live MPN number.

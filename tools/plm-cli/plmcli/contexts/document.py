@@ -129,7 +129,7 @@ def _list_document(sess):
         ("uploaded by", doc.get("uploadedBy") or ""),
         ("uploaded", str(doc.get("created") or "")[:10]),
     ]
-    url = "documents/%s/%s/download" % (rev_id, doc.get("id"))
+    url = "docs/%s/%s/download" % (rev_id, doc.get("id"))
     text = kv_table(pal, kv) + "\n" + pal.dim("download (authed): %s" % url)
     emit(sess, text, json_data=dict(doc, downloadUrl=url))
 
@@ -201,7 +201,7 @@ def _set_document(sess, args):
     # The document PUT is partial: only the changed keys are sent.
     result = _put_with_confirm(
         sess,
-        "documents/%s/%s" % (rev.get("id"), doc.get("id")),
+        "docs/%s/%s" % (rev.get("id"), doc.get("id")),
         payload,
     )
     model.client.clear_caches()
@@ -233,7 +233,7 @@ def _delete_document(sess, loc, tctx):
     doc = tctx["document"]
     rev = tctx["revision"]
     # the documents route carries the revision id and is not under content/
-    delete_path = "documents/%s/%s" % (rev["id"], doc["id"])
+    delete_path = "docs/%s/%s" % (rev["id"], doc["id"])
     fallback = None
     if _current_refs_object(sess, doc, "document"):
         # a document has no children: the current location IS the document,

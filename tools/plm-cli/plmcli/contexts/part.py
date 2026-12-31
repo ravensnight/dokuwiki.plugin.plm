@@ -345,7 +345,7 @@ def _set_mpn(sess, args):
     # the live MPN number.
     payload.setdefault("mpn", live_mpn)
     result = _put_with_confirm(
-        sess, "content/partmanu/%s" % mpn_id, payload
+        sess, "content/mparts/%s" % mpn_id, payload
     )
     model.client.clear_caches()
     _refresh_resolved(sess)
@@ -515,7 +515,7 @@ def _create_mpn(sess, kind, name, ctx, kv):
         "description": kv.get("desc", ""),
         "url": kv.get("url"),
     }
-    result = _post_json_with_confirm(sess, "content/partmanu", payload)
+    result = _post_json_with_confirm(sess, "content/mparts", payload)
     _finish(
         sess,
         "mpn",

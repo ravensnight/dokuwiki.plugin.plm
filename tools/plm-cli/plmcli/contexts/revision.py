@@ -384,7 +384,7 @@ def _rev_path_with_tag(sess, new_tag):
 def _set_revision_logo(sess, rev, rest):
     """`set logo <file>`: upload/replace the revision logo image.
 
-    The one revision write that is NOT a content/versions PUT: a
+    The one revision write that is NOT a content/revs PUT: a
     multipart POST logo/<id> (field `file`). The server replaces an
     existing logo on re-upload — there is no in-place edit."""
     if len(rest) != 1:
@@ -463,7 +463,7 @@ def _set_revision(sess, args):
 
     # The revision PUT is partial: only the changed keys are sent.
     result = _put_with_confirm(
-        sess, "content/versions/%s" % rev.get("id"), payload
+        sess, "content/revs/%s" % rev.get("id"), payload
     )
     model.client.clear_caches()
     _refresh_resolved(sess)
@@ -663,7 +663,7 @@ def _create_revision(sess, kind, name, ctx, kv):
         "statusId": status_id,
         "revisionTag": tag,
     }
-    result = _post_json_with_confirm(sess, "content/versions", payload)
+    result = _post_json_with_confirm(sess, "content/revs", payload)
     _finish(
         sess,
         "revision",

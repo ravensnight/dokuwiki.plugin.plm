@@ -151,7 +151,7 @@ def _create_spn(sess, kind, name, ctx, kv):
         "description": kv.get("desc", ""),
         "url": kv.get("url"),
     }
-    result = _post_json_with_confirm(sess, "content/partsup", payload)
+    result = _post_json_with_confirm(sess, "content/sparts", payload)
     # No location rewrite: SPN rows live under the MPN's sparts/ listing
     # (plan §3.4a).
     _finish(sess, "spn", name, result)

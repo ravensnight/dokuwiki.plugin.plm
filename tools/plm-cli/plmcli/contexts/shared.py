@@ -564,7 +564,7 @@ def _part_path(cur):
 @dataclass
 class Target:
     kind_name: str  # object kind (messages / json)
-    delete_path: str  # the DELETE route (content/<view>/<id> or documents/<rev>/<doc>)
+    delete_path: str  # the DELETE route (content/<view>/<id> or docs/<rev>/<doc>)
     id: object
     label: str
     prompt_suffix: str = ""  # appended to the REPL question (cascade note)
@@ -574,16 +574,16 @@ class Target:
 
 _DELETE_ROUTE = {
     "part": "content/parts",
-    "revision": "content/versions",
-    "mpn": "content/partmanu",
-    "spn": "content/partsup",
+    "revision": "content/revs",
+    "mpn": "content/mparts",
+    "spn": "content/sparts",
     "product": "content/products",
     "variant": "content/variants",
-    "company": "content/companies",
-    "company-type": "content/companytypes",
-    "category": "content/categories",
-    "status": "content/status",
-    "doc-category": "content/documentcategories",
+    "company": "content/firms",
+    "company-type": "content/ctypes",
+    "category": "content/pcats",
+    "status": "content/stats",
+    "doc-category": "content/dcats",
 }
 
 
