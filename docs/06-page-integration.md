@@ -1,9 +1,7 @@
 # Page Integration
 
-🔵 The plugin is embedded into wiki pages through **container macros** of the
+The plugin is embedded into wiki pages through **container macros** of the
 form `<!plm:…!>`.
-
-> Badge legend: 🔵 info · 🟠 note/warning · ✅ verified · ⚠️ quirk · 🔴 blocker
 
 ## 1. The syntax — container form, *not* `{{plm:…}}`
 
@@ -24,7 +22,7 @@ The container content is parsed by `RenderContext::parse()`:
 - **rest of the container** → `json_decode(…, true)`; a missing or invalid
   JSON yields `null` config (an empty object is used at runtime)
 
-🟠 The macro docblocks in `src/macro/PlmAdmin.php` / `PlmBom2.php` still
+**Note:** The macro docblocks in `src/macro/PlmAdmin.php` / `PlmBom2.php` still
 show the stale `{{plm:manager}}` form — the docblocks are wrong, the
 container syntax above is the real one (this is the single known stale
 comment in the code; see [08-troubleshooting.md §5](08-troubleshooting.md)).
@@ -58,7 +56,7 @@ Example for a BOM page (`plm:bom:example-a`):
 ~~NOCACHE~~
 ```
 
-🟠 `admin-page` is simply the page ID of the manager SPA — any existing
+**Note:** `admin-page` is simply the page ID of the manager SPA — any existing
 DokuWiki page. Keep the value in sync if you move the manager page.
 
 ## 4. `manager` parameters
@@ -106,5 +104,5 @@ If `admin-page` is not set, the links are absent (not broken).
 | macro init throws (`Exception`) | `<div class="error">PLM Macro Initialization failed. <msg></div>` | — |
 | any other `Throwable` | `<div class="error">PLM Error: <msg></div>` | the trace via `error_log` (**never rendered into the page**) |
 
-🟠 The page always renders *something* — a broken macro never blanks the
+**Note:** The page always renders *something* — a broken macro never blanks the
 page. If you see the `PLM Error:` box, check the PHP error log for the trace.

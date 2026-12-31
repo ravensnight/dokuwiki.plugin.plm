@@ -1,19 +1,15 @@
 # Developer Guide — Front-End
 
-🔵 This chapter documents the front-end: the Alpine.js SPA wiring, the REST
+This chapter documents the front-end: the Alpine.js SPA wiring, the REST
 client (`Api.js`), the generic list/CRUD container (`ItemContainer`), the
 BOM tree (`BomControl`/`BomNode`), the per-view controllers, and the SCSS
 build.
-
-> Badge legend used across all docs:
-> 🔵 core concept / info · 🟠 note / warning · ✅ verified against code ·
-> ⚠️ quirk / discrepancy · 🔴 error / blocker
 
 ---
 
 ## 1. What is loaded
 
-✅ The plugin ships **Alpine v3.17.4** (`res/js/alpine.min.js`, bundled —
+**Verified:** The plugin ships **Alpine v3.17.4** (`res/js/alpine.min.js`, bundled —
 no CDN) and loads all project JS via `script.js` (DokuWiki injects it on
 pages that register it). There is **no module system, no bundler, no
 build step** for the JS: every file defines a plain global class. The
@@ -32,11 +28,11 @@ last):
 6. `plm/Application.js` — controller base class
 7. `plm/BomNode.js`, `plm/BomControl.js` — BOM tree
 8. `plm/PlmManager.js` — the admin SPA controller
-9. `htmx.min.js` — ⚠️ **legacy, referenced nowhere** in the plugin
+9. `htmx.min.js` — **Quirk: legacy, referenced nowhere** in the plugin
 10. `alpine.min.js` — Alpine boots *after* every class exists, so
     `alpine:init` handlers can reference them all
 
-🟠 **Every new `res/js/plm/*.js` file must be added to `script.js`** at the
+**Note: Every new `res/js/plm/*.js` file must be added to `script.js`** at the
 right position. Nothing is discovered automatically — an unregistered file
 is never loaded.
 
@@ -46,7 +42,7 @@ is never loaded.
 
 ### 2.1 Provider registration (`res/js/plm/init.js`)
 
-✅ Registered once, on `alpine:init`:
+**Verified:** Registered once, on `alpine:init`:
 
 ```js
 document.addEventListener('alpine:init', () => {
@@ -90,7 +86,7 @@ document.addEventListener('alpine:init', () => {
 
 ## 3. `ItemContainer` — the generic list/CRUD container
 
-🔵 Almost every table in the admin UI is an `ItemContainer`
+Almost every table in the admin UI is an `ItemContainer`
 (`res/js/plm/ItemContainer.js`, fragment `res/html/ItemContainer.html`).
 It implements the `PageFragment` interface and wraps one `content/<view>`
 endpoint.
@@ -127,7 +123,7 @@ new ItemContainer(contentUri, metadata, defaultData, permissions)
 | `doEdit(item)` / `doCreate()` | enter edit mode with the row (or a clone of `defaultData`) |
 | `doSubmit(action)` | `save` / `cancel` / `reset` / `delete` — the editor's button handler |
 
-🔵 **Filtering is client-side** (the `filtersMatch(item)` row condition in
+**Filtering is client-side** (the `filtersMatch(item)` row condition in
 the fragment): checkbox filters (choice columns, select-state columns) and
 text filters (case-insensitive substring over the plain field value). An
 untouched/empty checkbox selection matches all rows — "all checked" is the
@@ -135,7 +131,7 @@ default, there is no separate "All" option. Retired enum values
 (`active = 0`) render struck-through in tables and disabled with an
 "(inactive)" suffix in editor dropdowns.
 
-🟠 `html` callbacks produce **markup** — they run in `fieldHtml` (table
+**Note:** `html` callbacks produce **markup** — they run in `fieldHtml` (table
 only), never in the editor or the filters. `value` callbacks must be
 **synchronous** (they are used by the text filters' row condition).
 
@@ -143,7 +139,7 @@ only), never in the editor or the filters. `value` callbacks must be
 
 ## 4. `Api.js` — the REST client
 
-✅ `res/js/plm/Api.js` — a thin client over `fetch`, one instance per
+**Verified:** `res/js/plm/Api.js` — a thin client over `fetch`, one instance per
 sub-service:
 
 ```js
@@ -172,7 +168,7 @@ await api.upload(file, onProgress, category);  // XHR, multipart
 
 ## 5. The BOM tree — `BomControl` + `BomNode`
 
-🔵 The BOM view (`plmbom2` macro, shell `bommain.html`) is a two-column
+The BOM view (`plmbom2` macro, shell `bommain.html`) is a two-column
 layout: a tree card on the left (search box, Expand all / Collapse all /
 Refresh, the recursive tree, a live part-count footer) and a detail pane
 on the right (part / revision / logo / usage / manufacturers / suppliers /
@@ -249,7 +245,7 @@ All of them extend `Application` (base class: `loadHtml(view)` =
 
 ## 7. SCSS / CSS build
 
-🔵 The plugin styles its own UI — the source of truth is `scss/`:
+The plugin styles its own UI — the source of truth is `scss/`:
 
 | File | Scope |
 |---|---|
@@ -275,13 +271,13 @@ Constraints that are easy to break:
   property per (color, alpha) pair — `rgba(var(--x), a)` must never be
   written.
 
-🟠 **Deployment coupling:** the wiki `:root` override and the plugin
+**Note: Deployment coupling:** the wiki `:root` override and the plugin
 `style.css` ship together — deploying only one half breaks PLM styling.
 The compile script lives in the wiki's own tooling (a standalone script,
 not part of this plugin); the manifest files (`style.scss` etc.) are
 **generated** — never edit them by hand, and rebuilding after an SCSS edit
 is mandatory before the CSS can be committed.
 
-🟠 New front-end markup must use classes that exist in the plugin SCSS (or
+**Note:** New front-end markup must use classes that exist in the plugin SCSS (or
 the SCSS must be updated in the same change) — there are no "inherited"
 DokuWiki styles for the PLM UI.

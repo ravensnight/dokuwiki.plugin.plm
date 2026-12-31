@@ -1,10 +1,8 @@
 # Installation
 
-🔵 Installing the plugin means: the plugin directory is present, the `sqlite`
+Installing the plugin means: the plugin directory is present, the `sqlite`
 plugin is installed, the database is migrated on first use, two groups exist,
 and the ACL grants access to the PLM pages.
-
-> Badge legend: 🔵 info · 🟠 note/warning · ✅ verified · ⚠️ quirk · 🔴 blocker
 
 ## 1. Prerequisites
 
@@ -66,7 +64,7 @@ the snapshot; see [08-troubleshooting.md §1](08-troubleshooting.md) for why
 deleting migrations is safe in this case and how the existing database was
 migrated).
 
-🟠 **Next future migration:** create `db/update0003.sql` and bump
+**Note: Next future migration:** create `db/update0003.sql` and bump
 `db/latest.version` to `3`. Never re-use a version number that an existing
 installation might already be at — migrations are one-way.
 
@@ -143,7 +141,7 @@ user CSS. The SCSS sources are `scss/_plm-theme.scss` + `scss/style/01-plm-bom.s
 `scss/userall/07-plugin-plm.scss` only re-themes the 27 `--plm-*` custom
 properties.
 
-🟠 **Deploy both halves together**: the plugin `style.css` and the wiki
+**Note: Deploy both halves together:** the plugin `style.css` and the wiki
 `:root` override are a pair. The CSS is a generated file — rebuild it with
 `scss-compile.py` (the wiki's own tooling, not part of this plugin) after any
 SCSS edit; never

@@ -1,18 +1,14 @@
 # Developer Guide — Persistence Layer
 
-🔵 This chapter documents the persistence layer: the `PlmDB` access wrapper,
+This chapter documents the persistence layer: the `PlmDB` access wrapper,
 the abstract DAO base classes, the 16 DAOs, and the filesystem layout
 migrations for stored documents.
-
-> Badge legend used across all docs:
-> 🔵 core concept / info · 🟠 note / warning · ✅ verified against code ·
-> ⚠️ quirk / discrepancy · 🔴 error / blocker
 
 ---
 
 ## 1. `PlmDB` — database access
 
-✅ `src/persist/PlmDB.php` is a **singleton** (`PlmDB::get()`) that wraps the
+**Verified:** `src/persist/PlmDB.php` is a **singleton** (`PlmDB::get()`) that wraps the
 SQList plugin's `SQLiteDB` — the **only** class in the plugin that touches
 PDO. All DAOs receive a `PlmDB` instance as their first argument.
 
@@ -23,7 +19,7 @@ PDO. All DAOs receive a `PlmDB` instance as their first argument.
 | `fetchAll(string $sql, ?array $params)` | prepared statement, all rows as an array of associative arrays. |
 | `lastInsertedId(string $table)` | `PDO::lastInsertId()` scoped to the table (SQLite's per-table `sqlite_sequence`). |
 
-🟠 Query helpers throw, they don't return error values — the exceptions
+**Note:** Query helpers throw, they don't return error values — the exceptions
 propagate up to the API layer's 400 handler.
 
 ---
@@ -32,7 +28,7 @@ propagate up to the API layer's 400 handler.
 
 ### 2.1 `DbObject`
 
-✅ Abstract base for all row objects. Contract:
+**Verified:** Abstract base for all row objects. Contract:
 
 - `public ?int $pk` — set from the row's `id` field in the protected
   constructor (which takes an optional associative row).
@@ -47,7 +43,7 @@ propagate up to the API layer's 400 handler.
 
 ### 2.2 `DbEnum`
 
-✅ Extends `DbObject` for the four "enum-like" tables
+**Verified:** Extends `DbObject` for the four "enum-like" tables
 (`plm_categories`, `plm_status`, `plm_company_types`,
 `plm_document_categories`). Adds:
 
@@ -58,7 +54,7 @@ propagate up to the API layer's 400 handler.
 - `static fetchName(PlmDB, int $pk)` — the row's `name` or `"N/A"`;
 - `static createNew(name, description?, active, sortorder)`.
 
-🟠 Note the typo preserved in the API: `DbEnum::createNew()`'s last
+**Note:** Note the typo preserved in the API: `DbEnum::createNew()`'s last
 parameter is named `sort_oder` (sic) — callers pass it positionally, so it
 works, but don't "fix" the name without checking all call sites.
 
@@ -66,7 +62,7 @@ works, but don't "fix" the name without checking all call sites.
 
 ## 3. The 16 DAOs
 
-✅ One DAO per table in `src/persist/` (the two reserved tables
+**Verified:** One DAO per table in `src/persist/` (the two reserved tables
 `plm_part_substitutes` and `plm_product_variant_item` have none — see
 [data-model.md §1.1](data-model.md#11-reading-the-erd)):
 
@@ -89,14 +85,14 @@ works, but don't "fix" the name without checking all call sites.
 | `RevisionLogo` | `DbObject` | one row per revision (UNIQUE) |
 | `CategoryIcon` | `DbObject` | one row per category (UNIQUE) |
 
-🟠 The DAO layer is deliberately thin: no business rules here. Validation
+**Note:** The DAO layer is deliberately thin: no business rules here. Validation
 lives in the service layer, SQL tree logic in the `PartItemRef` statics.
 
 ---
 
 ## 4. `PartItemRef` — BOM edge + SQL tree helpers
 
-✅ All BOM tree logic is in the static methods of `PartItemRef`
+**Verified:** All BOM tree logic is in the static methods of `PartItemRef`
 (`src/persist/PartItemRef.php`); there is no PHP-side tree assembly.
 
 | Method | Purpose |
@@ -121,7 +117,7 @@ mandatory): [data-model.md §4](data-model.md#4-the-bom-ctes).
 
 ## 5. Data-dir layout migrations (documents)
 
-🔵 Stored document bytes live under the media base
+Stored document bytes live under the media base
 (`PlmMgrDocuments::dataDir()` = `fullpath($conf['mediadir'] . '/plm')`,
 created on demand). Two **self-terminating, idempotent** migrations keep
 pre-existing installs on the current layout:

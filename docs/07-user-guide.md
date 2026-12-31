@@ -1,10 +1,8 @@
 # User Guide
 
-🔵 Two interfaces: the **manager SPA** (`<!plm:manager!>`, four views:
+Two interfaces: the **manager SPA** (`<!plm:manager!>`, four views:
 Products / Parts / Revision / Master Data) and the read-only **BOM explorer**
 (`<!plm:bom2 …!>`). This guide covers both, per view.
-
-> Badge legend: 🔵 info · 🟠 note/warning · ✅ verified · ⚠️ quirk · 🔴 blocker
 
 All write operations need the `plm_author` group; readers see the same pages
 but without the create/edit/delete/upload affordances (server-side the
@@ -24,7 +22,7 @@ Typical flow: create the product → create its variants (name = the `variant_id
 e.g. `EXAMPLE-PRODUCT-A`) → pick the master part revision that forms the BOM
 root of each variant.
 
-⚠️ The variant **name** is what `<!plm:bom2 {"variant": "…"}!>` resolves
+**Quirk:** The variant **name** is what `<!plm:bom2 {"variant": "…"}!>` resolves
 (case-sensitive) — the spelling in the macro config must match the
 `variant_id` exactly.
 
@@ -46,7 +44,7 @@ root of each variant.
 - **Suppliers tab:** disabled until an MPN row is selected; shows the
   supplier part numbers (SPNs) of that MPN, including the product-page URL.
 
-🟠 The IPN is the internal part number — keep it unique and stable, the BOM
+**Note:** The IPN is the internal part number — keep it unique and stable, the BOM
 and the skills key on it.
 
 ## 3. Manager — Revision view (deep link only)
@@ -63,7 +61,7 @@ header plus four tabs:
 | `compliance` | Compliance | RoHS/REACH status + comment + calculated BOM aggregate |
 | `logo` | Logo | the revision's logo image |
 
-⚠️ The tab key for "Children" is `structure` (URL: `?tab=structure`), not
+**Quirk:** The tab key for "Children" is `structure` (URL: `?tab=structure`), not
 `children`.
 
 ### 3.1 Documents
@@ -90,7 +88,7 @@ header plus four tabs:
   editor: the set of product variants this child occurrence applies to
   (the any-match semantics — a child with no variant assignment applies to
   all variants; see [01-concepts.md §6](01-concepts.md)).
-- 🟠 **Revisions of non-composite parts cannot have children** — the tab then
+- **Note: Revisions of non-composite parts cannot have children** — the tab then
   shows "Part / Revision cannot contain children." (composites = categories
   flagged `composite` in Master Data, live: `ASY`, `MAN`).
 
@@ -105,7 +103,7 @@ header plus four tabs:
 - **Calculated aggregate** (read-only): the worst status over the revision's
   whole BOM subtree, counting only nodes whose category requires the
   regulation — the same value the BOM explorer shows on the root.
-- 🔵 `non_conform` is never set automatically; the `plm-parts-import` skill
+- `non_conform` is never set automatically; the `plm-parts-import` skill
   only ever writes `auto_conform`, and only while the stored status is still
   `unknown`.
 
@@ -131,7 +129,7 @@ Five tabs, all backed by the generic `content/*` CRUD:
 
 ### 4.1 Retirement instead of delete (enum tables)
 
-🟠 The four **enum-like** tables (Categories, Status, Company Types,
+**Note:** The four **enum-like** tables (Categories, Status, Company Types,
 Document Categories) deliberately have **no delete action**. A value is
 **retired by toggling Activity Status to No** (`active=0`):
 
@@ -184,5 +182,5 @@ revision/compliance links — see [06-page-integration.md §5](06-page-integrati
 | category icon pick/replace widget | **absent** (writers only) |
 | file download links, logo display | present |
 
-🟠 The UI hides, the server enforces — a reader calling the API directly
+**Note:** The UI hides, the server enforces — a reader calling the API directly
 still gets 403 on every state-changing route.

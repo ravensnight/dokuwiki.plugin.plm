@@ -1,25 +1,21 @@
 # Developer Guide — REST API
 
-🔵 This chapter is the complete REST API reference: routing, authentication &
+This chapter is the complete REST API reference: routing, authentication &
 CSRF, the generic `content/*` CRUD with all 15 sub-services, the special file
 and fragment routes, and the error format.
-
-> Badge legend used across all docs:
-> 🔵 core concept / info · 🟠 note / warning · ✅ verified against code ·
-> ⚠️ quirk / discrepancy · 🔴 error / blocker
 
 ---
 
 ## 1. Base URL and routing
 
-🔵 Every API request is a GET to DokuWiki with the route in the `plm`
+Every API request is a GET to DokuWiki with the route in the `plm`
 parameter:
 
 ```
 /doku.php?plm=/api/v1/<apiName>/<...>&<query params>
 ```
 
-✅ Dispatch chain (all in `action.php` + `AbstractApi`):
+**Verified:** Dispatch chain (all in `action.php` + `AbstractApi`):
 
 1. `action_plugin_plm::handleAjax` (hook `DOKUWIKI_STARTED`) matches routes
    starting with `/api/v1/`, stops DokuWiki's normal processing, parses the
@@ -44,7 +40,7 @@ The remaining segments become `$nodePath`; the query string becomes
 
 ## 2. Authentication & authorization
 
-🔵 Two independent checks, in this order:
+Two independent checks, in this order:
 
 1. **Authentication** — `requireAuthentication()` checks the server variable
    `REMOTE_USER` (DokuWiki's auth, usually HTTP Basic). Missing →
@@ -55,7 +51,7 @@ The remaining segments become `$nodePath`; the query string becomes
    `PlmAuth::GROUP_PERMISSIONS`). Missing permission →
    `403 {"status":403,"message":"Forbidden"}`.
 
-✅ **Every** route is gated — including `content/*` and `pages/*`. Typical
+**Verified:** **Every** route is gated — including `content/*` and `pages/*`. Typical
 assignment:
 
 | Route group | GET | POST / PUT / DELETE |
@@ -71,7 +67,7 @@ assignment:
 
 ## 3. The `content/*` CRUD and the 15 sub-services
 
-🔵 `ContentApi` is one generic CRUD endpoint; the first path segment after
+`ContentApi` is one generic CRUD endpoint; the first path segment after
 `content/` names the **sub-service**, which is resolved by
 `PlmMgrService::getSubService()`:
 
@@ -91,7 +87,7 @@ The 15 registered sub-services:
 
 Notes:
 
-- 🔵 `bom` dispatches on its query params and PUT body:
+- `bom` dispatches on its query params and PUT body:
 
   | Method | Query / body | Meaning |
   |---|---|---|
@@ -101,10 +97,10 @@ Notes:
   | GET | *(no params)* | all BOM rows |
   | PUT | `<childId>` + body `{parentId, quantity?, designators?, variantIDs?}` | add or update an edge: `quantity > 0` → `addChild`; `quantity` ≤ 0 → `removeChild`; `quantity` omitted + `designators` → update designators only |
 
-- ⚠️ `logo` and `pcats-icon` are *also* reachable as sub-services
+- **Quirk:** `logo` and `pcats-icon` are *also* reachable as sub-services
   (`getData` works via `content/…`), but upload/delete must use the
   dedicated routes in §4.2/§4.3 (those read `$_FILES`, not `php://input`).
-- 🟠 An unknown sub-service throws `SubService not defined: <name>` →
+- **Note:** An unknown sub-service throws `SubService not defined: <name>` →
   surfaces as a 400 with that message (see §6).
 - Per-sub-service payload shapes and validation: [services.md](services.md).
 
@@ -151,7 +147,7 @@ Identical shape to §4.2 with `<categoryId>` instead of `<revisionId>`:
 |---|---|---|---|
 | GET | `pages/<view>` | reader | serves `res/html/<view>.html` verbatim with `Content-Type: text/html; charset=utf-8` |
 
-✅ The fragment name is used **directly as a file name** — there is no
+**Verified:** The fragment name is used **directly as a file name** — there is no
 further path handling, so no traversal is possible. Unknown fragment →
 404. The recursive BOM tree needs exactly one of these fetches
 (`pages/bomnode`) because each node row renders itself.
@@ -160,7 +156,7 @@ further path handling, so no traversal is possible. Unknown fragment →
 
 ## 5. CSRF protection
 
-🔵 State-changing requests (`POST`/`PUT`/`DELETE`) are protected by a
+State-changing requests (`POST`/`PUT`/`DELETE`) are protected by a
 session-bound token; the DokuWiki core ships no CSRF protection, so the
 plugin implements its own (`src/util/PlmCsrf.php`).
 
@@ -178,18 +174,18 @@ plugin implements its own (`src/util/PlmCsrf.php`).
   header (curl, scripts, the PLM import skills) skip verification — a
   browser cannot send Basic auth cross-site, so CSRF is structurally
   impossible for those transports.
-- ⚠️ The header name arrives upper-cased in
+- **Quirk:** The header name arrives upper-cased in
   `$_SERVER['HTTP_X_PLM_CSRF']` under Apache; the code checks the upper-case
   key.
 
-🟠 Debugging a 403 "CSRF token missing or invalid" step by step:
+**Note:** Debugging a 403 "CSRF token missing or invalid" step by step:
 [08-troubleshooting.md §3](../08-troubleshooting.md).
 
 ---
 
 ## 6. Error format and status codes
 
-🔵 Every error response is a JSON body of exactly this shape (written by
+Every error response is a JSON body of exactly this shape (written by
 `AbstractApi::halt()`):
 
 ```json
@@ -220,7 +216,7 @@ plugin implements its own (`src/util/PlmCsrf.php`).
   image MIME (logo/icon) plus their stored file headers. A duplicate
   `Content-Type` header is suppressed in `ResponseWriter::flush()` — the
   `$contentType` property is the single source of truth.
-- 🟠 The front-end `Api.js` surfaces `message` from error bodies to the
+- **Note:** The front-end `Api.js` surfaces `message` from error bodies to the
   user (it parses the JSON body even when the transport reports the generic
   text/html content type).
 

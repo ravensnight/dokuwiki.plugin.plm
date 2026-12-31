@@ -1,14 +1,10 @@
 # Developer Guide — Overview
 
-🔵 This chapter (`docs/developer/`) is the multi-file developer reference for the
+This chapter (`docs/developer/`) is the multi-file developer reference for the
 PLM plugin: the layer architecture, the SPA rendering flow, and one document per
 layer (data model, API, services, persistence, front-end). The user-facing
 chapters ([01](../01-concepts.md)–[08](../08-troubleshooting.md)) explain what the
 plugin *does*; this chapter explains how it is *built*.
-
-> Badge legend used across all docs:
-> 🔵 core concept / info · 🟠 note / warning · ✅ verified against code ·
-> ⚠️ quirk / discrepancy · 🔴 error / blocker
 
 | File | Contents |
 |---|---|
@@ -23,7 +19,7 @@ plugin *does*; this chapter explains how it is *built*.
 
 ## 1. Layer architecture
 
-🔵 The plugin follows a strict layered architecture. Dependencies point
+The plugin follows a strict layered architecture. Dependencies point
 downwards only; no layer reaches across another.
 
 ```
@@ -77,7 +73,7 @@ Two side channels bypass the API layer entirely:
 | `init.php` | Loads **all** PHP classes via `require_once`, in dependency order: utilities → persistence → factories/services → API → macros. Defines `PLM_HTML_DIR` |
 | `script.js` | Loads all front-end JS (see §3.3) |
 
-✅ `action.php::handleAjax` calls `$event->preventDefault()` +
+**Verified:** `action.php::handleAjax` calls `$event->preventDefault()` +
 `stopPropagation()` for every request whose `?plm=` parameter starts with
 `/api/v1/`, so DokuWiki never continues processing the request after the API
 handler runs. Anything else (e.g. a plain wiki page URL) is passed through
@@ -125,7 +121,7 @@ lib/plugins/plm/
 └── docs/                       # this documentation
 ```
 
-⚠️ `res/js/htmx.min.js` is loaded by `script.js` but **no code in the plugin
+**Quirk:** `res/js/htmx.min.js` is loaded by `script.js` but **no code in the plugin
 references htmx** — it is a legacy artifact of an earlier iteration. See
 [08-troubleshooting.md §4](../08-troubleshooting.md) for the quirk table.
 
@@ -133,7 +129,7 @@ references htmx** — it is a legacy artifact of an earlier iteration. See
 
 ## 3. The SPA rendering flow
 
-🔵 The UI is a single-page application that lives on a normal DokuWiki page.
+The UI is a single-page application that lives on a normal DokuWiki page.
 A macro embeds the SPA shell; the views are HTML fragments fetched from the
 API and injected by Alpine.js.
 
@@ -162,7 +158,7 @@ sequenceDiagram
     C-->>A: data rows → rendered by the view controller
 ```
 
-Key facts (✅ verified):
+Key facts (verified):
 
 1. **Macro rendering is the only server-side HTML.** The shell div carries
    the view name, URL parameters, the permission list, and the CSRF token as
@@ -185,7 +181,7 @@ Key facts (✅ verified):
 
 ### 3.2 Alpine provider registration
 
-🔵 Alpine providers are registered in `res/js/plm/init.js`, once, on
+Alpine providers are registered in `res/js/plm/init.js`, once, on
 `alpine:init`:
 
 ```js
@@ -205,13 +201,13 @@ document.addEventListener('alpine:init', () => {
   providers — they are plain classes whose instances become Alpine scopes via
   `x-data` expressions inside the injected fragments.
 
-🟠 Rule for new fragments: never reference a class or helper that is not
+**Note:** Rule for new fragments: never reference a class or helper that is not
 globally defined by the time the fragment is injected. There is no module
 system and no lazy loading.
 
 ### 3.3 JavaScript load order
 
-✅ `script.js` appends `<script>` tags in this exact order (base classes
+**Verified:** `script.js` appends `<script>` tags in this exact order (base classes
 before derived classes; the frameworks last, so `alpine:init` fires after
 every class definition exists):
 
@@ -227,7 +223,7 @@ every class definition exists):
 9. `htmx.min.js` — legacy, unused (see §2)
 10. `alpine.min.js` — bundled Alpine v3.17.4
 
-🟠 Every new `res/js/plm/*.js` file **must** be added to `script.js` at the
+**Note:** Every new `res/js/plm/*.js` file **must** be added to `script.js` at the
 right position in this chain. A file that is not registered is never loaded —
 nothing is discovered automatically.
 
@@ -237,7 +233,7 @@ nothing is discovered automatically.
 
 ### 4.1 Authorization
 
-✅ All authorization is server-side. `src/util/PlmAuth.php` is the **single**
+**Verified:** All authorization is server-side. `src/util/PlmAuth.php` is the **single**
 mapping from DokuWiki groups to PLM permissions (`plm_reader` → read,
 `plm_author` → read+write). Every API route calls `requireRole('reader'|
 'author')` (see [api.md §2](api.md#2-authentication--authorization)); the macros render
@@ -247,7 +243,7 @@ lacks read permission; the wiki page ACL is a second, independent layer. See
 
 ### 4.2 CSRF
 
-✅ State-changing requests (POST/PUT/DELETE) carry the header
+**Verified:** State-changing requests (POST/PUT/DELETE) carry the header
 `X-Plm-Csrf`; the token lives in the session and is minted during
 `DOKUWIKI_STARTED` (before DokuWiki closes the session). Requests with a
 `Authorization: Basic` header (curl, scripts) are exempt. Full details:
@@ -255,7 +251,7 @@ lacks read permission; the wiki page ACL is a second, independent layer. See
 
 ### 4.3 Styling
 
-🔵 The plugin styles its own UI via `scss/` → compiled `style.css` (loaded
+The plugin styles its own UI via `scss/` → compiled `style.css` (loaded
 automatically by DokuWiki *before* the wiki user CSS). All colors reference
 `--plm-*` custom properties so the wiki can re-theme the plugin without
 touching it. Build system, libsass/LesserPHP constraints, and the deployment

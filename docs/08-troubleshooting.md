@@ -1,11 +1,9 @@
 # Troubleshooting
 
-🔵 Diagnosis recipes for the recurring failure modes: migration state, the
+Diagnosis recipes for the recurring failure modes: migration state, the
 historical v2 incident, CSRF 403s, database hygiene, and known quirks.
 
-> Badge legend: 🔵 info · 🟠 note/warning · ✅ verified · ⚠️ quirk · 🔴 blocker
-
-🔵 **Tooling note:** if the `sqlite3` CLI is not available on your host, all
+**Tooling note:** if the `sqlite3` CLI is not available on your host, all
 database inspection can be done through PHP PDO — the snippets below are
 copy-paste ready.
 
@@ -50,12 +48,12 @@ this project:
 
 ### 1.3 The historical v2 / `plm_documents` incident (2026-12-01)
 
-🔴 What happened: the v2 migration created the `plm_documents` table
+**Blocker:** What happened: the v2 migration created the `plm_documents` table
 incompletely; the DB ended up recorded at version 2 with a broken/missing
 table. Because current = latest, **no re-run ever happened** and the
 Documents tab 500'd.
 
-✅ The fix procedure (the standard recipe, reusable for any future case):
+**Verified:** The fix procedure (the standard recipe, reusable for any future case):
 
 1. **Diagnose with a scratch-DB replay:** copy the migration SQL files into a
    fresh scratch database in order, compare its `sqlite_master` against the
@@ -96,7 +94,7 @@ Checklist, in order:
 
 ## 3. Database hygiene — the known pre-existing FK violations
 
-🟠 `PRAGMA foreign_key_check` on the reference database reported **10
+**Note:** `PRAGMA foreign_key_check` on the reference database reported **10
 pre-existing violations** (verified 2026-12-21). They are **legacy test
 data**, not corruption introduced by a migration, and are deliberately *not*
 "fixed" by deleting business rows without a decision:
@@ -115,7 +113,7 @@ foreach ($db->query("PRAGMA foreign_key_check") as $r) echo json_encode($r) . "\
 '
 ```
 
-🟠 Consequence: the dangling BOM edges are **not visible** in the BOM engine
+**Note:** Consequence: the dangling BOM edges are **not visible** in the BOM engine
 (the CTEs follow existing `plm_part_revision` rows), so they are inert but
 should be cleaned up with an explicit decision: delete the rows (test data)
 or restore the missing parents. Do *not* rely on `ON DELETE CASCADE` to find
@@ -125,12 +123,12 @@ them — the parents are already gone.
 
 | # | Quirk | Where | Status |
 |---|---|---|---|
-| 1 | Stale macro docblocks: `PlmAdmin.php` / `PlmBom2.php` still document the classic `{{plm:manager}}` form, but the real syntax is the **container** form `<!plm:…!>` | `src/macro/` | ⚠️ docblock only — the code is correct; see [06-page-integration.md §1](06-page-integration.md) |
-| 2 | `htmx.min.js` is bundled in `res/js/` but **not referenced** by any script or fragment | `res/js/` | ⚠️ legacy of an earlier architecture, harmless |
-| 3 | **Font Awesome 4.5.0** is the wiki's icon set — FA 4.7+ icon names (e.g. `fa-user-circle-o`) do not render; only 4.5.0 names are safe | wiki theme | ⚠️ constraint, see [02-dependencies.md §4](02-dependencies.md) |
-| 4 | `plm_part_substitutes` exists in the schema (with FKs + indexes) but has **no DAO, service, API or UI** — the table is unreachable from the application | `db/update0001.sql` | ⚠️ reserved structure, see [01-concepts.md §8](01-concepts.md) |
-| 5 | `admin-page` values may be legacy page IDs with a `:content` suffix; DokuWiki resolves them via redirect — plain page IDs are the clean choice | wiki content | ⚠️ works, but keep the value in sync with the manager page |
-| 6 | `plm_product_variant_item` (flat variant-level revision+quantity list) is a **separate** table from the recursive BOM (`plm_part_item`) — they can drift | schema | ⚠️ design fact, see [01-concepts.md §6.2](01-concepts.md) |
+| 1 | Stale macro docblocks: `PlmAdmin.php` / `PlmBom2.php` still document the classic `{{plm:manager}}` form, but the real syntax is the **container** form `<!plm:…!>` | `src/macro/` | **Quirk:** docblock only — the code is correct; see [06-page-integration.md §1](06-page-integration.md) |
+| 2 | `htmx.min.js` is bundled in `res/js/` but **not referenced** by any script or fragment | `res/js/` | **Quirk:** legacy of an earlier architecture, harmless |
+| 3 | **Font Awesome 4.5.0** is the wiki's icon set — FA 4.7+ icon names (e.g. `fa-user-circle-o`) do not render; only 4.5.0 names are safe | wiki theme | **Quirk:** constraint, see [02-dependencies.md §4](02-dependencies.md) |
+| 4 | `plm_part_substitutes` exists in the schema (with FKs + indexes) but has **no DAO, service, API or UI** — the table is unreachable from the application | `db/update0001.sql` | **Quirk:** reserved structure, see [01-concepts.md §8](01-concepts.md) |
+| 5 | `admin-page` values may be legacy page IDs with a `:content` suffix; DokuWiki resolves them via redirect — plain page IDs are the clean choice | wiki content | **Quirk:** works, but keep the value in sync with the manager page |
+| 6 | `plm_product_variant_item` (flat variant-level revision+quantity list) is a **separate** table from the recursive BOM (`plm_part_item`) — they can drift | schema | **Quirk:** design fact, see [01-concepts.md §6.2](01-concepts.md) |
 
 ## 5. Quick failure → cause table
 

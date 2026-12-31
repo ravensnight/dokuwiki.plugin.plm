@@ -1,6 +1,6 @@
 # PLM Plugin for DokuWiki
 
-🔵 **What it is:** a self-contained Product Lifecycle Management (PLM) system that
+**What it is:** a self-contained Product Lifecycle Management (PLM) system that
 runs *inside* a DokuWiki installation. It ships a full Single Page Application
 (SPA) for managing parts, part revisions, products, variants, bills of
 materials (BOM), manufacturers/suppliers, documents, logos and category icons —
@@ -16,15 +16,15 @@ required.
 
 | Area | What you get |
 |---|---|
-| 🔵 **Parts & revisions** | IPN-unique parts, revision tags, workflow status (e.g. In Progress / Released / Obsolete) |
-| 🔵 **Products & variants** | Products with named variants; each variant pins a *root revision* (the BOM top node) |
-| 🔵 **BOM engine** | Revision-to-revision BOM structure with quantity + designators, per-variant applicability (any-match filter), recursive CTE queries (count, ancestors, compliance) |
-| 🔵 **Manufacturers / suppliers** | MPN rows (unique manufacturer part number, optional product-page URL) and SPN rows (unique supplier part number per supplier, optional URL) |
-| 🔵 **Documents** | Per-revision document uploads (20 MB default limit) with document categories, rename, per-category drop canvases, authed download |
-| 🔵 **Logos & icons** | Per-revision logo (replace-on-reupload), per-category icon (used in the BOM tree) |
-| 🔵 **RoHS / REACH compliance** | Per-revision manual/auto status + comment, per-category requirement flags, worst-status BOM aggregation (calculated, never stored) |
-| 🔵 **BOM explorer** | `bom2` macro: interactive tree (search, expand/collapse, refresh, part count, compliance dots) with a detail pane |
-| 🔵 **Permissions** | Two DokuWiki groups (`plm_reader`, `plm_author`), CSRF protection, three-layer access gating (API / macro / UI) |
+| **Parts & revisions** | IPN-unique parts, revision tags, workflow status (e.g. In Progress / Released / Obsolete) |
+| **Products & variants** | Products with named variants; each variant pins a *root revision* (the BOM top node) |
+| **BOM engine** | Revision-to-revision BOM structure with quantity + designators, per-variant applicability (any-match filter), recursive CTE queries (count, ancestors, compliance) |
+| **Manufacturers / suppliers** | MPN rows (unique manufacturer part number, optional product-page URL) and SPN rows (unique supplier part number per supplier, optional URL) |
+| **Documents** | Per-revision document uploads (20 MB default limit) with document categories, rename, per-category drop canvases, authed download |
+| **Logos & icons** | Per-revision logo (replace-on-reupload), per-category icon (used in the BOM tree) |
+| **RoHS / REACH compliance** | Per-revision manual/auto status + comment, per-category requirement flags, worst-status BOM aggregation (calculated, never stored) |
+| **BOM explorer** | `bom2` macro: interactive tree (search, expand/collapse, refresh, part count, compliance dots) with a detail pane |
+| **Permissions** | Two DokuWiki groups (`plm_reader`, `plm_author`), CSRF protection, three-layer access gating (API / macro / UI) |
 
 ## Documentation index
 
@@ -58,7 +58,7 @@ required.
 !>
 ```
 
-🟠 The macro syntax is the **container form** `<!plm:…!>` — *not* the classic
+**Note:** The macro syntax is the **container form** `<!plm:…!>` — *not* the classic
 DokuWiki `{{plm:…}}` double-brace form. Details and all parameters:
 [`docs/06-page-integration.md`](docs/06-page-integration.md).
 
@@ -113,8 +113,9 @@ git log --stat -n 20
 
 ## Conventions used in these docs
 
-- 🔵 **core concept / info** · 🟠 **note / warning** · ✅ **verified against
-  code** · ⚠️ **quirk / discrepancy** · 🔴 **error / blocker**
+- Status markers are plain text: **Verified:** checked against code ·
+  **Note:** note/warning · **Quirk:** quirk/discrepancy · **Blocker:**
+  error/blocker
 - All diagrams are Mermaid, themed with the plugin palette (blue `#579DFF`,
   orange `#ED830D`).
 - Code facts were verified against the source; file/line references point at

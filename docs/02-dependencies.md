@@ -1,18 +1,16 @@
 # Dependencies
 
-🔵 The plugin has exactly **one plugin dependency** (the `sqlite` plugin) and
+The plugin has exactly **one plugin dependency** (the `sqlite` plugin) and
 a small set of runtime prerequisites. Everything else is bundled with the
 plugin or provided by the wiki.
-
-> Badge legend: 🔵 info · 🟠 note/warning · ✅ verified · ⚠️ quirk · 🔴 blocker
 
 ## 1. Plugin dependencies
 
 | Dependency | Required for | Verified |
 |---|---|---|
-| **`sqlite` plugin** (SQList) | SQLite database access, the schema-dir migration mechanism (`SQLiteDB::applyMigrations`), the `opts` version bookkeeping | ✅ |
+| **`sqlite` plugin** (SQList) | SQLite database access, the schema-dir migration mechanism (`SQLiteDB::applyMigrations`), the `opts` version bookkeeping | Yes |
 
-🟠 `plugin.info.txt` intentionally has **no** `depends` line anymore: an
+**Note:** `plugin.info.txt` intentionally has **no** `depends` line anymore: an
 earlier version declared `depends struct`, but the struct plugin is not
 used anywhere in the code (grep-verified) and the declaration was removed in
 the 2026-12-21 metadata cleanup.
@@ -31,7 +29,7 @@ the 2026-12-21 metadata cleanup.
 | File | Purpose |
 |---|---|
 | `alpine.min.js` | **Alpine.js 3.17.4** — the SPA framework; loaded *last*, after all plugin scripts |
-| `htmx.min.js` | ⚠️ bundled but **not referenced** by any plugin script or HTML fragment (grep-verified); legacy of an earlier architecture |
+| `htmx.min.js` | **Quirk:** bundled but **not referenced** by any plugin script or HTML fragment (grep-verified); legacy of an earlier architecture |
 
 The plugin scripts in `res/js/plm/` are loaded by `script.js` in a **fixed
 order** (init → Api → PageFragment → ItemContainer → Revision → Parts →
@@ -43,7 +41,7 @@ New files must be registered there — nothing is auto-discovered. Details:
 
 | Asset | Version / location | Used for |
 |---|---|---|
-| **Font Awesome** | **4.5.0** (wiki theme) | all icon glyphs. ⚠️ Only FA 4.5.0 icon names exist — 4.7+ names (e.g. `fa-user-circle-o`) do **not** render |
+| **Font Awesome** | **4.5.0** (wiki theme) | all icon glyphs. **Quirk:** Only FA 4.5.0 icon names exist — 4.7+ names (e.g. `fa-user-circle-o`) do **not** render |
 | **Wiki theme + `:root` PLM override** | `scss/userall/07-plugin-plm.scss` | re-themes the 27 `--plm-*` custom properties to the wiki palette (loads after the plugin CSS and wins per cascade) |
 | **SCSS build** | `scss-compile.py` — a standalone compile script from the wiki's own tooling (not part of this plugin), driven by a `pipeline.yaml` | compiles the plugin `scss/` partials into `style.css` |
 

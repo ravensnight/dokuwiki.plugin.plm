@@ -1,20 +1,16 @@
 # Developer Guide — Data Model
 
-🔵 This chapter documents the physical data model: the complete schema
+This chapter documents the physical data model: the complete schema
 (source: `db/update0001.sql` + `db/update0002.sql`), the object↔table mapping,
 the migration mechanism, the BOM CTEs, and the file storage layout. The
 *logical* object model (what the objects mean) is in
 [01-concepts.md](../01-concepts.md); this is the *physical* view.
 
-> Badge legend used across all docs:
-> 🔵 core concept / info · 🟠 note / warning · ✅ verified against code ·
-> ⚠️ quirk / discrepancy · 🔴 error / blocker
-
 ---
 
 ## 1. Physical schema (ERD)
 
-🔵 18 PLM tables, all in the SQLite file `data/meta/plmdb.sqlite3` (WAL mode),
+18 PLM tables, all in the SQLite file `data/meta/plmdb.sqlite3` (WAL mode),
 plus the bookkeeping table `opts` which is created by the SQList plugin
 itself, not by the schema files.
 
@@ -88,16 +84,16 @@ erDiagram
 
 ### 1.1 Reading the ERD
 
-- 🔵 **BOM edges are revision-scoped.** `plm_part_item` connects a *parent
+- **BOM edges are revision-scoped.** `plm_part_item` connects a *parent
   revision* to a *child revision*, not parts to parts. The variant
   applicability of an edge lives in the join table
   `plm_part_item_variant` (composite primary key).
-- 🔵 **RESTRICT on `child_version_id`** means a revision that is used
+- **RESTRICT on `child_version_id`** means a revision that is used
   anywhere in a BOM cannot be deleted — the `RESTRICT` on
   `plm_manufacturer_part.part_ipn_id` and on
   `plm_part_substitutes.substitute_ipn_id` works the same way (a part with
   MPN rows / as substitute target cannot be deleted).
-- ⚠️ `plm_part_substitutes` and `plm_product_variant_item` exist in the
+- **Quirk:** `plm_part_substitutes` and `plm_product_variant_item` exist in the
   schema but are **reserved**: no DAO, no service, no API route, no UI
   references them. `plm_product_variant_item` was the historical flat
   variant-level list; the recursive BOM (`plm_part_item` + CTE) is the
@@ -105,7 +101,7 @@ erDiagram
 
 ### 1.2 Indexes
 
-✅ 24 `idx_*` indexes exist in the final state. Highlights:
+**Verified:** 24 `idx_*` indexes exist in the final state. Highlights:
 
 | Index | Table(column) | Purpose |
 |---|---|---|
@@ -116,7 +112,7 @@ erDiagram
 | `idx_plm_documents_revision` | `plm_documents(revision_id)` | document listing |
 | `idx_*_active_order` | the 4 enum-like tables | active + sorted listing |
 
-🟠 The first three were **missing in the live database** for a long time
+**Note:** The first three were **missing in the live database** for a long time
 (the v2 migration incident, [08 §2](../08-troubleshooting.md)); they exist in
 `update0002.sql` so that fresh and live installations converge.
 
@@ -124,7 +120,7 @@ erDiagram
 
 ## 2. Object ↔ table mapping
 
-🔵 Every table has exactly one DAO class in `src/persist/` (16 DAOs; the two
+Every table has exactly one DAO class in `src/persist/` (16 DAOs; the two
 reserved tables have none — see §1.1). Base classes: `DbObject` (generic) and
 `DbEnum` (the `name/description/sort_order/active` shape, shared by
 `Category`, `Status`, `CompanyType`, `DocumentCategory`).
@@ -156,14 +152,14 @@ Full class reference: [persistence.md](persistence.md).
 
 ## 3. Migration mechanism
 
-🔵 Migrations are handled entirely by the **SQList plugin**
+Migrations are handled entirely by the **SQList plugin**
 (`dokuwiki\plugin\sqlite\SQLiteDB`); the PLM plugin only supplies the files.
 The live DB file is **`data/meta/plmdb.sqlite3`** — `db/` holds only the
 migration files (`update*.sql` + `latest.version`).
 
 ### 3.1 How it runs
 
-✅ `SQLiteDB::applyMigrations()` is called from the `SQLiteDB` constructor,
+**Verified:** `SQLiteDB::applyMigrations()` is called from the `SQLiteDB` constructor,
 i.e. on **every** request that opens the database:
 
 1. `currentDbVersion()` — read from the `opts` table (`dbversion` row).
@@ -193,7 +189,7 @@ scratch-DB replay before deleting).
 
 ### 3.3 Adding a new migration
 
-🔵 The next migration is **`db/update0003.sql`** + bumping
+The next migration is **`db/update0003.sql`** + bumping
 `db/latest.version` to `3`:
 
 - Statements `;`-terminated, no embedded semicolons in string literals
@@ -203,7 +199,7 @@ scratch-DB replay before deleting).
   nothing.
 - Take a fresh backup of `data/meta/plmdb.sqlite3` before any manual SQL
   work on the live DB.
-- ⚠️ If a migration ever leaves the DB at version *N* with a missing or
+- **Quirk:** If a migration ever leaves the DB at version *N* with a missing or
   partial table, it will **not** be re-applied automatically (both versions
   read as *N*). This exact incident happened with v2 / `plm_documents` —
   full recipe in [08-troubleshooting.md §2](../08-troubleshooting.md).
@@ -212,7 +208,7 @@ scratch-DB replay before deleting).
 
 ## 4. The BOM CTEs
 
-🔵 The BOM is stored as flat edges in `plm_part_item` (parent revision →
+The BOM is stored as flat edges in `plm_part_item` (parent revision →
 child revision, quantity, designators). All tree building happens in SQL
 recursive CTEs inside `PartItemRef` (`src/persist/PartItemRef.php`); there is
 no PHP-side tree assembly.
@@ -229,7 +225,7 @@ no PHP-side tree assembly.
 
 ### 4.2 Cycle guard
 
-✅ The recursion carries the visited path as **comma-delimited ids** and the
+**Verified:** The recursion carries the visited path as **comma-delimited ids** and the
 cycle guard matches a child id as a **whole path element**:
 
 ```sql
@@ -281,7 +277,7 @@ the aggregate is calculated on demand and never stored. Details:
 
 ## 6. Seed data
 
-✅ `update0001.sql` ends with **6 idempotent INSERTs** into
+**Verified:** `update0001.sql` ends with **6 idempotent INSERTs** into
 `plm_document_categories` (each guarded by `WHERE NOT EXISTS`):
 `ROHS-Conformity`, `REACH-Conformity`, `CAD Drawing`, `Schematic`,
 `PCB Drawing`, `Other` (the default category for uploads without an
@@ -291,7 +287,7 @@ explicit category). No other table is seeded.
 
 ## 7. File storage layout
 
-🔵 Uploaded bytes are **never** in the database — the DB stores only metadata
+Uploaded bytes are **never** in the database — the DB stores only metadata
 and a *relative* path. The on-disk files live under the DokuWiki **media
 base** (`$conf['mediadir']`), in a `plm/` subtree:
 
@@ -302,7 +298,7 @@ base** (`$conf['mediadir']`), in a `plm/` subtree:
 └── icons/partcategories/<categoryId>/<random-hex>.<ext> # category icons (images only)
 ```
 
-Rules (✅ verified in `PlmMgrDocuments` / `PlmMgrRevisionLogo` /
+Rules (verified in `PlmMgrDocuments` / `PlmMgrRevisionLogo` /
 `PlmMgrCategoryIcon`):
 
 - On-disk names are **random hex ids** (`bin2hex(random_bytes(16))`); the

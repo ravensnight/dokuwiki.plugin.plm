@@ -1,18 +1,14 @@
 # Developer Guide — Service Layer
 
-🔵 This chapter documents the business layer: the `PlmMgrService` facade and
+This chapter documents the business layer: the `PlmMgrService` facade and
 registry, the 16 sub-service classes, the payload factory
 (`WebObjectsFactory`), and the validation rules per sub-service.
-
-> Badge legend used across all docs:
-> 🔵 core concept / info · 🟠 note / warning · ✅ verified against code ·
-> ⚠️ quirk / discrepancy · 🔴 error / blocker
 
 ---
 
 ## 1. `PlmMgrService` — facade and registry
 
-✅ `src/service/PlmMgrService.php` is a **singleton** (`PlmMgrService::get()`)
+**Verified:** `src/service/PlmMgrService.php` is a **singleton** (`PlmMgrService::get()`)
 holding a lazily populated registry of sub-service instances. It has exactly
 two kinds of methods:
 
@@ -46,7 +42,7 @@ The 15 sub-service names and their classes:
 
 ## 2. `PlmMgrBase` — the abstract base
 
-✅ All 15 sub-services extend `PlmMgrBase`. What it provides:
+**Verified:** All 15 sub-services extend `PlmMgrBase`. What it provides:
 
 - **Param helpers** (static): `id()`, `partId()`, `productId()`, `variantId()`,
   `variantName()` — pull the corresponding key from the query-param array.
@@ -64,7 +60,7 @@ The 15 sub-service names and their classes:
 
 ## 3. `WebObjectsFactory` — row → payload
 
-✅ `src/service/WebObjectsFactory.php` has three static builders; every other
+**Verified:** `src/service/WebObjectsFactory.php` has three static builders; every other
 payload assembly happens in the sub-services themselves.
 
 | Builder | Input | Output |
@@ -73,7 +69,7 @@ payload assembly happens in the sub-services themselves.
 | `buildRevisionData(Revision)` | a revision row | `{id, revisionTag, statusId, rohsStatus, reachStatus, rohsComment, reachComment}` + every part field prefixed `part_` (i.e. `part_ipn`, `part_description`, `part_categoryId`, `part_manufacturer`) |
 | `buildBOMNodeData(Revision, ?PartItemRef, ?int $variantId)` | a child revision + its BOM edge | `buildRevisionData` + `{quantity, designators, variantIds, …}`; returns **`null`** when the edge is not visible for the selected variant (see below) |
 
-🔵 **Variant visibility in `buildBOMNodeData` (any-match, Round 9):** an item
+**Variant visibility in `buildBOMNodeData` (any-match, Round 9):** an item
 row is returned when it has *no* variant assignments at all, or *at least
 one* assignment matching `$variantId`. Only when it is assigned to other
 variant(s) but not the selected one does the builder return `null` (the row
@@ -81,7 +77,7 @@ is dropped). The server-side count query (`PartItemRef::countBOM`) implements
 the same rule, so the tree footer count can never diverge from the tree.
 `$variantId = null` disables the filter.
 
-🔵 **BOM independence of plain payloads:** the compliance *aggregates*
+**BOM independence of plain payloads:** the compliance *aggregates*
 (`rohsAgg`/`reachAgg`) are **never** in `buildRevisionData` — they are
 attached by `PlmMgrBOM` so that plain revision payloads stay BOM-independent.
 
@@ -89,9 +85,9 @@ attached by `PlmMgrBOM` so that plain revision payloads stay BOM-independent.
 
 ## 4. Validation rules per sub-service
 
-🔵 Every sub-service validates its input in the service layer and throws
+Every sub-service validates its input in the service layer and throws
 plain `Exception`s; the API layer turns them into 400 responses with the
-message. The rules (✅ verified against the `throw` statements):
+message. The rules (verified against the `throw` statements):
 
 ### 4.1 `parts`
 
@@ -185,7 +181,7 @@ message. The rules (✅ verified against the `throw` statements):
 
 ## 5. Adding a new sub-service
 
-🔵 Checklist (mirrors the established pattern, see
+Checklist (mirrors the established pattern, see
 [AGENTS.md §3.8](../../AGENTS.md)):
 
 1. `src/persist/<Row>.php` — DAO extending `DbObject` (or `DbEnum`).

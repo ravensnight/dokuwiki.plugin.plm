@@ -1,9 +1,7 @@
 # Permissions & Security
 
-🔵 Access control is **defense in depth**: four independent layers, each
+Access control is **defense in depth**: four independent layers, each
 enforced on its own, so a failure in one layer does not open the others.
-
-> Badge legend: 🔵 info · 🟠 note/warning · ✅ verified · ⚠️ quirk · 🔴 blocker
 
 ```mermaid
 %%{init: {'theme':'base','themeVariables':{'primaryColor':'#579DFF','primaryTextColor':'#F7F7F7','primaryBorderColor':'#ED830D','lineColor':'#579DFF','secondaryColor':'rgba(87,157,255,0.1)','tertiaryColor':'#0F0F0F','fontSize':'14px'}}}%%
@@ -33,7 +31,7 @@ DokuWiki groups to internal PLM permissions:
 - `PlmAuth::permissions()` resolves the current user's groups from
   `$USERINFO['grps']`; unauthenticated users get an empty list.
 - There is **no other** group-to-permission mapping in the codebase.
-- ⚠️ Legacy groups `plm_read` / `plm_editor` / `plm_admin` were migrated out
+- **Quirk:** Legacy groups `plm_read` / `plm_editor` / `plm_admin` were migrated out
   and are gone — they grant nothing anymore.
 
 ## 2. Layer 1 — Page ACL
@@ -76,7 +74,7 @@ Every API route (all 15 content sub-services **and** `pages/*`,
   `PERM_WRITE`; missing → **403** `{"status":403,"message":"Forbidden"}`.
   (An invalid role name is a server bug → 500.)
 
-🟠 There is **no** per-endpoint override: the role gate is uniform. Read
+**Note:** There is **no** per-endpoint override: the role gate is uniform. Read
 routes require `reader`, all state-changing routes require `author`.
 
 ## 5. Layer 4 — CSRF protection
@@ -94,7 +92,7 @@ Mechanics (all verified):
 | Send | `res/js/plm/Api.js` → `headers()` | attaches `X-Plm-Csrf` to every `put`/`post`/`delete`/`upload` (fetch *and* XHR) |
 | Verify | `AbstractApi::handle()` | **before** `handleCreate/handleUpdate/handleDelete`; missing or mismatched (`hash_equals`) → **403** `CSRF token missing or invalid` |
 
-🟠 **Why the mint must happen in `DOKUWIKI_STARTED`:** `doku.php` calls
+**Note: Why the mint must happen in `DOKUWIKI_STARTED`:** `doku.php` calls
 `session_write_close()` right after that event. A token minted later (e.g.
 during macro rendering) never reaches the session file → every subsequent
 API request would 403. This is the most common "everything suddenly 403s"
@@ -117,17 +115,17 @@ The SPA hides write UI from readers:
 - `ItemContainer` receives the permission list and renders **no**
   write UI (create/edit/delete actions) without `plm_write`.
 
-🟠 This is *visibility*, not security — the server-side gates (§4, §5) are
+**Note:** This is *visibility*, not security — the server-side gates (§4, §5) are
 what actually block writes. Never rely on hidden buttons.
 
 ## 7. What users *can* do
 
 | Capability | `plm_reader` | `plm_author` |
 |---|---|---|
-| open PLM pages, browse the SPA | ✅ | ✅ |
-| read all API routes (including `pages/*` fragments) | ✅ | ✅ |
-| download documents / logos / category icons | ✅ | ✅ |
-| create / update / delete parts, revisions, products, variants, master data | — | ✅ |
-| upload / replace / rename / delete documents, logos, category icons | — | ✅ |
-| manage BOM edges (add/remove, quantity, designators, variant assignment) | — | ✅ |
-| set RoHS/REACH status + comment | — | ✅ |
+| open PLM pages, browse the SPA | Yes | Yes |
+| read all API routes (including `pages/*` fragments) | Yes | Yes |
+| download documents / logos / category icons | Yes | Yes |
+| create / update / delete parts, revisions, products, variants, master data | — | Yes |
+| upload / replace / rename / delete documents, logos, category icons | — | Yes |
+| manage BOM edges (add/remove, quantity, designators, variant assignment) | — | Yes |
+| set RoHS/REACH status + comment | — | Yes |

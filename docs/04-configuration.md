@@ -1,12 +1,10 @@
 # Configuration
 
-🔵 The plugin registers **no DokuWiki configuration options** — there is no
+The plugin registers **no DokuWiki configuration options** — there is no
 entry in the DokuWiki configuration manager and no `conf/` directory in the
 plugin (grep-verified; the only `$conf[...]` reads in `src/` are the DokuWiki
 globals `$conf['mediadir']` for file storage and `$conf['metadir']` for the
 database). All configuration happens at three levels:
-
-> Badge legend: 🔵 info · 🟠 note/warning · ✅ verified · ⚠️ quirk · 🔴 blocker
 
 1. **Macro JSON config** (per macro use, in the wiki page)
 2. **URL parameters** (per page load / deep link)
@@ -40,7 +38,7 @@ shell (`res/html/plmadmin.html`); all state is driven by URL parameters
 !>
 ```
 
-⚠️ Unknown JSON keys are silently ignored (the config object is passed
+**Quirk:** Unknown JSON keys are silently ignored (the config object is passed
 through to the Alpine context as-is; only the keys a controller reads have an
 effect).
 
@@ -63,7 +61,7 @@ Examples:
 …/doku.php?id=plm:admin&view=revision&revisionId=17&tab=compliance
 ```
 
-🟠 Parameter names are **camelCase** (`partId`, `revisionId`). The `view`
+**Note:** Parameter names are **camelCase** (`partId`, `revisionId`). The `view`
 value is a view name, not a page ID.
 
 ## 3. Theme variables (`--plm-*`)
@@ -83,7 +81,7 @@ wiki palette and — loading later — wins per cascade.
 | `--plm-text-light` | `#F7F7F7` | main text |
 | `--plm-text-darker` / `-40` / `--plm-text-dark` | `#808080` / `#383838` | muted text |
 
-🟠 **One property per (color, alpha) pair** — the compiled CSS must not
+**Note: One property per (color, alpha) pair** — the compiled CSS must not
 contain `rgba(var(--x), a)` (DokuWiki's CSS post-processor mangles it).
 Adding a new tint means adding a new `--plm-*` property, not a new
 `rgba(var(…))` expression. Compliance-badge colors (`#2E7D32`, `#66BB6A`, …)

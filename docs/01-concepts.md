@@ -1,13 +1,9 @@
 # PLM Concepts
 
-🔵 This chapter explains the domain model: the objects the PLM manages, how they
+This chapter explains the domain model: the objects the PLM manages, how they
 relate, and how the BOM and the RoHS/REACH compliance engine work. All facts
 are verified against the source code and the database schema
 (`db/update0001.sql`).
-
-> Badge legend used across all docs:
-> 🔵 core concept / info · 🟠 note / warning · ✅ verified against code ·
-> ⚠️ quirk / discrepancy · 🔴 error / blocker
 
 ---
 
@@ -117,7 +113,7 @@ classDiagram
     Category "1" --> "0..1" CategoryIcon : shows (CASCADE)
 ```
 
-🟠 Reading the cardinalities: **RESTRICT** means the referenced row cannot be
+**Note:** Reading the cardinalities: **RESTRICT** means the referenced row cannot be
 deleted while it is referenced; **CASCADE** means referencing rows are deleted
 together; **SET NULL** means the reference is cleared. The physical mapping of
 every relationship to its table, foreign key and index is in
@@ -188,7 +184,7 @@ A variant is the **anchor of the BOM engine**:
   revision + quantity pairs attached to the variant itself (distinct from the
   recursive BOM below the root).
 
-🟠 The word *variant* in the BOM context always means a *product variant*
+**Note:** The word *variant* in the BOM context always means a *product variant*
 (row of `plm_product_variant`) — the BOM applicability table
 `plm_part_item_variant` references it.
 
@@ -229,7 +225,7 @@ routes — never from a direct URL. Details:
 `plm_part_substitutes` stores symmetric-substitution pairs of parts
 (UNIQUE pair, `parent ≠ substitute` checked).
 
-⚠️ The table exists in the schema (created in the consolidated snapshot), but
+**Quirk:** The table exists in the schema (created in the consolidated snapshot), but
 **no persistence DAO, service or API sub-service is registered for it yet** —
 it is not reachable from the UI or the REST API at this time.
 
@@ -259,7 +255,7 @@ An edge can be restricted to a set of product variants via
 CASCADE). The visibility rule used by every BOM query (recursive CTEs, count,
 compliance) is the **any-match filter**:
 
-> 🔵 An item row is visible for variant *V* when it has **no variant
+> An item row is visible for variant *V* when it has **no variant
 > assignments at all**, or **at least one** assignment for *V*.
 
 An edge assigned to variants *A* and *B* is shown in *A* **and** in *B*.
@@ -294,7 +290,7 @@ declarative per child:
 Variant assignments of the edge are managed via `variantIDs` (list of variant
 names): the current assignment set is replaced (remove-all-then-reassign).
 
-🟠 Cycle prevention is enforced server-side: adding an edge whose child is an
+**Note:** Cycle prevention is enforced server-side: adding an edge whose child is an
 *ancestor* of the parent is rejected.
 
 ---
