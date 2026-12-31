@@ -35,14 +35,18 @@ are fine; never a `cmd/` module except the self-contained `cmd.errors`;
 cross-context helpers come from `.shared`.
 """
 
+import os
+
 from ..display import kv_table, qty_text, render_table
 from ..location import ModelError, composite_segment, sanitize_segment
 from ..session import (
     COMPLIANCE_STATUSES,
     _cat_name,
     _post_json_with_confirm,
+    _post_with_confirm,
     _put_with_confirm,
     _refresh_resolved,
+    _size,
     _status_name,
     emit,
 )
@@ -69,7 +73,7 @@ from .shared import (
 )
 
 # The valid subcommands per context (named in the usage errors).
-_REV_SUBS = ("rohs", "reach", "tag", "status")
+_REV_SUBS = ("rohs", "reach", "tag", "status", "logo")
 _BOM_SUBS = ("qty", "designators", "variants")
 _ALL_SUBS = _REV_SUBS + _BOM_SUBS
 
@@ -377,12 +381,48 @@ def _rev_path_with_tag(sess, new_tag):
     return "/".join([base, new_seg])
 
 
+def _set_revision_logo(sess, rev, rest):
+    """`set logo <file>`: upload/replace the revision logo image.
+
+    The one revision write that is NOT a content/versions PUT: a
+    multipart POST logo/<id> (field `file`). The server replaces an
+    existing logo on re-upload — there is no in-place edit."""
+    if len(rest) != 1:
+        raise UsageError(
+            "usage: set logo <file>",
+            "e.g. set logo logo.png (re-uploading replaces the current logo)",
+        )
+    value = rest[0]
+    if value.startswith("logo="):
+        value = value.split("=", 1)[1]
+    if not value.strip():
+        raise UsageError("the logo path must not be empty")
+    if not os.path.isfile(value):
+        raise UsageError("file not found: %s" % value)
+    display = os.path.basename(value)
+    result = _post_with_confirm(
+        sess, "logo/%s" % rev.get("id"), value, None, display
+    )
+    sess.model.client.clear_caches()
+    _refresh_resolved(sess)
+    text = (
+        sess.pal.green("uploaded logo for ")
+        + sess.pal.blue("%s/%s" % (rev.get("part_ipn"), rev.get("revisionTag")))
+        + sess.pal.dim("  %s, %s" % (display, _size(result.get("size"))))
+    )
+    emit(sess, text, json_data=result)
+
+
 def _set_revision(sess, args):
     model, pal = sess.model, sess.pal
     sub, rest = _subcommand(_normalize(args, _REV_SUBS), _REV_SUBS, "a revision")
     rev = sess.resolved["revision"]
     payload = {}
     new_tag = None
+
+    if sub == "logo":
+        _set_revision_logo(sess, rev, rest)
+        return
 
     if sub in ("rohs", "reach"):
         kv = _kv(rest, ("status", "comment"), sub)

@@ -8,6 +8,7 @@ The subcommands depend on the current object (sess.location.kind):
 
   part     /parts/<cat>/<ipn>              set desc <text> | ipn=<new> | category=<name|id>
   revision <rev>  (any tree)               set rohs|reach status=<s> [comment=<c>] | tag=<t> | status=<name|id>
+                                       | logo <file> (multipart POST, replaces)
   edge     <parent>/assigned/<child>       set qty=<n> | designators=<D1,D2> | variants=<NAME,...>
                                        (in addition to the revision fields:
                                        the attributes of the unique BOM link
@@ -83,7 +84,7 @@ def cmd_set(sess, args, flags):
             "(/parts/<cat>/<ipn>/mparts/<mpn>) or a master-data entry "
             "(/masterdata/<sub>/<name>) first - "
             "part: desc/ipn/category \u00b7 "
-            "revision: rohs/reach/tag/status \u00b7 edge: qty/designators/"
+            "revision: rohs/reach/tag/status/logo \u00b7 edge: qty/designators/"
             "variants \u00b7 document: category/fileName \u00b7 "
             "product/variant: desc/name \u00b7 "
             "mpn: desc/url/mpn/company \u00b7 "
@@ -106,6 +107,7 @@ COMMANDS = [
         example=(
             "set desc 10k resistor 1%  ·  set ipn=NEW-IPN  ·  set tag=Rev. B"
             "  ·  set rohs status=reviewed_conform comment=checked  ·  "
+            "set logo logo.png  ·  "
             "set name=Monitor-27  ·  set qty=3  ·  set variants=Euro,US"
             "  ·  set mpn=NEW-MPN  ·  set active=0  (at a master-data entry)"
         ),
@@ -119,7 +121,7 @@ COMMANDS = [
             "                                       set rohs status=<s> "
             "[comment=<c>] · set reach status=<s> [comment=<c>]\n"
             "                                       set tag=<tag> · "
-            "set status=<name|id>\n"
+            "set status=<name|id> · set logo <file>\n"
             "  document (…/docs/<cat>/<doc>):       set category=<name|id> "
             "· set fileName=<name>\n"
             "  product  (/products/<name>):         set desc <text> · "
@@ -143,6 +145,9 @@ COMMANDS = [
             "Compliance statuses: unknown, auto_conform, reviewed_conform, "
             "non_conform - the last two require a comment (the server "
             "rejects them without, exit 4 with its message).\n"
+            "Logo: set logo <file> is a multipart POST (the one revision "
+            "write that is not a PUT) - re-uploading replaces the current "
+            "logo; the server accepts image extensions only.\n"
             "A revision tag must be non-empty and must not contain '/' (the "
             "server rejects it too). Categories cannot be cleared via the "
             "API - empty category values are rejected.\n"

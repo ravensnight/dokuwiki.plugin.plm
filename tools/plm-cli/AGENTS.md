@@ -281,9 +281,11 @@ Verified 2026-12-26/27 against `PlmMgrParts::update`,
   resolves the parent over the reverse link via `used_in` +
   `find_used_in_parent`; the LAST step's link is the edge context). The
   edge fields (`qty`/`designators`/`variants`) are settable ONLY where an
-  edge resolves; the revision fields (rohs/reach/tag/status) work on
+  edge resolves; the revision fields (rohs/reach/tag/status/logo) work on
   EVERY revision node with or without an edge (`contexts/revision.py
-  do_set` dispatches on the field, not the location). `set qty=0` is
+  do_set` dispatches on the field, not the location). `set logo <file>` is
+  the one revision write that is NOT a PUT: a multipart POST `logo/<id>`
+  (re-upload replaces, image extensions enforced server-side). `set qty=0` is
   rejected client-side (that is `remove`), `set designators=` with an
   empty value clears the column (the key is always sent), `set
   variants=` needs >= 1 name and reuses `shared._resolve_variant` (the
