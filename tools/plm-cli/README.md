@@ -319,16 +319,17 @@ not to a BOM edge. `delete` on an edge node (`<rev>/assigned/<seg>` or
 `assigned`/`used-in` folders and the `<rev>/part` hard link are not
 deletable objects.
 
-Deleting a **part** also deletes all its revisions; deleting an **MPN**
-also deletes its supplier rows; deleting a **document** removes the
-stored file. The server does **not** cascade otherwise (variant rows of
-a deleted product, MPN rows referencing a deleted company and parts in a
-deleted category are left behind — the CLI warns where the count is
-known). In the interactive shell a confirmation is asked
-(`Proceed? [y/N]`, cascade note included); single-shot requires `--yes`
-(checked before any request — a `delete` without `--yes` exits 1 with a
-hint). Deleting the object of the current location (or one below it)
-moves you to a parent (`location now: …`).
+Deleting a **part** also deletes all its revisions (with their BOM links,
+documents and logo), its MPN/supplier rows and substitute links; deleting
+an **MPN** also deletes its supplier rows; deleting a **document** removes
+the stored file; deleting a **product** also deletes its variants. A
+**company** delete is rejected while manufacturer/supplier links reference
+it (remove those rows first). Parts in a deleted category are still left
+behind (the CLI warns where the count is known). In the interactive shell a
+confirmation is asked (`Proceed? [y/N]`, cascade note included);
+single-shot requires `--yes` (checked before any request — a `delete`
+without `--yes` exits 1 with a hint). Deleting the object of the current
+location (or one below it) moves you to a parent (`location now: …`).
 
 `set` adapts its subcommands to what you are standing on:
 

@@ -142,11 +142,12 @@ helpers (`_finish`, `_target_segment`, `_find_company_type`,
 `_find_revision_ref`) live in `contexts/shared.py`; the enum-only
 `_ENUM_VIEWS`/`_flag01` live in `contexts/masterdata.py`. Verified with a
 create+delete round-trip per context module (the golden-output diff only
-covers the read-only paths). Known pre-existing server bug found by the
-smoke: creating a variant WITHOUT `root=` inserts the row but the
-response transform crashes (`Variant::fetchRevision` →
-`Revision::byPK(null)`, no null guard) — plugin-side, independent of the
-CLI (proven by a stash test with the pre-move code).
+covers the read-only paths). A pre-existing server bug found by the
+smoke — creating a variant WITHOUT `root=` inserted the row but the
+response transform crashed (`Variant::fetchRevision` →
+`Revision::byPK(null)`, no null guard) — was fixed plugin-side on
+2026-12-31 (null guard in `Variant::fetchRevision`, plan
+`2026-12-31-plm-delete-cascade`).
 
 Import rules (they extend the rules above — the contexts layer obeys the
 same circular-import law as `cmd/`, plus one extra):
@@ -398,11 +399,16 @@ Verified 2026-12-26/27 against `PlmMgrParts::update`,
   `/parts/<cat>`, where that location kind lives in the workspaces
   context). `delete.py` imports `_announce_move`/`_rewrite_location`/
   `_MD_SUB_KIND` from `contexts/shared.py`.
-- **Delete semantics (verified 2026-12-29):** server-side cascades exist
-  only for part→revisions, mpn→spn rows and document→stored file (SQLite
-  FK enforcement is OFF — `PRAGMA foreign_keys=0` — so orphan rows, e.g.
-  MPN rows left behind by a part delete, are documented server behavior in
-  the delete help, not fixed by the CLI). After a successful delete: cache
+- **Delete semantics (verified 2026-12-31, plugin plan
+  `2026-12-31-plm-delete-cascade`):** server-side cascades (SQLite FK
+  enforcement is OFF — `PRAGMA foreign_keys=0` — the PHP delete paths do
+  the cleanup): part→revisions (each with its BOM links, documents and
+  logo rows+files) + part→mpn/spn rows + part→substitutes, mpn→spn rows,
+  document→stored file, product→variants (+ their link rows). A company
+  delete is REJECTED server-side while manufacturer/supplier links
+  reference it (exit 4 with the counts — the one deliberate non-cascade).
+  Parts in a deleted category are still left behind (no category
+  cascade). After a successful delete: cache
   invalidation + location rewrite — when the current location's object is
   gone (or hangs below it), fall back to a sensible parent (announced like
   every rewrite; `_current_refs_object` in `cmd/delete.py`).

@@ -311,16 +311,10 @@ def do_set(sess, args, flags):
 
 
 def _delete_product(sess, loc, tctx):
-    model = sess.model
     product = tctx["product"]
-    vcount = len(model.variants_for_product(product["id"]))
-    suffix = ""
-    note = None
-    if vcount:
-        suffix = " — this does NOT delete its %d variant row(s) " \
-                 "(server behaviour)" % vcount
-        note = "%d variant row(s) were left behind (server behaviour)" % vcount
-
+    # The server cascades the product's variants (and their link rows) on
+    # delete since 2026-12-31 (plugin plan 2026-12-31-plm-delete-cascade) —
+    # the old "variant rows are left behind" warning is gone with it.
     fallback = None
     if _current_refs_object(sess, product, "product"):
         fallback = "/products"
@@ -329,8 +323,8 @@ def _delete_product(sess, loc, tctx):
         "%s/%s" % (_DELETE_ROUTE["product"], product["id"]),
         product["id"],
         str(product.get("name") or ""),
-        suffix,
-        note,
+        "",
+        None,
         fallback,
     )
 
@@ -355,9 +349,8 @@ def _delete_variant(sess, loc, tctx):
 
 def delete_info(sess, loc, tctx):
     """The `delete` hook (contract §3.2): build the Target for a product or
-    a variant. The server does NOT cascade (variant rows of a deleted
-    product become orphans — server behaviour, the count rides in the
-    prompt suffix/note)."""
+    a variant. The server cascades a product's variants (and their link
+    rows) on delete since 2026-12-31 — no orphan warning anymore."""
     kind = loc.kind
     if kind == "product":
         return _delete_product(sess, loc, tctx)
