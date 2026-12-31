@@ -27,7 +27,7 @@ cross-context helpers come from `.shared`.
 """
 
 from ..display import kv_table
-from ..location import UNCAT, ModelError, sanitize_segment
+from ..location import UNCAT, ModelError, path_segment, quote_segment
 from ..session import (
     _post_json_with_confirm,
     _put_with_confirm,
@@ -40,6 +40,7 @@ from .shared import (
     Target,
     _DELETE_ROUTE,
     _announce_move,
+    _cat_seg,
     _current_refs_object,
     _emit_listing,
     _find_company,
@@ -48,6 +49,7 @@ from .shared import (
     _normalize,
     _part_path,
     _rewrite_location,
+    _seg_or_id,
     _seg_or_none,
     _single_value,
     _subcommand,
@@ -113,14 +115,11 @@ def _list_revs(sess, long):
     names = []
     rows = []
     for r in revs:
-        try:
-            ref = sanitize_segment(str(r.get("revisionTag") or ""))
-        except ModelError:
-            ref = str(r.get("id"))
+        ref = _seg_or_id(r, "revisionTag")
         names.append(ref)
         rows.append(
             [
-                pal.for_kind("revision", ref),
+                pal.for_kind("revision", quote_segment(ref)),
                 r.get("revisionTag") or "?",
                 _status_name(model, r.get("statusId")),
             ]
@@ -145,7 +144,7 @@ def _list_mparts(sess, long):
     names = [_mpn_seg(m) for m in rows]
     table = [
         [
-            pal.for_kind("mpn", _mpn_seg(m)),
+            pal.for_kind("mpn", quote_segment(_mpn_seg(m))),
             m.get("manufacturerName") or "?",
             m.get("mpn") or "",
             m.get("url") or pal.dim("-"),
@@ -284,8 +283,8 @@ def _set_part(sess, args):
                     sess,
                     "/parts/%s/%s"
                     % (
-                        sanitize_segment(cat_name),
-                        sanitize_segment(str(payload["ipn"])),
+                        path_segment(cat_name),
+                        path_segment(str(payload["ipn"])),
                     ),
                 )
             except ModelError:
@@ -364,7 +363,7 @@ def _set_mpn(sess, args):
             % (
                 loc.category,
                 loc.part_ipn,
-                sanitize_segment(str(payload["mpn"])),
+                path_segment(str(payload["mpn"])),
             ),
         )
         text = _announce_move(text, pal, new)
@@ -492,7 +491,7 @@ def _create_part(sess, kind, name, ctx, kv):
         "(status: In Progress)",
         rewrite_path="/parts/%s/%s"
         % (
-            sanitize_segment(str(category.get("name"))),
+            path_segment(str(category.get("name"))),
             _target_segment(name),
         ),
     )
@@ -523,8 +522,8 @@ def _create_mpn(sess, kind, name, ctx, kv):
         result,
         rewrite_path="/parts/%s/%s/mparts/%s"
         % (
-            sanitize_segment(str((ctx.get("category") or {}).get("name"))),
-            sanitize_segment(str(part.get("ipn"))),
+            path_segment(str((ctx.get("category") or {}).get("name"))),
+            path_segment(str(part.get("ipn"))),
             _target_segment(name),
         ),
     )

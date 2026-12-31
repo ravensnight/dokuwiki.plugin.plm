@@ -34,7 +34,7 @@ rides along unchanged to keep the payload notice-free; the MPN PUT
 always carries the (possibly unchanged) mpn number because the server
 reads it unguarded and requires a non-empty value). tag=/ipn=/category=
 (part), name= (product/variant/master-data entry) and mpn= (MPN row)
-rewrite the session location to the new (sanitized) path; every
+rewrite the session location to the new RAW path; every
 successful write clears the session caches (AGENTS.md §6).
 
 The per-kind logic lives in the context modules (plan 2026-12-30 Phase

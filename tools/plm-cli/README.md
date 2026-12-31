@@ -174,10 +174,26 @@ interactive shell.
 `<rev>` is any revision path (the three forms above are interchangeable —
 `cd /bom/<seg>` and `cd /parts/<cat>/<ipn>/revs/<tag>` land on the same
 revision); `<seg>` is the one composite BOM-node segment `<IPN> - <tag>`,
-sanitized (`/` and whitespace become `-`). Revisions are addressed by their
-**tag** (e.g. `Rev.-A`); the numeric revision ID is a fallback. Documents
-are addressed by file name (numeric doc ID fallback), MPN rows by MPN
-number.
+built from the RAW names (`ASY-MC1210F - Rev. A`). Revisions are addressed
+by their RAW **tag** (`Rev. A`); the numeric revision ID is a fallback.
+Documents are addressed by file name (numeric doc ID fallback), MPN rows by
+MPN number.
+
+**Names are raw — a path segment may contain spaces** (hard cut
+2026-12-31; `/` is the only forbidden character, names carrying it stay
+addressable by numeric ID). Type a blank-carrying segment shell-style, in
+either form: double-quoted (`revs/"Rev. A"`) or backslash-escaped
+(`revs/Rev.\ A`) — both arrive as one token (the REPL tokenizes
+shlex-style, single-shot gets the shell's argv). Unquoted, unescaped
+blanks split the path into several tokens — the first fragment is
+resolved on its own and typically fails with exit 3, whose candidate
+list shows the raw name (`known: Rev. A (id 30)`). `ls` shows
+blank-carrying entries double-quoted (`"Rev. A"`) —
+that form is directly reusable as input. `pwd` and the prompt stay RAW
+and unquoted (`/parts/MAN/My Part/revs/Rev. A`); with a blank in a
+segment a `pwd` line is therefore not re-typeable as-is — use the
+quoted `ls` form or quote the path yourself. Tab completion inserts the
+backslash-escaped form (`revs/Rev.\ A`).
 
 Every revision looks and behaves the same in all three trees: the
 sub-folders `assigned`/`candidates`/`used-in`/`docs` and the `part`
@@ -267,22 +283,21 @@ Optional attributes per kind (from `plm help create`): `desc=`, `active=0|1`
 ```text
 plm:/parts/MAN$ create CLI-PART desc='10k 1%'
 plm:/parts/MAN$ create "CLI Test Part" desc='10k 1%'   (quoted → verbatim)
-plm:…/CLI-PART/revs$ create Rev.-B status=In Progress
+plm:…/CLI-PART/revs$ create "Rev. B" status=In Progress
 plm:…/CLI-PART/mparts$ create ABC-123 company=Murata Electronics
 plm:/products/MC1210F$ create variant-a root=ELP-R10k-0805-0.125W/'Rev. A'
 plm$ create /masterdata/pcats/RES desc='resistors'    (absolute, anywhere)
 ```
 
-A name is one path segment. Without spaces it follows the sanitized
-convention (a revision tag is written `Rev.-B`; the display form
-`Rev. B` can be set afterwards with `set tag="Rev. B"`). **Names with
-spaces are shell-quoted and taken verbatim** (R3, 2026-12-30):
-`create /parts/MAN "CLI Test Part"` stores the IPN exactly as typed
-(spaces included), `create "Rev. CLI"` in a `revs/` folder stores the
-tag `Rev. CLI` — the quoted segment may also be the whole path
-(`create "/parts/MAN/CLI Test Part"`), and leading tokens are joined
-into the target. Created objects stay addressable by that name
-(`get "/parts/MAN/CLI Test Part"`). Reserved names are rejected
+A name is one path segment, taken **verbatim** (raw since 2026-12-31 —
+no sanitizing): `create /parts/MAN "CLI Test Part"` stores the IPN
+exactly as typed (spaces included), `create "Rev. B"` in a `revs/`
+folder stores the tag `Rev. B` — the quoted name may also be the whole
+path (`create "/parts/MAN/CLI Test Part"`), and leading tokens are
+joined into the target. Backslash escaping works the same way
+(`create Rev.\ B` … as one REPL token). Created objects stay
+addressable by that raw name (`get "/parts/MAN/CLI Test Part"` or
+`get /parts/MAN/CLI\ Test\ Part`). Reserved names are rejected
 (exit 1): revision tags
 `bom`/`docs`/`used-in`/`assigned`/`part` and an MPN number `sparts` (they
 would collide with sub-paths). Locations without an implied kind (`/`,
@@ -418,4 +433,6 @@ the implementation.
 - History of the interactive shell is stored under
   `$XDG_CACHE_HOME/plm-cli/history` (or `~/.cache/plm-cli/history`).
 - With `--json`, every command's output is the raw JSON payload (machine
-  readable), e.g. `python3 plm get --json /parts/ELP/R10k-0805/revs/Rev.-A | jq .`.
+  readable), e.g.
+  `python3 plm get --json "/parts/ELP/R10k-0805/revs/Rev. A" | jq .`
+  (blank-carrying segments shell-quoted — see "Path grammar" above).

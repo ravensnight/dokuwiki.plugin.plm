@@ -37,11 +37,11 @@ together.
 | File | Responsibility |
 |---|---|
 | `plmcli/cli.py` | arg parsing, REPL bootstrap, single-shot dispatch, `path_first` path extraction |
-| `plmcli/shell.py` | interactive REPL: prompt (path rendered through `colorize_path`, abbreviated to the last 3 segments), readline tab-completion (the revision sub-path vocabulary below a revision node mirrors `REV_SUBPATHS`; `candidates` is a leaf — no child tokens; a later word carrying a `/` is completed at EVERY depth via `_absolute_candidates`/`_relative_candidates` — the prefix's own location, relative anchored at the current one, so `ls revs/R<tab>` → `revs/Rev.-A`), command loop, confirm wiring |
+| `plmcli/shell.py` | interactive REPL: prompt (path rendered through `colorize_path`, abbreviated to the last 3 segments), readline tab-completion (the revision sub-path vocabulary below a revision node mirrors `REV_SUBPATHS`; `candidates` is a leaf — no child tokens; a later word carrying a `/` is completed at EVERY depth via `_absolute_candidates`/`_relative_candidates` — the prefix's own location, relative anchored at the current one, so `ls revs/R<tab>` → `revs/Rev.\ A`), command loop, confirm wiring. Completion is RAW-segment based (hard cut 2026-12-31): the readline delims carry NO space, the completer parses the word run escape-aware itself (`_scan_tokens`/`_plain_word` — `\ ` escapes and quoted spans are not word boundaries, unbalanced quotes never crash) and inserts candidates backslash-escaped (`_escape_token`), re-attaching the head words verbatim |
 | `plmcli/session.py` | `Session` dataclass, `parse_flags`, `emit`, shared render/confirm helpers, `COMPLIANCE_STATUSES`, REGISTRY assembly, `find_command`/`match_command`/`check_context`/`dispatch` |
 | `plmcli/api.py` | `PlmClient` (HTTP, `get`/`put_json`/`post_json`/`post_multipart`/`delete`/`fetch_file`, response cache + `clear_caches`) and `ApiError` |
 | `plmcli/config.py` | config resolution (flags > env `PLM_CLI_*` > config file), `Config`, `ConfigError`; `Config.colors` carries the raw optional `colors` override block (a non-object block is a `ConfigError`, per-key merges happen in `display.build_palette`) |
-| `plmcli/location.py` | `Location` (path → `kind` + segments + `root_seg`/`edge_steps`), `Location.seg_kinds()` (the per-segment object-kind color key, derived from the parse grammar + `REV_SUBPATHS` — kept next to `_classify` so grammar and colors change together), `sanitize_segment`, `composite_segment`, `join_path`, `REV_SUBPATHS`, `ModelError`/`NotFound` — the path grammar of plan 2026-12-30 (§7) |
+| `plmcli/location.py` | `Location` (path → `kind` + segments + `root_seg`/`edge_steps`), `Location.seg_kinds()` (the per-segment object-kind color key, derived from the parse grammar + `REV_SUBPATHS` — kept next to `_classify` so grammar and colors change together), `path_segment` (RAW validation: non-empty, not whitespace-only, not `.`/`..`, no `/` — never rewrites), `quote_segment` (double-quote display for blank-carrying names in `ls` listings), `composite_segment` (RAW `<ipn> - <tag>`), `join_path`, `REV_SUBPATHS`, `ModelError`/`NotFound` — the path grammar of plan 2026-12-30 (§7), raw segments since 2026-12-31 |
 | `plmcli/model.py` | `Model`: cached API access + all lookups (`find_*`, `resolve`, `_walk_edges`, `revision_context`, `part_by_id`, `find_used_in_parent`, …) |
 | `plmcli/display.py` | `Palette` (ANSI, incl. `italic`; `for_kind(kind, text)`), the object-kind color system (plan 2026-12-30 object-colors): `KIND_COLORS` (the single source of truth — one color per object kind), `CHILD_COLOR_KEYS` (location kind → the entry kind below it), `build_kind_colors`/`build_palette` (config `colors` overrides merged over the defaults, invalid single specs warn instead of crashing), `colorize_path` (the prompt/pwd path renderer), plus `render_table`, `kv_table` (optional `italic_keys`), `render_tree`, `compliance_badge`, `qty_text`, … |
 | `plmcli/fields.py` | `EDITABLE_FIELDS` (Location-kind → the fields `set` can change); flat, no imports — `get` italicizes the keys outside it |
@@ -308,10 +308,11 @@ Verified 2026-12-26/27 against `PlmMgrParts::update`,
   `resolved["mpn"]`, not the supplier list).
 - **Location rewrite:** `set tag=` / `set ipn=` / `set category=` (part) /
   `set name=` (product/variant/master-data entry) / `set mpn=` (MPN row)
-  rewrite `sess.location`/`sess.resolved` to the new (sanitized) path —
-  validate first via `Location.parse` + `model.resolve` — and announce
-  `location now: …`. **No back-stack push** (it is not a `cd`; single-shot
-  has no stack).
+  rewrite `sess.location`/`sess.resolved` to the new RAW path (hard cut
+  2026-12-31 — the name IS the segment, no sanitizing) — validate first
+  via `Location.parse` + `model.resolve` — and announce
+  `location now: …` (raw, unquoted). **No back-stack push** (it is not a
+  `cd`; single-shot has no stack).
 - **Resolver choice:** lookups in write commands use the `NotFound`-based
   `Model.find_*` methods (unknown → exit 3 with candidates), never
   `session._resolve_doc_category` (which exits 1 and passes numeric
@@ -353,8 +354,8 @@ Verified 2026-12-26/27 against `PlmMgrParts::update`,
   are joined into the target (a shell-quoted name with spaces is its own
   token — `create /parts/MAN "CLI Test Part"`), the last one is the name
   and is sent verbatim; the location rewrite uses `_target_segment`
-  (name with whitespace → verbatim segment, clean name →
-  `sanitize_segment`); `/bom` composite segments stay sanitized;
+  (RAW since the 2026-12-31 hard cut — the name IS the segment, blanks
+  included; `/bom` composite segments are raw `<ipn> - <tag>` too);
   mandatory KVs the context cannot derive are checked
   BEFORE any network round (exit 1): `category=` for a part outside
   `/parts/<cat>`, `company=` for an MPN, `supplier=` for an SPN, `type=`
@@ -432,7 +433,7 @@ Verified 2026-12-26/27 against `PlmMgrParts::update`,
   description / typeId — a missing key would CLEAR them — the full live
   payload is sent). `set name=` renames: collision check against the
   enum list (`match_name`, own id excluded → exit 3), then location
-  rewrite to the new sanitized segment (`_rewrite_location`/
+  rewrite to the new RAW segment (`_rewrite_location`/
   `_announce_move`).
 
 ## 7. Location model
@@ -495,22 +496,37 @@ source of truth for context checks): `root`, `parts`, `category`, `part`,
   edge nodes included; `rev-part` is a hard link to a PART, not a revision
   context; `revs` is the folder, not the revision — it resolves `part`
   only). `in_bom` is GONE (the `bom` kind does not exist anymore).
-- Path segments are sanitized (`sanitize_segment`); composite BOM-node
-  segments (tree root + every edge step) are `<ipn> - <tag>`
-  (`composite_segment`).
-- **Name matching (R3 Change 1):** `model.match_name(segment, display)`
-  is the single matching convention — a segment addresses a display name
-  when it equals it casefolded (raw: a shell-quoted name keeps its
-  spaces, e.g. `"CLI Test Part"`) **or** equals the display name's
-  sanitized segment (`Rev.-B` addresses `Rev. B`). Applied in every
+- **Path segments are RAW (hard cut 2026-12-31, plan
+  `2026-12-31-plm-cli-raw-segments`):** `location.path_segment(value)`
+  validates only the structural rules (non-empty, not whitespace-only,
+  not `.`/`..`, no `/`) — it never rewrites the value. Spaces inside a
+  segment are legal; the input forms are shell quoting
+  (`"Rev. A"`) or backslash escaping (`Rev.\ A`), both delivered
+  ready-tokenized by shlex (REPL) or the invoking shell (single-shot).
+  `/` stays the only forbidden character — names carrying it remain
+  addressable through the numeric-ID fallback. Invalid segments raise a
+  clear error instead of a silent rewrite. Display: `ls`-style listings
+  render blank-carrying entries double-quoted (`"Rev. A"`,
+  `quote_segment()` — shlex-compatible, directly reusable as input);
+  `pwd`/prompt/rewrite announcements stay RAW and unquoted (deliberate:
+  a `pwd` line with blanks is not re-typeable as-is — documented).
+  Composite BOM-node segments (tree root + every edge step) are
+  `<ipn> - <tag>` with RAW parts (`composite_segment`, separator
+  `" - "` unchanged).
+- **Name matching (hard cut 2026-12-31):** `model.match_name(segment,
+  display)` is the single matching convention — a segment addresses a
+  display name when it equals it **casefolded, RAW only**. The old
+  sanitized-alias form is GONE (`Rev.-A` no longer addresses `Rev. A` —
+  it exits 3); error messages reference the raw form. Applied in every
   `Model.find_*` name resolver (category, part, revision, product,
   variant, doc category, document, MPN, md entry) and in the local
   `_find_company`/`_find_company_type` copies (create.py) and
   `_find_company`/`_find_status` in `contexts/shared.py` (the `set name=`
-  collision check on master-data entries uses it too). Composite BOM-node segments
-  stay sanitized-only (`find_bom_node`/`find_bom_root_node` untouched).
-  Tab-completion still offers sanitized segments only (known limitation,
-  no fix in R3).
+  collision check on master-data entries uses it too). Composite BOM-node
+  matching is computed-vs-computed on the raw composite (`find_bom_node`/
+  `find_bom_root_node`). Tab-completion offers RAW segments
+  (`_segment_ref`: raw name when typeable, numeric ID otherwise) and
+  inserts them backslash-escaped.
 - `model.resolve(location)` returns the context dict `sess.resolved`
   (keys per kind, e.g. `part`, `revision`, `edge`, `document`, …;
   `bom_node` is GONE — a revision node is `revision`, its link context

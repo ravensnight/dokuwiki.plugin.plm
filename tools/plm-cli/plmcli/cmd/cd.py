@@ -9,7 +9,7 @@ from ..location import (
     UNCAT,
     composite_segment,
     join_path,
-    sanitize_segment,
+    path_segment,
 )
 
 
@@ -32,10 +32,14 @@ def _go(sess, target):
         cat = ctx["category"]
         cat_name = (cat or {}).get("name") or UNCAT
         try:
-            ipn_seg = sanitize_segment(str(part.get("ipn") or ""))
+            ipn_seg = path_segment(str(part.get("ipn") or ""))
         except ModelError:
             ipn_seg = str(part.get("id"))
-        loc = Location.parse("/parts/%s/%s" % (sanitize_segment(cat_name), ipn_seg))
+        try:
+            cat_seg = path_segment(str(cat_name))
+        except ModelError:
+            cat_seg = str((cat or {}).get("id")) or UNCAT
+        loc = Location.parse("/parts/%s/%s" % (cat_seg, ipn_seg))
         ctx = sess.model.resolve(loc)
     sess.back_stack.append((sess.location, sess.resolved))
     sess.location = loc
@@ -56,8 +60,8 @@ def _cd_bom(sess):
         sess,
         "/products/%s/%s/%s"
         % (
-            sanitize_segment(str(ctx["product"].get("name") or "")),
-            sanitize_segment(str(ctx["variant"].get("name") or "")),
+            str(ctx["product"].get("name") or ""),
+            str(ctx["variant"].get("name") or ""),
             seg,
         ),
     )
@@ -75,13 +79,17 @@ def _cd_part(sess):
     cat = model.category_by_id(node.get("part_categoryId"))
     cat_name = (cat or {}).get("name") or UNCAT
     try:
-        tag_seg = sanitize_segment(str(node.get("revisionTag") or ""))
+        tag_seg = path_segment(str(node.get("revisionTag") or ""))
     except ModelError:
         tag_seg = str(node.get("id"))
+    try:
+        cat_seg = path_segment(str(cat_name))
+    except ModelError:
+        cat_seg = str(cat.get("id")) if cat else UNCAT
     _go(
         sess,
         "/parts/%s/%s/revs/%s"
-        % (sanitize_segment(str(cat_name)), node.get("part_ipn"), tag_seg),
+        % (cat_seg, node.get("part_ipn"), tag_seg),
     )
 
 
@@ -134,7 +142,7 @@ COMMANDS = [
         description="change location (absolute or relative path)",
         usage="cd <path> | cd - | cd bom | cd part",
         repl_only=True,
-        example="cd /parts/ELP/IPN-A1/revs/Rev.-A  ...  cd -",
+        example="cd /parts/ELP/IPN-A1/revs/Rev. A  ...  cd -",
         detail=(
             "Absolute paths start with '/', relative paths resolve against the "
             "current location ('..' goes up). 'cd -' returns to the previous "

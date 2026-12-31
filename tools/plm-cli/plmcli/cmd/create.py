@@ -33,7 +33,7 @@ whitespace is taken VERBATIM as the name (IPN, tag, product/variant/
 company/enum/MPN/SPN name include the spaces) — `create /parts/MAN
 "CLI Test Part"` and `create "/parts/MAN/CLI Test Part"` both work; the
 leading positional tokens are joined into the target, the last one is
-the name. A clean name keeps the sanitized-segment convention.
+the name (RAW — the name IS the segment, no sanitizing).
 
 After a successful create: caches are cleared, the context is refreshed
 and — where the new object has a path — the location is rewritten to it
@@ -365,8 +365,8 @@ def _help_detail():
         "    a single-shot run starts at / (use absolute targets there)",
         "  - the target must end with a name segment: '.', '..' and a bare",
         "    'create' are rejected (exit 1)",
-        "  - a name is one path segment: 'Rev.-B' (sanitized form) - or",
-        "    shell-quoted with spaces, which is then taken VERBATIM:",
+        "  - a name is one path segment, taken verbatim (RAW — spaces",
+        "    included, quote or backslash-escape them at the shell):",
         '    create /parts/MAN "CLI Test Part" stores the IPN exactly as',
         "    typed (spaces included); the leading tokens are joined into",
         "    the target, the last one is the name",
@@ -382,7 +382,7 @@ def _help_detail():
     lines.append("Examples:")
     lines.append('  in /parts/MAN:        create "CLI Test Part" desc=\'10k 1%\'')
     lines.append("  in /parts/MAN:        create CLI-PART desc='10k 1%'")
-    lines.append("  in .../revs:          create Rev.-B status=In Progress")
+    lines.append('  in .../revs:          create "Rev. B" status=In Progress')
     lines.append("  in .../mparts:        create ABC-123 company=Acme")
     lines.append("  in .../mparts/<mpn>:  create SPN-99 supplier=Digi-Key")
     lines.append("  in /products:         create MC1210F-V2")
@@ -534,7 +534,7 @@ COMMANDS = [
         context="any",
         example=(
             "in /parts/MAN: create CLI-PART desc='10k 1%'  ·  "
-            "in .../revs: create Rev.-B status=In Progress  ·  "
+            "in .../revs: create \"Rev. B\" status=In Progress  ·  "
             "in .../mparts: create ABC-123 company=Acme  ·  "
             "absolute: create /masterdata/pcats/RES desc='resistors'"
         ),

@@ -38,7 +38,7 @@ cross-context helpers come from `.shared`.
 import os
 
 from ..display import kv_table, qty_text, render_table
-from ..location import ModelError, composite_segment, sanitize_segment
+from ..location import ModelError, composite_segment, path_segment, quote_segment
 from ..session import (
     COMPLIANCE_STATUSES,
     _cat_name,
@@ -162,7 +162,7 @@ def _list_assigned(sess, long):
     names = [_seg(c) for c in children]
     rows = [
         [
-            pal.for_kind("revision", _seg(c)),
+            pal.for_kind("revision", quote_segment(_seg(c))),
             qty_text(pal, c.get("quantity")),
             c.get("designators") or "",
             _cat_name(model, c.get("part_categoryId")),
@@ -215,7 +215,7 @@ def _list_candidates(sess, long):
     rows = model.assignable(parent_id)
     table = [
         [
-            pal.for_kind("revision", _seg(c)),
+            pal.for_kind("revision", quote_segment(_seg(c))),
             c.get("part_ipn") or "?",
             c.get("revisionTag") or "?",
             _cat_name(model, c.get("part_categoryId")),
@@ -255,12 +255,12 @@ def _list_used_in(sess, long):
         )
         return
     # Sonderfall: die Zeilen sind Fremdknoten - der cd-Target ist zwingend
-    # der (kanonische, sanitisierte) Vollpfad, nicht ein lokaler Name.
+    # der (kanonische, rohe) Vollpfad, nicht ein lokaler Name.
     targets = [_bom_target_path(model, p) for p in parents]
     names = targets
     rows = [
         [
-            pal.for_kind("revision", targets[i]),
+            pal.for_kind("revision", quote_segment(targets[i])),
             qty_text(pal, p.get("quantity")),
             p.get("designators") or "",
             ", ".join(model.variant_labels(p.get("variantIDs"))) or pal.dim("-"),
@@ -282,7 +282,7 @@ def _list_used_in(sess, long):
             for i, p in enumerate(parents)
         ],
         empty="not used in any BOM",
-        footer="the target paths are cd-able (canonical, sanitized); "
+        footer="the target paths are cd-able (canonical, raw); "
         "'- ' in VARIANTS = all variants",
     )
 
@@ -358,7 +358,7 @@ def _rev_path_with_tag(sess, new_tag):
         new_seg = composite_segment(ipn, new_tag)
     elif head == "parts":
         # the revision's own segment in the parts tree is the BARE tag
-        new_seg = sanitize_segment(new_tag)
+        new_seg = path_segment(new_tag)
     else:
         # ... and a composite <ipn> - <tag> in the bom/product trees
         new_seg = composite_segment(ipn, new_tag)
@@ -644,11 +644,11 @@ def _create_revision(sess, kind, name, ctx, kv):
             "create inside a part's revs/ folder "
             "(/parts/<cat>/<ipn>/revs)",
         )
-    # The tag IS the target's last segment: a quoted tag keeps its spaces
-    # verbatim (R3 Change 4 — `create "Rev. CLI"` stores 'Rev. CLI'); a
-    # clean tag follows the sanitized-segment convention ('Rev.-B'). A
-    # missing/empty tag is structurally impossible (the target must end
-    # with a name segment).
+    # The tag IS the target's last segment, taken verbatim (RAW since
+    # the 2026-12-31 hard cut — `create "Rev. CLI"` stores 'Rev. CLI',
+    # `create Rev.\ B` stores 'Rev. B'; blank-carrying tags are quoted
+    # or backslash-escaped at the shell). A missing/empty tag is
+    # structurally impossible (the target must end with a name segment).
     tag = name
 
     # User decision 2026-12-28: status default = id 1 (In Progress), the
@@ -671,8 +671,8 @@ def _create_revision(sess, kind, name, ctx, kv):
         result,
         rewrite_path="/parts/%s/%s/revs/%s"
         % (
-            sanitize_segment(str((ctx.get("category") or {}).get("name"))),
-            sanitize_segment(str(part.get("ipn"))),
+            path_segment(str((ctx.get("category") or {}).get("name"))),
+            path_segment(str(part.get("ipn"))),
             _target_segment(tag),
         ),
     )

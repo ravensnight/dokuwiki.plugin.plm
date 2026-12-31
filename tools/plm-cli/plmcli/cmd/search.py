@@ -4,7 +4,7 @@ from ..session import emit
 from .command import Command
 from .errors import UsageError
 from ..display import render_table
-from ..location import UNCAT, sanitize_segment
+from ..location import UNCAT
 
 
 def cmd_search(sess, args, flags):
@@ -20,14 +20,14 @@ def cmd_search(sess, args, flags):
         if needle in haystack:
             cat = model.category_by_id(part.get("categoryId"))
             cat_name = (cat or {}).get("name") or UNCAT
-            path = "/parts/%s/%s" % (sanitize_segment(str(cat_name)), part.get("ipn"))
+            path = "/parts/%s/%s" % (str(cat_name), part.get("ipn"))
             rows.append([pal.blue(path), "part", part.get("description") or ""])
     for product in model.products():
         haystack = " ".join(
             [product.get("name") or "", product.get("description") or ""]
         ).casefold()
         if needle in haystack:
-            path = "/products/" + sanitize_segment(str(product.get("name") or ""))
+            path = "/products/" + str(product.get("name") or "")
             rows.append([pal.blue(path), "product", product.get("description") or ""])
     if not rows:
         emit(sess, pal.dim("no match for '%s'" % args[0]), json_data=[])

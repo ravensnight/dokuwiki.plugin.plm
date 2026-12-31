@@ -28,7 +28,7 @@ cross-context helpers come from `.shared`.
 """
 
 from ..display import kv_table
-from ..location import ModelError, sanitize_segment
+from ..location import ModelError, path_segment, quote_segment
 from ..session import (
     _post_json_with_confirm,
     _put_with_confirm,
@@ -65,10 +65,10 @@ _VAR_SUBS = ("desc", "name")
 def _list_products(sess, long):
     pal, model = sess.pal, sess.model
     prods = sorted(model.products(), key=lambda p: str(p.get("name") or "").casefold())
-    names = [sanitize_segment(str(p.get("name") or "")) for p in prods]
+    names = [str(p.get("name") or "") for p in prods]
     rows = [
         [
-            pal.for_kind("product", sanitize_segment(str(p.get("name") or ""))),
+            pal.for_kind("product", quote_segment(str(p.get("name") or ""))),
             p.get("description") or "",
             str(len(model.variants_for_product(p.get("id")))),
         ]
@@ -100,7 +100,7 @@ def _list_product(sess, long):
     names = [str(v.get("name") or "") for v in variants]
     rows = [
         [
-            pal.for_kind("variant", str(v.get("name") or "")),
+            pal.for_kind("variant", quote_segment(str(v.get("name") or ""))),
             _root_label(model, v),
             str((model.bom_count(v.get("id")) or {}).get("count")),
         ]
@@ -131,7 +131,7 @@ def _list_variant(sess, long):
     seg = _seg(root)
     rows = [
         [
-            pal.for_kind("revision", seg),
+            pal.for_kind("revision", quote_segment(seg)),
             root.get("revisionTag") or "",
         ]
     ]
@@ -237,7 +237,7 @@ def _set_product(sess, args):
     if "name" in changes:
         try:
             new = _rewrite_location(
-                sess, "/products/%s" % sanitize_segment(str(payload["name"]))
+                sess, "/products/%s" % path_segment(str(payload["name"]))
             )
         except ModelError:
             new = None
@@ -286,7 +286,7 @@ def _set_variant(sess, args):
                 "/products/%s/%s"
                 % (
                     sess.location.product_name,
-                    sanitize_segment(str(payload["name"])),
+                    path_segment(str(payload["name"])),
                 ),
             )
         except ModelError:
@@ -404,7 +404,7 @@ def _create_variant(sess, kind, name, ctx, kv):
         result,
         rewrite_path="/products/%s/%s"
         % (
-            sanitize_segment(str(product.get("name"))),
+            path_segment(str(product.get("name"))),
             _target_segment(name),
         ),
     )

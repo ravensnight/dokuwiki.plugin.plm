@@ -76,7 +76,7 @@ def _help_text(pal):
         "/parts/<category>/<ipn>/revs/<tag> (absolute, or\n"
         + "  relative to /). For path_first commands it comes before the "
         "command's\n"
-        + "  own arguments (e.g. %s get /parts/ELP/IPN-A1/revs/Rev.-A "
+        + "  own arguments (e.g. %s get \"/parts/ELP/IPN-A1/revs/Rev. A\" "
         "part_ipn).\n"
         % PROG
         + "\n"
@@ -203,8 +203,8 @@ def _extract_path(cmd, rest):
             and not tok.startswith("--")
             and len(tok) == 2
         ):
-            # short flag (e.g. -l, -o part): never a path (sanitized
-            # segments never start with '-'); parse_flags validates/raises
+            # short flag (e.g. -l, -o part): never a path (a leading '-'
+            # token is a flag, never a location); parse_flags validates/raises
             # on it. A value-taking short flag (-o part) must skip its
             # value too, or the value would be mistaken for the path.
             spec = shorts.get(tok[1])

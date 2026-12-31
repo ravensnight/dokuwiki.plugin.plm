@@ -51,25 +51,25 @@ form.
 In the **parts workspace** a revision is addressed by its **tag** (the
 numeric revision ID is the fallback), resolved within the part's revisions.
 
-Every path segment is the *sanitized* form (shell-safe, no quoting needed)
-used **everywhere** - `pwd`, `list`, `tree`, `used-in`, completion, error
-messages. The CLI always compares computed vs. computed and never
-string-splits user input. A revision whose tag contains `/` is unaddressable
-by tag (numeric ID only); two revisions whose segments collide after
-sanitization are never resolved silently.
+Every path segment is the RAW display name (no padding, no collapsing):
+`pwd`, `list`, `tree`, `used-in`, completion and error messages all show
+the name verbatim. A name carrying whitespace is addressed by shell-
+quoting it (`"Rev. A"`) or escaping the whitespace (`Rev.\\ A`) - the REPL
+tokenizes with shlex, so both forms reach `Location.segments` verbatim;
+`ls` renders such entries in double quotes (the shlex-compatible form,
+directly re-typable). Only structurally unusable names are rejected
+(`path_segment`): empty/whitespace-only, '.', '..', and names carrying
+'/' - such an object is addressable by numeric ID instead.
 
-Exception (quoted names): a shell-quoted segment that carries whitespace
-(`"CLI Test Part"`) reaches `Location.segments` **verbatim** - the resolvers
-match a segment against a display name in both forms (raw casefolded, or
-equal to the display name's sanitized segment; see `model.match_name`), so
-objects created with a quoted name stay addressable by that name.
+Matching is raw-only (casefolded equality; hard cut 2026-12-31): the old
+sanitized form ('Rev.-A') no longer addresses 'Rev. A' - see
+`model.match_name`.
 
 A `Location` is just a canonical path string plus its parsed segments; the
 `Model` resolves it against the API (with per-session caches) into a context
 dict used by the command handlers.
 """
 
-import re
 from dataclasses import dataclass, field
 
 ROOT_ENTRIES = [
@@ -113,24 +113,44 @@ class NotFound(ModelError):
 # -- segment forms ---------------------------------------------------------
 
 
-def sanitize_segment(value):
-    """Display form -> shell-safe path segment.
+def path_segment(value):
+    """Display name -> path segment (RAW form).
 
-    Rule: 1. `/` and all whitespace -> `-`; 2. collapse consecutive `-` and
-    strip leading/trailing `-`; 3. a result of `.`, `..` or empty is
-    rejected.
+    The segment IS the display name - no whitespace collapsing, no
+    `-` padding, no quoting (2026-12-31 raw-segments hard cut). Only
+    structurally unusable names are rejected: empty/whitespace-only,
+    '.', '..', and names carrying '/' (the path separator; such an
+    object is addressable by numeric ID instead).
     """
-    seg = re.sub(r"[\s/]+", "-", value)
-    seg = re.sub(r"-{2,}", "-", seg).strip("-")
-    if not seg or seg in (".", ".."):
-        raise ModelError("cannot derive a path segment from '%s'" % value)
+    seg = str(value)
+    if not seg.strip():
+        raise ModelError("cannot use '%s' as a path segment (empty)" % value)
+    if seg in (".", ".."):
+        raise ModelError("cannot use '%s' as a path segment" % value)
+    if "/" in seg:
+        raise ModelError(
+            "cannot use '%s' as a path segment ('/' is the path separator)" % value
+        )
     return seg
 
 
 def composite_segment(ipn, tag):
     """The single composite BOM-node segment for a (part, revision) pair:
-    `EXAMPLE-IPN - Rev. A` -> `EXAMPLE-IPN-Rev.-A`."""
-    return sanitize_segment("%s - %s" % (ipn, tag))
+    `EXAMPLE-IPN - Rev. A` (raw form - the ' - ' separator is literal,
+    names with whitespace stay verbatim)."""
+    return "%s - %s" % (ipn, tag)
+
+
+def quote_segment(name):
+    """The `ls` display form of a name: double-quoted when it carries
+    whitespace (shlex-compatible - the rendered entry is directly
+    re-typable as a command argument). Names without whitespace stay
+    bare; an embedded double quote is backslash-escaped inside the
+    quotes."""
+    seg = str(name)
+    if not seg or any(c.isspace() for c in seg) or '"' in seg:
+        return '"' + seg.replace('"', '\\"') + '"'
+    return seg
 
 
 @dataclass
@@ -141,11 +161,11 @@ class Location:
     # /parts tree
     category: str = ""
     part_ipn: str = ""
-    rev_ref: str = ""  # sanitized tag (primary) or numeric revision ID
+    rev_ref: str = ""  # raw tag (primary) or numeric revision ID
     mpn: str = ""
     spn: str = ""  # SPN number (raw segment) of a single supplier row
-    doc_cat: str = ""  # sanitized doc-category name, numeric ID or _uncategorized
-    doc: str = ""  # sanitized file name or numeric docId
+    doc_cat: str = ""  # raw doc-category name, numeric ID or _uncategorized
+    doc: str = ""  # raw file name or numeric docId
     # BOM/product trees: root_seg is the composite <IPN> - <Tag> segment
     # directly below the tree root (/bom/<root_seg> or
     # /products/<name>/<variant>/<root_seg>); edge_steps carries the

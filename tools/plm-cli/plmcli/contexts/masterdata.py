@@ -32,7 +32,8 @@ from ..location import (
     MASTERDATA_SUBS,
     ModelError,
     NotFound,
-    sanitize_segment,
+    path_segment,
+    quote_segment,
 )
 from ..model import match_name
 from ..session import (
@@ -122,7 +123,7 @@ def _list_masterdata_sub(sess, sub, rows, long):
         items = sorted(rows, key=lambda c: str(c.get("name") or "").casefold())
         names = [str(c.get("name") or "") for c in items]
         table = [
-            [pal.for_kind(key, str(c.get("name") or ""))]
+            [pal.for_kind(key, quote_segment(str(c.get("name") or "")))]
             for c in items
         ]
         headers = ["NAME"]
@@ -138,7 +139,7 @@ def _list_masterdata_sub(sess, sub, rows, long):
         names = [str(c.get("name") or "") for c in items]
         table = [
             [
-                pal.for_kind(key, str(c.get("name") or "")),
+                pal.for_kind(key, quote_segment(str(c.get("name") or ""))),
                 types.get(c.get("typeId"), c.get("typeId") or ""),
             ]
             for c in items
@@ -152,7 +153,7 @@ def _list_masterdata_sub(sess, sub, rows, long):
         items = sorted(rows, key=lambda c: str(c.get("name") or "").casefold())
         names = [str(c.get("name") or "") for c in items]
         table = [
-            [pal.for_kind(key, str(c.get("name") or ""))]
+            [pal.for_kind(key, quote_segment(str(c.get("name") or "")))]
             for c in items
         ]
         headers = ["NAME"]
@@ -162,7 +163,7 @@ def _list_masterdata_sub(sess, sub, rows, long):
         names = [str(s.get("name") or "") for s in items]
         table = [
             [
-                pal.for_kind(key, str(s.get("name") or "")),
+                pal.for_kind(key, quote_segment(str(s.get("name") or ""))),
                 s.get("description") or "",
             ]
             for s in items
@@ -233,7 +234,7 @@ def _set_masterdata_entry(sess, args):
     sortorder= on every enum; composite=/rohsRequired=/reachRequired= on
     part categories only. `name=` renames the entry (the raw value - a
     quoted name keeps its spaces), checks the enum list for collisions
-    (exit 3) and rewrites the location to the new sanitized segment.
+    (exit 3) and rewrites the location to the new RAW segment.
     The enum PUTs are partial (every service field is isset()-guarded;
     the category service reads `name` unguarded, so the live name rides
     along); the company PUT is NOT partial (PlmMgrCompanies::update
@@ -283,8 +284,8 @@ def _set_masterdata_entry(sess, args):
         if not value.strip():
             raise UsageError("set name needs a value")
         # Collision check against the enum list (the server does not
-        # enforce uniqueness): the same name in raw or sanitized segment
-        # form -> exit 3 (own row excluded by id).
+        # enforce uniqueness): the same name (casefolded, raw) -> exit 3
+        # (own row excluded by id).
         for row in _md_rows(model, long_sub):
             if str(row.get("id")) == str(entry.get("id")):
                 continue
@@ -342,7 +343,7 @@ def _set_masterdata_entry(sess, args):
                 "/masterdata/%s/%s"
                 % (
                     loc.masterdata_sub,
-                    sanitize_segment(str(changes["name"])),
+                    path_segment(str(changes["name"])),
                 ),
             )
         except ModelError:
