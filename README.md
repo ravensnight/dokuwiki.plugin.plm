@@ -44,6 +44,7 @@ required.
 | [`docs/developer/services.md`](docs/developer/services.md) | Service layer: facade, the 15 sub-services, factories, validation |
 | [`docs/developer/persistence.md`](docs/developer/persistence.md) | Persistence layer: DAOs, base classes, layout migrations |
 | [`docs/developer/frontend.md`](docs/developer/frontend.md) | Front-end: Alpine providers, controllers, ItemContainer, SCSS build |
+| [`tools/plm-cli/README.md`](tools/plm-cli/README.md) | Console client (`plm-cli`): filesystem-like PLM navigation (`cd`/`ls`/`get`/`tree`/`search`) + confirmed writes (`create`, `delete`, `set`, `upload`, `assign`, `remove`) |
 
 ## Quick start
 
@@ -66,11 +67,11 @@ DokuWiki `{{plm:…}}` double-brace form. Details and all parameters:
 A native Python 3 console client for the PLM REST API ships in
 [`tools/plm-cli/`](tools/plm-cli/) — standard library only, Python ≥ 3.9, no
 pip packages. It exposes the PLM data as a navigable, filesystem-like
-structure (`cd`, `ls`, `get`, `tree`, `search`, …) and adds restricted
-writes: document import into a revision and RoHS/REACH compliance status
-changes. Run `plm` for the interactive shell or `plm <command> [path]
-[flags]` for a single-shot invocation. Full reference:
-[`tools/plm-cli/README.md`](tools/plm-cli/README.md).
+structure (`cd`, `ls`, `get`, `tree`, `search`, …) and adds confirmed
+writes: `create`, `delete`, `set`, `upload` (documents into a revision),
+`assign`/`remove` (BOM edges). Run `plm` for the interactive shell or
+`plm <command> [path] [flags]` for a single-shot invocation. Full
+reference: [`tools/plm-cli/README.md`](tools/plm-cli/README.md).
 
 ## Repository layout (short)
 
