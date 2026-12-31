@@ -60,18 +60,18 @@ class Revision  {
         }
 
         if (this.statusList == null) {
-            var api = new Api('content/status');
+            var api = new Api('content/stats');
             this.statusList = await api.all();
         }
 
         if (this.categories == null) {
-            var api = new Api('content/categories');
+            var api = new Api('content/pcats');
             this.categories = await api.all();
         }
 
         // Document categories (drop canvases); loaded once.
         if ((this.docCategories == null) || (this.docCategories.length === 0)) {
-            var api = new Api('content/documentcategories');
+            var api = new Api('content/dcats');
             this.docCategories = await api.all();
         }
 
@@ -79,7 +79,7 @@ class Revision  {
         // Assign Context to revision... now statusList is loaded.
         var revisionId = this.context['revisionId'];
         if (revisionId) {
-            var api = new Api('content/versions');
+            var api = new Api('content/revs');
             this.revision = await api.get(revisionId);
         } else {
             this.revision = null;
@@ -240,7 +240,7 @@ class Revision  {
 
     /**
      * Table cell for a category field: `<icon> <name>`. The icon is the
-     * category's own image from the cached content/categories payload
+     * category's own image from the cached content/pcats payload
      * (iconUrl/iconName — the authed download-route URL only, never a
      * filesystem path). Falls back to the plain name when the category has no
      * icon, and '' when the row has no/unknown category.
@@ -321,12 +321,12 @@ class Revision  {
     /**
      * Build the ItemContainer that lists the documents attached to this
      * revision. The container fetches its own rows from
-     * GET documents/<revisionId> and re-loads after actions.
+     * GET docs/<revisionId> and re-loads after actions.
      */
     buildDocumentList() {
         if (this.revision == null) return null;
 
-        return new ItemContainer(`documents/${this.revision.id}`, {
+        return new ItemContainer(`docs/${this.revision.id}`, {
             "title": null, // heading is rendered by the fragment
             "actions": {
                 "edit": {
@@ -431,7 +431,7 @@ class Revision  {
             return;
         }
 
-        var api = new Api(`documents/${this.revision.id}`);
+        var api = new Api(`docs/${this.revision.id}`);
         try {
             await api.delete(doc.id);
         } catch (e) {
@@ -570,7 +570,7 @@ class Revision  {
         this.uploading = true;
         this.uploadError = null;
 
-        const api = new Api(`documents/${this.revision.id}`);
+        const api = new Api(`docs/${this.revision.id}`);
 
         // Upload the current set; files are removed from the drop box as they
         // succeed so they cannot be re-uploaded by a later submit. Failed files
@@ -609,7 +609,7 @@ class Revision  {
         if (!this.canWrite) return;
 
         if (this.revision == null) return;
-        var api = new Api(`documents/${this.revision.id}`);
+        var api = new Api(`docs/${this.revision.id}`);
         try {
             await api.delete(doc.id);
             this.documents = await this.loadDocuments();
@@ -620,7 +620,7 @@ class Revision  {
 
     getDocumentUrl(doc) {
         if ((this.revision == null) || (doc == null)) return '#';
-        return new Api('documents').downloadUrl(this.revision.id, doc.id);
+        return new Api('docs').downloadUrl(this.revision.id, doc.id);
     }
 
     // ------------------------------------------------------------------
@@ -684,7 +684,7 @@ class Revision  {
 
     /**
      * Save the manual RoHS/REACH status of this revision via
-     * PUT content/versions/<id>. The calculated (subtree) status is never
+     * PUT content/revs/<id>. The calculated (subtree) status is never
      * stored — it is derived per variant in the BOM view.
      */
     async saveCompliance() {
@@ -710,7 +710,7 @@ class Revision  {
         this.complianceSaved = false;
 
         try {
-            var api = new Api('content/versions');
+            var api = new Api('content/revs');
             const res = await api.put(this.revision.id, {
                 rohsStatus:  this.compliance.rohs.status,
                 rohsComment:  this.compliance.rohs.comment,

@@ -34,7 +34,7 @@ class LogoApi extends AbstractApi {
         // logo/<revisionId>
         if (count($nodePath) === 1) {
             $revisionId = $this->positiveInt($nodePath[0], 'revisionId');
-            $data = PlmMgrService::get()->getData('revisionlogo', ['revisionId' => $revisionId]);
+            $data = PlmMgrService::get()->getData('logo', ['revisionId' => $revisionId]);
             $this->out->write(json_encode($data));
             return;
         }
@@ -56,7 +56,7 @@ class LogoApi extends AbstractApi {
 
         // The file arrives as multipart (field "file"); this path does NOT
         // read php://input JSON.
-        $data = PlmMgrService::get()->create('revisionlogo', ['revisionId' => $revisionId]);
+        $data = PlmMgrService::get()->create('logo', ['revisionId' => $revisionId]);
         $this->out->write(json_encode($data));
     }
 
@@ -79,7 +79,7 @@ class LogoApi extends AbstractApi {
 
         $revisionId = $this->positiveInt($nodePath[0], 'revisionId');
 
-        PlmMgrService::get()->delete('revisionlogo', ['revisionId' => $revisionId]);
+        PlmMgrService::get()->delete('logo', ['revisionId' => $revisionId]);
         $this->out->write(json_encode(null));
     }
 

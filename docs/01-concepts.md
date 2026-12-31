@@ -376,18 +376,18 @@ plmbom2 tree renders per-node compliance dots and a root aggregate.
 | Object | Table | Service sub-service | UI |
 |---|---|---|---|
 | Part | `plm_part` | `parts` | Parts view |
-| Revision | `plm_part_revision` | `versions` | Revision view |
-| Category | `plm_categories` | `categories` | Master Data |
-| Status | `plm_status` | `status` | Master Data |
+| Revision | `plm_part_revision` | `revs` | Revision view |
+| Category | `plm_categories` | `pcats` | Master Data |
+| Status | `plm_status` | `stats` | Master Data |
 | Product | `plm_product` | `products` | Products view |
 | Variant | `plm_product_variant` | `variants` | Products view / plmbom2 config |
 | BOM edge | `plm_part_item` | `bom` | Revision → Children, plmbom2 |
-| MPN row | `plm_manufacturer_part` | `partmanu` | Parts → Manufacturers, BOM details |
-| SPN row | `plm_supplier_part` | `partsup` | Parts → Suppliers, BOM details |
-| Document | `plm_documents` | `documents` | Revision → Documents |
-| Doc category | `plm_document_categories` | `documentcategories` | Master Data |
-| Revision logo | `plm_revision_logo` | `revisionlogo` | Revision → Logo |
-| Category icon | `plm_category_icon` | `categoryicon` | Master Data → Categories |
+| MPN row | `plm_manufacturer_part` | `mparts` | Parts → Manufacturers, BOM details |
+| SPN row | `plm_supplier_part` | `sparts` | Parts → Suppliers, BOM details |
+| Document | `plm_documents` | `docs` | Revision → Documents |
+| Doc category | `plm_document_categories` | `dcats` | Master Data |
+| Revision logo | `plm_revision_logo` | `logo` | Revision → Logo |
+| Category icon | `plm_category_icon` | `pcats-icon` | Master Data → Categories |
 
 Full API details for every sub-service:
 [developer/api.md](developer/api.md).

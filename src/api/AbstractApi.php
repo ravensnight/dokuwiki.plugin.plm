@@ -98,7 +98,7 @@ abstract class AbstractApi
                 $api = new PagesApi($w);
                 break;
 
-            case 'documents':
+            case 'docs':
                 $api = new DocumentsApi($w);
                 break;
 
@@ -106,7 +106,7 @@ abstract class AbstractApi
                 $api = new LogoApi($w);
                 break;
 
-            case 'categoryicon':
+            case 'pcats-icon':
                 $api = new CategoryIconApi($w);
                 break;
 

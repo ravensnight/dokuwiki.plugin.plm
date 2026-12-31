@@ -33,7 +33,7 @@ class DocumentsApi extends AbstractApi {
         // list/<revisionId>
         if (count($nodePath) === 1) {
             $revisionId = $this->positiveInt($nodePath[0], 'revisionId');
-            $data = PlmMgrService::get()->getData('documents', ['revisionId' => $revisionId]);
+            $data = PlmMgrService::get()->getData('docs', ['revisionId' => $revisionId]);
             $this->out->write(json_encode($data));
             return;
         }
@@ -54,7 +54,7 @@ class DocumentsApi extends AbstractApi {
         $revisionId = $this->positiveInt($nodePath[0], 'revisionId');
 
         // This path does NOT read php://input (JSON); the file arrives as multipart.
-        $data = PlmMgrService::get()->create('documents', ['revisionId' => $revisionId]);
+        $data = PlmMgrService::get()->create('docs', ['revisionId' => $revisionId]);
         $this->out->write(json_encode($data));
     }
 
@@ -81,7 +81,7 @@ class DocumentsApi extends AbstractApi {
         }
 
         $inputData['id'] = $docId;
-        $data = PlmMgrService::get()->update('documents', $inputData, null);
+        $data = PlmMgrService::get()->update('docs', $inputData, null);
         $this->out->write(json_encode($data));
     }
 
@@ -99,7 +99,7 @@ class DocumentsApi extends AbstractApi {
         $revisionId = $this->positiveInt($nodePath[0], 'revisionId');
         $docId = $this->positiveInt($nodePath[1], 'docId');
 
-        PlmMgrService::get()->delete('documents', ['id' => $docId]);
+        PlmMgrService::get()->delete('docs', ['id' => $docId]);
         $this->out->write(json_encode(null));
     }
 

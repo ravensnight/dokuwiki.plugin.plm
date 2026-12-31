@@ -67,7 +67,7 @@ carries the user's state:
 ## 4. Layer 3 — API gate
 
 Every API route (all 15 content sub-services **and** `pages/*`,
-`documents/*`, `logo/*`, `categoryicon/*`) is gated in
+`docs/*`, `logo/*`, `pcats-icon/*`) is gated in
 `AbstractApi` / the route classes:
 
 - `requireAuthentication()` — reads `REMOTE_USER` from `$INPUT->server`;

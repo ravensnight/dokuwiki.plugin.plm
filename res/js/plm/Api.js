@@ -228,7 +228,7 @@ class Api {
      * @param {*} docId
      */
     downloadUrl(revisionId, docId) {
-        return `/doku.php?plm=/api/v1/documents/${revisionId}/${docId}/download`;
+        return `/doku.php?plm=/api/v1/docs/${revisionId}/${docId}/download`;
     }
 }
 

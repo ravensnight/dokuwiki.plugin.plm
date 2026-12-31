@@ -75,8 +75,8 @@ relative path strings (resolved against the artifact dir); `datasheet_url` /
    no guessing which BOM to import).
    - Reads `<plm-plugin>/build/plm-kicad-export/<stem>-export.json` (assets
      are embedded per row, resolved relative to the artifact directory)
-     and probes the live PLM (`categories`, `companies`, `companytypes`,
-     `documentcategories`, `parts` incl. their MPN links).
+     and probes the live PLM (`pcats`, `firms`, `ctypes`,
+     `dcats`, `parts` incl. their MPN links).
    - Resolves each row: existing by MPN → `skip`; new → `create` with
      generated IPN (config `naming`: prefix, per-class templates,
      `normalization` map) or the IPN from the CSV for foreign BOMs.
@@ -90,7 +90,7 @@ relative path strings (resolved against the artifact dir); `datasheet_url` /
    - Exit 1 if any row is flagged (e.g. IPN collision without MPN match).
    - `--parent-revision <rev>` (optional): the **pk** of the parent part
      revision (e.g. the main board's revision — the BOM is imported *into*
-     that assembly). Validated via `GET content/versions/<id>` (missing
+     that assembly). Validated via `GET content/revs/<id>` (missing
      revision → error, exit 1). When set, the plan stores
      `parent_revision` (+ tag/IPN for display, shown in the proposal
      header) and every non-DNP row carries a planned BOM link:
@@ -154,7 +154,7 @@ The per-row `compliance` object of the export (`{"rohs": {"signal", "source",
 "value", "date"}, "reach": {...}}` — see the plm-kicad-export skill) is read
 by `plan` and turned into a `compliance` block on the plan row. Only an
 explicit `conform` signal becomes a target: the apply step issues
-`PUT content/versions/<revisionId>` with `rohsStatus: "auto_conform"` /
+`PUT content/revs/<revisionId>` with `rohsStatus: "auto_conform"` /
 `reachStatus: "auto_conform"` plus the composed comment
 (`Auto: <source>[, <date>]: <value>`), **only** when the revision's stored
 status for that regulation is still `unknown` — a manual `reviewed_conform` /
@@ -178,10 +178,10 @@ manufacturer type — live type name `SUP`, overridable per config as
 
 Apply attaches each link to the row's **MPN row** (`plm_manufacturer_part`):
 create rows → the MPN row just linked; matched rows (action `skip`) → the
-part's existing MPN row resolved via `GET content/partmanu?partId=`
+part's existing MPN row resolved via `GET content/mparts?partId=`
 (MPN match first, then manufacturer name). Without an MPN row the links are
 logged and skipped. Each link: dedupe check against `GET
-content/partsup?mpnId=<mpnRowId>`, then `POST content/partsup` with
+content/sparts?mpnId=<mpnRowId>`, then `POST content/sparts` with
 `{mpnId, supplierId, spn, description, url}`. Conflicts (supplier already
 assigned to the MPN row, SPN already used by the supplier) and other API
 errors are logged per link and **never abort the import** — the links are a
@@ -293,20 +293,20 @@ the facts below still hold and are what the CLI commands (`list` / `get` /
 - `POST content/parts` requires `ipn`, `description`, `categoryId` (a part
   category id — `default_category` from the config is the fallback) and
   **auto-creates** an active revision; the response carries the part `id`.
-- The revision is resolved via `GET content/versions?partId=<id>` (pick
+- The revision is resolved via `GET content/revs?partId=<id>` (pick
   `statusId == 1`).
-- `POST content/partmanu` needs `partId` + `manufacturerId` + `mpn`; the MPN
+- `POST content/mparts` needs `partId` + `manufacturerId` + `mpn`; the MPN
   is **globally unique** — a collision is a hard error from the API. The
   response carries the MPN row's `id` (`mpnId`).
-- `GET content/partmanu?partId=<id>` lists a part's MPN rows (`{id,
+- `GET content/mparts?partId=<id>` lists a part's MPN rows (`{id,
   partId, manufacturerId, manufacturerName, mpn, description, url}`).
-- Supplier links: `GET content/partsup?mpnId=<mpnRowId>` (MPN-scoped
-  listing) and `POST content/partsup` with `{mpnId, supplierId, spn,
+- Supplier links: `GET content/sparts?mpnId=<mpnRowId>` (MPN-scoped
+  listing) and `POST content/sparts` with `{mpnId, supplierId, spn,
   description?, url?}` — the (supplier, MPN-row) pair and the per-supplier
   SPN are each unique; violations are API errors the skill logs and skips.
-- `POST content/companies` needs `name` + `typeId` (resolved live from
-  `GET content/companytypes` by the config `company_type` name, default MAN).
-- Document upload: `POST documents/<revisionId>` multipart field `file`,
+- `POST content/firms` needs `name` + `typeId` (resolved live from
+  `GET content/ctypes` by the config `company_type` name, default MAN).
+- Document upload: `POST docs/<revisionId>` multipart field `file`,
   form field `category` = **name** of the document category (unknown names
   fall back to the default — so the script pre-creates "Datasheet" with
   `active: true`; created categories are inactive by default).
@@ -317,10 +317,10 @@ the facts below still hold and are what the CLI commands (`list` / `get` /
   row (quantity + designators). `variantIDs: null` is **required** in
   the body: the service reads the key unconditionally; `null` skips the
   variant block.
-- `GET content/versions/<id>` answers **200 with body `null`** for a
+- `GET content/revs/<id>` answers **200 with body `null`** for a
   missing revision (not 404) — validation must check the body, not the
   status code.
-- Part category create: `POST content/categories` with `active: true`
+- Part category create: `POST content/pcats` with `active: true`
   (also inactive by default).
 - All read shapes: parts `{id, ipn, description, categoryId,
   manufacturer: [{manufacturerId, mpn}]}`.
