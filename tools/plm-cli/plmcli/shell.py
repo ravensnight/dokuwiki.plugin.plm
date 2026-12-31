@@ -467,12 +467,18 @@ class Shell:
     # -- prompt / loop -------------------------------------------------------
 
     def _prompt(self):
-        from .display import colorize_path
+        from .display import colorize_path, readline_wrap
 
         # the path segments carry their object-kind colors (plan
         # 2026-12-30 object-colors); the abbreviation logic lives in
-        # colorize_path (last=3 segments, `…/` prefix)
-        return "plm:%s$ " % colorize_path(self.pal, self.sess.location, last=3)
+        # colorize_path (last=3 segments, `…/` prefix). The whole prompt
+        # goes through readline_wrap (\001/\002 around the ANSI): without
+        # it readline counts the escape bytes as columns and the redisplay
+        # after history recall garbles the line (2026-12-31 bug report —
+        # display-only, the executed buffer was always correct).
+        return readline_wrap(
+            "plm:%s$ " % colorize_path(self.pal, self.sess.location, last=3)
+        )
 
     def run(self):
         self.start()

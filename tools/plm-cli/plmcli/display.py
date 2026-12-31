@@ -264,6 +264,23 @@ def _visible_length(text):
     return len(_ANSI_RE.sub("", str(text)))
 
 
+def readline_wrap(text):
+    """Wrap every ANSI SGR escape in `text` with readline's non-printing
+    markers (\\001 ... \\002) so readline measures the string at its
+    VISIBLE width.
+
+    readline (unlike the terminal) does not know that escape bytes produce
+    no columns: an unmarked colored prompt is counted at its RAW length, so
+    every later redisplay — history recall (UP), arrow-key editing, line
+    wrapping — is positioned against the wrong width and leaves stale
+    characters on screen (the 2026-12-31 history-recall garble: the
+    recalled entry appeared appended to the old line instead of replacing
+    it, while the executed buffer was always correct). ONLY for strings
+    handed to readline as a prompt — \\001/\\002 are control characters
+    and must never reach ordinary output (`pwd`, listings, tables)."""
+    return _ANSI_RE.sub(lambda m: "\001" + m.group(0) + "\002", text)
+
+
 def render_table(pal, headers, rows):
     """Fixed-width table; cells are pre-colored strings (colors do not count
     towards column width - pass plain text for width calc via `plain` rows)."""
