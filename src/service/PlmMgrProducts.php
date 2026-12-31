@@ -118,6 +118,19 @@ class PlmMgrProducts extends PlmMgrBase {
             throw new Exception('Product not found for id: ' . $data['id']);
         }
 
+        // Variant cascade (plan 2026-12-31-plm-delete-cascade): SQLite FK
+        // enforcement is off, so the declared ON DELETE CASCADE for
+        // plm_product_variant / plm_product_variant_item is not applied by
+        // the database. Remove the link rows and the variants explicitly,
+        // in that order, before the product row.
+        $variants = $product->fetchVariants($db);
+        if ($variants !== null) {
+            foreach ($variants as $v) {
+                PlmMgrVariants::deleteLinksForVariant($db, (int) $v->pk);
+                $v->delete($db, true);
+            }
+        }
+
         // Delete from database
         $product->delete($db, true);
     }    

@@ -108,7 +108,31 @@ class PlmMgrVariants extends PlmMgrBase {
             throw new Exception(("Version not found for id: " . $id));
         }
 
+        // Variant-link cascade (plan 2026-12-31-plm-delete-cascade) — the
+        // declared ON DELETE CASCADE is not enforced (SQList never enables
+        // FKs), so the link rows must go first.
+        self::deleteLinksForVariant($db, (int) $v->pk);
+
         $v->delete($db, true);
+    }
+
+    /**
+     * Delete the link rows of one product variant:
+     *  - plm_product_variant_item (the variant's BOM item rows)
+     *  - plm_part_item_variant  (variant scoping of BOM item rows)
+     *
+     * Shared by PlmMgrVariants::delete (standalone variant delete) and
+     * PlmMgrProducts::delete (variant cascade under the product).
+     */
+    public static function deleteLinksForVariant(PlmDB $db, int $variantId): void
+    {
+        $params = ['id' => $variantId];
+
+        $q = "DELETE FROM plm_product_variant_item WHERE variant_id = :id";
+        $db->querySingle($q, $params);
+
+        $q = "DELETE FROM plm_part_item_variant WHERE variant_id = :id";
+        $db->querySingle($q, $params);
     }
 
     #[Override]

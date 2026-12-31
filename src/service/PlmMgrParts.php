@@ -126,8 +126,39 @@ $version = Revision::createNew($part, $status, 'Rev. A', null);
             throw new Exception('Part not found for id: ' . $data['id']);
         }
 
+        // Sourcing cascade (plan 2026-12-31-plm-delete-cascade): remove the
+        // supplier rows of every MPN row first, then the MPN rows themselves
+        // (same explicit order as PlmMgrPartManufacturer::delete — the
+        // declared RESTRICT is not enforced, SQList never enables FKs).
+        $mpnLinks = PartManufacturer::byPartId($db, (int) $part->pk);
+        if ($mpnLinks !== null) {
+            foreach ($mpnLinks as $link) {
+                $suppliers = PartSupplier::byMpnId($db, $link->id);
+                if ($suppliers !== null) {
+                    foreach ($suppliers as $supplier) {
+                        $supplier->delete($db, true);
+                    }
+                }
+                $link->delete($db, true);
+            }
+        }
+
+        // Substitute links (both directions) — pure link data, cascade it.
+        $q = "DELETE FROM plm_part_substitutes
+              WHERE parent_ipn_id = :id OR substitute_ipn_id = :id";
+        $db->querySingle($q, ['id' => (int) $part->pk]);
+
+        // Per-revision data: documents + logo (DB rows AND stored files)
+        // before the revision rows — the persistence layer never touches
+        // the filesystem, so this has to happen here. (Direct instantiation,
+        // like PlmMgrService::getSubService does internally.)
+        $docsService = new PlmMgrDocuments();
+        $logoService = new PlmMgrRevisionLogo();
+
         $versions = $part->fetchVersions($db);
         foreach ($versions as $v) {
+            $docsService->deleteForRevision((int) $v->pk);
+            $logoService->deleteForRevision((int) $v->pk);
             $v->delete($db, true) ;
         }
 

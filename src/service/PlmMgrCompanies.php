@@ -124,6 +124,23 @@ class PlmMgrCompanies extends PlmMgrBase {
             throw new Exception('Company not found for id: ' . $data['id']);
         }
 
+        // Referential guard (plan 2026-12-31-plm-delete-cascade): companies
+        // are shared master data — deleting one must NOT silently orphan the
+        // manufacturer/supplier links of living parts (the declared RESTRICT
+        // is not enforced, SQList never enables FKs). Reject instead.
+        $q = "SELECT
+                (SELECT count(*) FROM plm_manufacturer_part WHERE manufacturer_id = :id) as man,
+                (SELECT count(*) FROM plm_supplier_part WHERE supplier_id = :id) as sup";
+        $refs = $db->querySingle($q, ['id' => (int) $company->pk]);
+        $manCount = (int) ($refs['man'] ?? 0);
+        $supCount = (int) ($refs['sup'] ?? 0);
+        if ($manCount + $supCount > 0) {
+            throw new Exception(sprintf(
+                'Company is still referenced by %d manufacturer and %d supplier link(s) — remove them first.',
+                $manCount, $supCount
+            ));
+        }
+
         // Delete from database
         $company->delete($db, true);
     }
