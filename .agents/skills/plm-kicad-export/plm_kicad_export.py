@@ -28,9 +28,12 @@ pdftotext failures) for manual review. Only signal "conform" is auto-set
 by the import, and only when the PLM revision status is still "unknown".
 
 Step 2 (the plm-parts-import skill) reads the export JSON and imports everything into
-the PLM exclusively through the REST API.
+the PLM through the plm CLI.
 
 Python 3 standard library only. Never touches the PLM database or the media folder.
+This skill itself talks to the PLM only through the plm CLI (tools/plm-cli,
+driven as a subprocess) — and only for the two read-only checks in `init`
+(auth probe + category list); the export itself is offline.
 
 Exit codes:
   0  success (per-row fetch warnings are OK)
@@ -116,7 +119,7 @@ BUILD_SUBDIRS = ("plm-kicad-export", "plm-parts-import")
 
 # Config split: wiki/PLM-related fields live in the global file, KiCad-specific
 # fields (field names, foreign-BOM column mapping) in the per-project file.
-GLOBAL_CONFIG_KEYS = ("wiki_url", "auth_file", "default_category",
+GLOBAL_CONFIG_KEYS = ("wiki_url", "auth_file", "plm_cli", "default_category",
                       "datasheet_category", "company_type", "naming", "providers")
 KICAD_CONFIG_KEYS = ("field_mapping", "column_mapping")
 
@@ -135,6 +138,9 @@ def project_kicad_config_path(project):
 DEFAULT_CONFIG = {
     "wiki_url": "",
     "auth_file": "~/.config/dokuwiki/plm/credentials",
+    # plm CLI location (default: <plugin>/tools/plm-cli, same repo) — used by
+    # the two read-only PLM checks in `init` (auth probe + category list)
+    "plm_cli": "",
     "default_category": "",
     "datasheet_category": "Datasheet",
     "company_type": "MAN",
@@ -1545,16 +1551,83 @@ def _write_auth_file(path, user, password):
     os.chmod(path, 0o600)
 
 
-def _api_status(wiki_url, user, password):
-    """→ (ok: bool, message). Probes the API with HTTP Basic Auth."""
-    import base64
-    auth = "Basic " + base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
-    url = wiki_url.rstrip("/") + "?plm=/api/v1/content/status"
-    status, body = http_get(url, headers={"Authorization": auth}, timeout=20)
-    if status in (401, 403):
-        return False, f"login failed (HTTP {status}) — check username/password"
-    if status != 200:
-        return False, f"API probe returned HTTP {status}: {body[:200]!r}"
+class PlmCli:
+    """Lightweight subprocess wrapper around the plm CLI (tools/plm-cli,
+    same repo) — the export skill's only PLM client.
+
+    The export itself works offline (KiCad project + provider websites);
+    the CLI is used for the two read-only PLM checks in `init` (auth probe
+    + category list), so this copy only carries what those need. The full
+    wrapper lives in plm-parts-import (skills stay self-contained by
+    decision — no cross-skill import). Invocation contract (WP0,
+    2026-12-31): password via PLM_CLI_PASSWORD env (never argv), stdout
+    carries only JSON on success, failure = exit != 0 with an `error:`
+    line on stderr (exit 2 = auth, 4 = server/unreachable).
+    """
+
+    def __init__(self, cli_dir, wiki_url, user, password, timeout=30):
+        launcher = os.path.join(cli_dir, "plm")
+        if not os.path.isfile(launcher):
+            raise EnvError(f"plm CLI launcher not found: {launcher} "
+                           f"(config: plm_cli)")
+        self.cmd = [sys.executable, launcher,
+                    "--url", wiki_url, "--user", user,
+                    "--no-color", "--json"]
+        env = dict(os.environ)
+        env["PLM_CLI_PASSWORD"] = password
+        env.pop("PLM_CLI_CONFIG", None)  # flags outrank it; keep it deterministic
+        self.env = env
+        self.timeout = timeout
+
+    def run(self, args):
+        """Run one CLI command; → parsed JSON ({} when the CLI prints nothing)."""
+        try:
+            proc = subprocess.run(self.cmd + list(args), env=self.env,
+                                  capture_output=True, text=True,
+                                  timeout=self.timeout)
+        except subprocess.TimeoutExpired:
+            raise EnvError(f"plm CLI timed out after {self.timeout}s")
+        except OSError as e:
+            raise EnvError(f"cannot run the plm CLI: {e}")
+        err = (proc.stderr or "").strip()
+        if proc.returncode != 0:
+            msg = err or f"exit {proc.returncode}"
+            for ln in err.splitlines():
+                if ln.startswith("error:"):
+                    msg = ln[len("error:"):].strip()
+                    break
+            if proc.returncode == 2:
+                raise EnvError(f"login failed — check the auth file ({msg})")
+            raise ExportError(f"plm {args[0]}: {msg}")
+        out = (proc.stdout or "").strip()
+        if not out:
+            return {}
+        try:
+            return json.loads(out)
+        except json.JSONDecodeError as e:
+            raise ExportError(f"plm {args[0]}: invalid JSON on stdout: {e}")
+
+    def status(self):
+        """Reachability/auth probe (list the parts workspace; exit 0 = ok)."""
+        return self.run(["list", "/parts"])
+
+    def categories(self):
+        return self.run(["get", "/masterdata/pcats"]) or []
+
+
+def _plm_cli_dir(cfg):
+    return (cfg.get("plm_cli") or "").strip() \
+        or os.path.join(PLUGIN_DIR, "tools", "plm-cli")
+
+
+def _api_status(wiki_url, user, password, cli_dir):
+    """→ (ok: bool, message). Probes the PLM through the plm CLI."""
+    try:
+        PlmCli(cli_dir, wiki_url, user, password).status()
+    except EnvError as e:
+        return False, str(e)
+    except ExportError as e:
+        return False, str(e)
     return True, "auth OK"
 
 
@@ -1597,21 +1670,24 @@ def cmd_init(args):
     _write_auth_file(auth_file, user, password)
     print(f"auth file written: {auth_file} (chmod 600)")
 
-    ok, msg = _api_status(wiki, user, password)
+    ok, msg = _api_status(wiki, user, password, _plm_cli_dir(cfg))
     if ok:
         print(f"login verified: {msg}")
     else:
         print(f"WARNING: {msg}")
-        print("continuing anyway (the export works offline; fix the PLM API or "
-              "credentials before importing)")
+        print("continuing anyway (the export works offline; fix the plm CLI "
+              "access or credentials before importing)")
 
     # default part category
     category = (args.category or "").strip()
     if category:
         name = category
     else:
-        status, body = http_get(wiki.rstrip("/") + "?plm=/api/v1/content/categories")
-        cats = json.loads(body.decode("utf-8", "replace")) if status == 200 else None
+        try:
+            cats = PlmCli(_plm_cli_dir(cfg), wiki, user, password).categories()
+        except (EnvError, ExportError) as e:
+            cats = None
+            print(f"WARNING: cannot list categories ({e})")
         if cats:
             print("Available part categories:")
             for i, c in enumerate(cats, 1):
@@ -1625,7 +1701,7 @@ def cmd_init(args):
                 print(f"ERROR: unknown category {pick!r}")
                 return 2
         else:
-            print(f"WARNING: cannot list categories (HTTP {status}) — enter the name")
+            print("enter the name manually")
             name = _ask("Default part category name (exact, e.g. ELP): ")
             if not name:
                 print("ERROR: default_category is required")
