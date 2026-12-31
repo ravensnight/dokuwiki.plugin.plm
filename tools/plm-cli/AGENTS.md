@@ -1,10 +1,19 @@
 # AGENTS.md — plm-cli (PLM console client)
 
-Agent-facing architecture and convention reference for `tools/plm-cli/`
-(the Python console client for the PLM DokuWiki plugin). User-facing
-documentation (usage, command reference, examples) lives in `README.md`;
-this file documents how the code is organized, which invariants must hold,
-and how changes are verified.
+## 1. Project Purpose
+
+`tools/plm-cli/` is **plm-cli**, the Python console client for the PLM
+DokuWiki plugin. It exposes the PLM data (parts, revisions, products,
+variants, BOMs, documents, compliance) as a navigable, filesystem-like
+structure and adds a small set of confirmed write operations.
+
+This file is the **single source of truth** for the CLI's architecture and
+its conventions. User-facing documentation (usage, command reference,
+examples) lives in [`README.md`](README.md); this file documents how the
+code is organized, which invariants must hold, and how changes are
+verified. The historical round plans live in `~/AI/plans/04-done/` as an
+archive only — nothing in the CLI depends on them, and new design
+decisions are written HERE, not into a separate plan document.
 
 Keep this file in sync with the code: when the architecture or a
 convention below changes, update the matching section in the same change.
@@ -12,7 +21,47 @@ Rules marked **(frozen)** were verified against the plugin's actual API
 behavior — if one turns out wrong, fix the source plan and this section
 together.
 
-## 1. Stack & scope
+## 2. General Agent Instructions
+
+### 2.1 Understand before changing
+
+- Always inspect the relevant existing source files before implementing
+  changes; the existing source code is the primary reference.
+- Follow the established patterns — the `cmd/` → `contexts/` dispatch,
+  `emit` for output, raised errors — instead of introducing alternatives.
+- Do not duplicate functionality that already exists; reuse the shared
+  helpers (`contexts/shared.py`, `display.py`, `location.py`).
+
+### 2.2 Scope of changes
+
+- Implement only what is required; prefer small, focused changes.
+- **Standard library only** — no new dependencies, no new frameworks, no
+  build step (Python >= 3.9).
+- Avoid unrelated refactoring; never silently remove or change existing
+  behavior.
+- Keep the two run modes (REPL / single-shot) sharing one command
+  implementation — do not fork command logic per mode.
+
+### 2.3 Handling uncertainty
+
+- Never invent plugin API behavior, field names, routes or exit codes.
+  Verify against the actual plugin source or a live smoke; the **(frozen)**
+  rules in §8 were verified this way.
+- If an implementation detail is unclear, investigate before assuming; if
+  requirements are ambiguous, ask rather than implement potentially
+  incorrect behavior.
+
+### 2.4 Commit messages
+
+- Imperative subject with the `plm-cli: …` prefix; the body explains
+  **what** changed and **why** (the problem it solves, the root cause if a
+  fix, and any non-obvious decision).
+- One logical change per commit; reference the relevant plan section so a
+  reader can trace the change.
+- Commit and push are separate actions — **no push without an explicit
+  request** (see §11).
+
+## 3. Stack & scope
 
 - Python >= 3.9, **standard library only** (no third-party dependencies,
   no build step). Entry points: the `plm` source script and
@@ -32,7 +81,7 @@ together.
   argparse positional would drop tokens after a flag); everything not
   recognized is the command line, in order.
 
-## 2. Layout
+## 4. Layout
 
 | File | Responsibility |
 |---|---|
@@ -46,13 +95,13 @@ together.
 | `plmcli/display.py` | `Palette` (ANSI, incl. `italic`; `for_kind(kind, text)`), the object-kind color system (plan 2026-12-30 object-colors): `KIND_COLORS` (the single source of truth — one color per object kind), `CHILD_COLOR_KEYS` (location kind → the entry kind below it), `build_kind_colors`/`build_palette` (config `colors` overrides merged over the defaults, invalid single specs warn instead of crashing), `colorize_path` (the prompt/pwd path renderer), `readline_wrap` (wraps every SGR sequence in `\001`/`\002` — ONLY for the readline prompt, never for ordinary output; unmarked ANSI in the prompt garbles history recall, fix 2026-12-31), plus `render_table`, `kv_table` (optional `italic_keys`), `render_tree`, `compliance_badge`, `qty_text`, … |
 | `plmcli/fields.py` | `EDITABLE_FIELDS` (Location-kind → the fields `set` can change); flat, no imports — `get` italicizes the keys outside it |
 | `plmcli/install.py` | install/uninstall of the tool shim (no API) |
-| `plmcli/cmd/` | one file per command: handler function(s) + a `COMMANDS` list (see §4) |
-| `plmcli/cmd/command.py` | the `Command` dataclass (self-contained, §3) |
-| `plmcli/cmd/errors.py` | the `CommandError` hierarchy + `raise_from_api` (self-contained, §3) |
-| `plmcli/contexts/` | one module per object type (root of the unification plan 2026-12-30): the per-kind logic (`list`/`get`/`set`/`create`/delete info, revision: upload/assign/remove/tree); `cmd/` keeps parsing + registry and dispatches via `contexts.for_kind(kind)` (see §3) |
+| `plmcli/cmd/` | one file per command: handler function(s) + a `COMMANDS` list (see §6) |
+| `plmcli/cmd/command.py` | the `Command` dataclass (self-contained, §5) |
+| `plmcli/cmd/errors.py` | the `CommandError` hierarchy + `raise_from_api` (self-contained, §5) |
+| `plmcli/contexts/` | one module per object type (root of the unification plan 2026-12-30): the per-kind logic (`list`/`get`/`set`/`create`/delete info, revision: upload/assign/remove/tree); `cmd/` keeps parsing + registry and dispatches via `contexts.for_kind(kind)` (see §5.1) |
 | `plmcli/contexts/shared.py` | helpers used by more than one context (listing emitter, segment builders incl. `_node_label`, location rewrite — `_validate_relocation`/`_rewrite_location`/`_announce_move` + the peek-aware set announcement `_announce_set_move` (plan `2026-12-31-plm-cli-set-fields`; the old set-parse helpers `_subcommand`/`_single_value`/`_normalize`/`_kv` are gone with the field-oriented `set` — field parsing lives in `cmd/set.py`) —, resolvers incl. `_resolve_variant` — both also consumed by `cmd/assign.py`, BOM-node builder, create finisher) plus the read-only listing-target helpers of plan `2026-12-30-plm-cli-ls-targets` (`_resolve_target`, `_entries`, `_list_star` — `ls <target>`/`get <target>`/`ls *`, and the `set <target>` peek); the `_seg` collision is resolved (`_seg` = BOM-node builder, `_seg_or_none` = the old delete.py name builder) |
 
-### 2.1 The object-kind color system (plan 2026-12-30 object-colors)
+### 4.1 The object-kind color system (plan 2026-12-30 object-colors)
 
 One color per object kind, the same everywhere — the REPL prompt path,
 `pwd` and every listing. Rules that must hold when touching display code:
@@ -79,7 +128,7 @@ One color per object kind, the same everywhere — the REPL prompt path,
 - `render_table` pads via `_visible_length` (strips ANSI), so pre-colored
   cells never shift columns.
 
-## 3. Import rules (circular import — read before touching imports)
+## 5. Import rules (circular import — read before touching imports)
 
 `session.py` ends with `from .cmd import COMMANDS`, which starts the `cmd`
 package while `session.py` is still initializing. Therefore:
@@ -100,7 +149,7 @@ package while `session.py` is still initializing. Therefore:
 `session.py` itself never imports `cmd.command`: it uses command objects
 from the REGISTRY without naming the class.
 
-### 3.1 The `contexts/` package (plan 2026-12-30 `plm-cli-unified-revision-contexts` Phase A)
+### 5.1 The `contexts/` package (plan 2026-12-30 `plm-cli-unified-revision-contexts` Phase A)
 
 One module per object type (`workspaces`, `part`, `supplier`, `revision`,
 `product`, `document`, `masterdata`); a folder lives in the module of the
@@ -177,7 +226,7 @@ helpers of `cmd/list.py`, `cmd/set.py`, `cmd/assign.py`, `cmd/delete.py`
 and `cmd/create.py`); cmd modules and context modules both import them
 from there — never from each other.
 
-## 4. Command conventions
+## 6. Command conventions
 
 - A command = one `plmcli/cmd/<name>.py` with handler function(s)
   `cmd_<name>(sess, args, flags)` and a `COMMANDS = [Command(...), …]`
@@ -231,18 +280,18 @@ from there — never from each other.
   errors.
 - Errors are **raised, not printed**: `UsageError` / `NotFoundError` /
   `ApiFailure` (+ `raise_from_api`) from `cmd/errors.py`; both run modes
-  translate `CommandError.code` into the process exit code (§5).
+  translate `CommandError.code` into the process exit code (§7).
 - Output goes through `emit(sess, text, json_data=…)` (JSON-mode aware) —
   never raw `print` for command results.
 
-## 5. Exit codes (frozen)
+## 7. Exit codes (frozen)
 
 `0` ok · `1` usage · `2` auth (HTTP 401) · `3` not found (404 + `NotFound`)
 · `4` API error (403, 5xx, …). Mapped in `cmd/errors.py`
 (`raise_from_api`); `ExitRequested` is a `CommandError` with code 0 (clean
 REPL end).
 
-## 6. Write-command rules (frozen, verified against the plugin API)
+## 8. Write-command rules (frozen, verified against the plugin API)
 
 Verified 2026-12-26/27 against `PlmMgrParts::update`,
 `PlmMgrVersions::update`, `PlmMgrDocuments::update`, `PlmMgrBOM::update`).
@@ -471,7 +520,7 @@ Verified 2026-12-26/27 against `PlmMgrParts::update`,
   mode: location rewrite to the new RAW segment; in `set <target>` mode:
   only reported).
 
-## 7. Location model
+## 9. Location model
 
 `Location.parse(path)` classifies the path into a `kind` (the single
 source of truth for context checks): `root`, `parts`, `category`, `part`,
@@ -525,7 +574,7 @@ source of truth for context checks): `root`, `parts`, `category`, `part`,
   `get` renders the entry row (key-value table; `EDITABLE_FIELDS`
   `masterdata-entry`), `set` works at it since Change 3 of the same plan
   (`name=`/`desc`/`active=`/`sortorder=`, categories also
-  `composite=`/`rohsRequired=`/`reachRequired=` — see §6).
+  `composite=`/`rohsRequired=`/`reachRequired=` — see §8).
 - `in_revision` = `kind ∈ {revision, assigned, candidates, used-in, docs,
   docs-cat, document}` (a revision is the current object somewhere below —
   edge nodes included; `rev-part` is a hard link to a PART, not a revision
@@ -571,7 +620,7 @@ source of truth for context checks): `root`, `parts`, `category`, `part`,
   used-in/rev-part; `current_revision_id` adds the folders below and
   documents).
 
-## 8. Verification
+## 10. Verification
 
 There is no test suite; verify every change with:
 
@@ -600,7 +649,7 @@ PLM_CLI_PASSWORD="$(sed -n '2p' ~/.config/dokuwiki/plm/credentials)" \
 python3 plm …
 ```
 
-## 9. Git & change discipline
+## 11. Git & change discipline
 
 - Commits for plm-cli changes touch `tools/plm-cli/` only; other dirty
   files in the wiki repo stay uncommitted (they are someone else's
@@ -614,3 +663,43 @@ python3 plm …
 - `README.md` = user documentation (usage, command reference) — update
   it when the command surface changes; this file = the architecture
   reference.
+
+## 12. Pitfalls & incidents (dated)
+
+A dated index of the gotchas that cost real debugging time — each entry
+points at the section that owns the detail; nothing is re-explained here.
+
+- **2026-12-31 — readline garbles the prompt after history recall.**
+  Unmarked ANSI SGR sequences in the REPL prompt made readline measure
+  the wrong visible width. Fix: `display.readline_wrap` wraps every SGR
+  sequence in `\001`/`\002` — **only** for the readline prompt, never for
+  ordinary output. (see §4, `shell.py`/`display.py`)
+- **2026-12-31 — path segments are RAW (hard cut).** The name IS the
+  segment (blanks included); `location.path_segment` validates but never
+  rewrites; tab completion parses the word run escape-aware itself
+  (`\ ` escapes and quoted spans are not word boundaries). Never
+  reintroduce percent/space encoding in segments. (see §9)
+- **2026-12-31 — field-oriented `set` (hard cut).** The old `desc <text>`
+  two-token form is gone; `set` works AT the entry location and field
+  parsing lives in `cmd/set.py`; `set <target>` is a peek flag
+  (`Session.target_peek`), not a move. (see §8)
+- **2026-12-31 — plugin-side variant bug found by the CLI smoke.**
+  Creating a variant WITHOUT `root=` inserted the row but the response
+  transform crashed (`Variant::fetchRevision` → `Revision::byPK(null)`,
+  no null guard). Fixed plugin-side (null guard, plan
+  `2026-12-31-plm-delete-cascade`). Lesson: live smokes catch server
+  bugs the golden-output diff cannot. (see §5.1, §10)
+- **2026-12-30 — flag specs carry NO leading dashes.** `("qty", True,
+  None)` is `--qty`; a `"--qty"` spec silently becomes an "unknown
+  flag" because `parse_flags` strips `--` before the lookup. Found by
+  the live round-3 test. Single-letter short aliases carry no dash
+  either (`"l"` for `-l`). (see §6)
+- **2026-12-30 — hard cuts on the path grammar.** The flat
+  `/bom/<seg>/<seg>` chains and the old delete/set shapes were removed
+  without aliases (plan 2026-12-30 §2.7); edge nodes are addressable
+  globally in every tree. (see §9)
+- **Standing — the circular-import law.** `session.py` ends with
+  `from .cmd import COMMANDS`, so every name `cmd/`/`contexts/` modules
+  import from `..session` must be defined **above** that line;
+  `cmd/command.py` and `cmd/errors.py` stay self-contained. Read §5
+  before touching ANY import.
