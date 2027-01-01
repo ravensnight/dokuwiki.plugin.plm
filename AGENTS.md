@@ -439,6 +439,40 @@ Rules:
 
 For database changes, inspect the relevant SQL update scripts and existing DAO implementations first.
 
+### 8.1 Test data lives in a separate database (standing policy, user decision)
+
+All **test, demo and screenshot data** MUST be written to the dedicated test
+database **`~/AI/testdata/plm-test.sqlite3`** — never to the production DB
+(`<wiki>/data/meta/plmdb.sqlite3`). Two reasons: production table counters
+(`sqlite_sequence` / AUTOINCREMENT) must not be incremented by test data, and
+production data (manufacturers, suppliers, documents) must never leak into
+release screenshots or demos.
+
+- **Create/use/reuse** the same test DB across sessions — do not invent a new
+  scratch DB per task. Throwaway scratch DBs are only for the migration-replay
+  diagnostics described in §3.5.
+- The test DB is created by **replaying the migration chain**
+  (`db/update0001.sql` + `db/update0002.sql`) via
+  `~/AI/testdata/init-test-db.py` (idempotent: an existing DB is verified, not
+  touched; `--reset` recreates it explicitly). **Never** create it by copying
+  the production DB.
+- The script also mirrors the SQList-owned `opts` table DDL and sets
+  `opts.dbversion` from `db/latest.version` — the migration files do not
+  contain that table.
+- **Serving test data through the running wiki** (screenshots): the DB name is
+  hard-coded as `plmdb` in `src/persist/PlmDB.php` (`new SQLiteDB('plmdb', …)`
+  → `<metadir>/plmdb.sqlite3`), so there is no config hook. Use the swap
+  procedure, strictly in this order:
+  1. checkpoint/close the WAL, then back up the production files
+     (`plmdb.sqlite3`, `-wal`, `-shm`) to `~/AI/backups/`;
+  2. move the test DB into place as `plmdb.sqlite3` (removing any stale
+     `-wal`/`-shm` files);
+  3. take the screenshots (SPA views and/or `plm-cli`);
+  4. restore the production files and verify (row counts / `integrity_check`);
+  5. keep the backup until the restoration is verified.
+- Making the DB name configurable in `PlmDB.php` is deliberately deferred to
+  the post-1.0 workspace round — do not add a config hook before then.
+
 ---
 
 ## 9. Security Requirements
